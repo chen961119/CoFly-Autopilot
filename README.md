@@ -34,7 +34,7 @@ pio run -e teensy41 -t upload
 pio device monitor -e teensy41
 ```
 
-固件产物位于 `.pio/build/teensy41/firmware.hex`。依赖由 [platformio.ini](platformio.ini) 和 `lib/` 管理。完整配置、接线与构建说明见 [固件指南](docs/firmware-guide.md)。
+固件产物位于 `.pio/build/teensy41/firmware.hex`。FreeRTOS 内核与 Teensy 4.1 板级移植随仓库保存在 [lib/freertos-teensy](lib/freertos-teensy)，清理 `.pio/` 后仍可直接编译这份源码。其余外部依赖由 PlatformIO 按 [platformio.ini](platformio.ini) 获取。完整配置、接线与构建说明见 [固件指南](docs/firmware-guide.md)。
 
 实机 CH1～CH5（引脚 2～6）均使用 FlexPWM，刷新率为 **200 Hz**（每帧 5 ms），包括 CH4 油门。控制循环仍为 500 Hz。连接前请逐路确认舵机和电调支持 200 Hz PWM。
 
