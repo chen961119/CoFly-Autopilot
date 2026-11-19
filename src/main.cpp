@@ -1,13 +1,14 @@
+#include "config/hil_config.h"
 #if COFLY_BUILD_HIL
 #include "hil/hil_entry.h"
-#endif
+void setup() { hilSetup(); }
+void loop() { hilLoop(); }
+#else
 #include "config/aircraft_config.h"
-#include "config/serial_config.h"
 #include "system/flight_lock.h"
 // 飞控入口：仅编排初始化与每周期任务；各模块的状态和实现留在对应模块中。
 
 #include "actuators/actuator_output.h"
-#include "allocation/control_allocation.h"
 #include "control/control_modes.h"
 #include "control/control_pipeline.h"
 #include "sensors/filters.h"
@@ -18,19 +19,103 @@
 #include "interaircraft_comm/interaircraft_comm.h"
 #include "logging/logger.h"
 #include "parameters/parameter_service.h"
-#include "parameters/radio_tuning.h"
 #include "radio_comm/radio_comm.h"
+#include "parameters/radio_tuning.h"
 #include "sensors/sensor_processing.h"
 #include "sensors/sensor_calibration.h"
 #include "telemetry/telemetry.h"
 #include <Arduino.h>
 
-// 按通信、人机界面、传感器、执行器和控制器的依赖顺序完成上电初始化。
-void setup() {
-#if COFLY_BUILD_HIL
-  hilSetup();
-#else
+#include "system/rtos_sync.h"
+#include "system/device_reboot.h"
+#include "system/flight_tasks.h"
 
+namespace {
+constexpr TickType_t controlPeriod = pdMS_TO_TICKS(2);
+static_assert(configTICK_RATE_HZ == 1000 && controlPeriod == 2, "CoFly requires a 1 kHz tick");
+static_assert(configMAX_PRIORITIES > 5, "CoFly requires five application priorities");
+
+// Stacks are allocated once in on-chip OCRAM. Depths are in StackType_t words.
+DMAMEM StackType_t controlStack[2048], linksStack[1024], auxiliaryStack[1536];
+DMAMEM StackType_t parameterStack[3072], storageStack[3072];
+StaticTask_t controlTcb, linksTcb, auxiliaryTcb, parameterTcb, storageTcb;
+TaskHandle_t controlHandle, linksHandle, auxiliaryHandle, parameterHandle, storageHandle;
+
+// Advance to the latest elapsed release. xTaskDelayUntil then waits for
+// the next future release, including when the tick counter wraps.
+TickType_t skipElapsedReleases(TickType_t &release, TickType_t period) {
+  const TickType_t missed = (xTaskGetTickCount() - release) / period;
+  release += missed * period;
+  return missed;
+}
+
+void controlTask(void *) {
+  TickType_t release = xTaskGetTickCount();
+  for (;;) {
+    const uint32_t cycleStart = ARM_DWT_CYCCNT;
+    updateFlightClock();
+    latchAuxiliarySensors();
+    const uint32_t imuStart = ARM_DWT_CYCCNT;
+    updateInertialSensors();
+    latchInteraircraftInputs();
+    const bool enabled = aircraftConfigurationValid() && !parameterRebootRequired() && !deviceRebootPending();
+    if (enabled) {
+      runControlCycle();
+      convertControlCommandsToPWM();
+      applyActuatorCommands();
+    } else {
+      setFlightLocked(true);
+      commandSafeActuatorPositions();
+    }
+    const uint32_t cyclesPerUs = F_CPU_ACTUAL / 1000000u;
+    const uint32_t imuToPwm = (ARM_DWT_CYCCNT - imuStart) / cyclesPerUs;
+    acknowledgeCalibrationLock();
+    publishInteraircraftOutputs(enabled);
+    captureFlightServices(enabled);
+    if (enabled) {
+      latchRadioInput();
+      RadioTuning::update();
+    } else RadioTuning::clearActivity();
+    pollSensorCalibration(true);
+
+    // Consume missed releases without running extra iterations on old measurements.
+    const TickType_t missed = skipElapsedReleases(release, controlPeriod);
+    finishFlightCycle(imuToPwm, (ARM_DWT_CYCCNT - cycleStart) / cyclesPerUs, missed);
+    xTaskDelayUntil(&release, controlPeriod);
+  }
+}
+
+void linkTask(void *) {
+  TickType_t release = xTaskGetTickCount();
+  for (;;) {
+    pollFlightLinks();
+    skipElapsedReleases(release, 1);
+    xTaskDelayUntil(&release, 1);
+  }
+}
+
+void auxiliaryTask(void *) {
+  TickType_t release = xTaskGetTickCount();
+  for (;;) {
+    getRotateSensor1();
+    getairspeed();
+    getbarodata();
+    Strain_read_all();
+    pollSensorCalibration(false);
+    publishAuxiliarySensors();
+    ProcessButtonState();
+    serviceDisplayTransfer();
+    displayAttitude();
+    skipElapsedReleases(release, controlPeriod);
+    xTaskDelayUntil(&release, controlPeriod);
+  }
+}
+
+void storageTask(void *) {
+  for (;;) serviceFlightLogger();
+}
+
+void parameterTask(void *) {
   // 建立串口链路，再初始化传感器、执行器和控制器。
   beginHumanInterfaceLinks();
   initializeFirmwareDebug();
@@ -51,13 +136,8 @@ void setup() {
   loadRotateSensorOffset();
   initializeRotateSensor();
   loadImuCalibration();
-  // prepareActuatorPower();
   displayAircraftIdentity();
-  while (!attachActuators()) {
-    USBSerial.println("FlexPWM initialization failed, outputs held low. Retrying.");
-    delay(1000);
-  }
-
+  while (!attachActuators()) delay(1000);
   delay(5);
   radioSetup();
   IMUinit();
@@ -66,56 +146,47 @@ void setup() {
   commandSafeActuatorPositions();
 
   delay(5);
-  // initializeControlAllocation();
   calibrateAirspeedSensor();
   initializeInitialAttitude();
   initializeInitialControlMode();
   initializeControlFilters();
-#endif
-}
+  publishAuxiliarySensors();
+  latchAuxiliarySensors();
+  startFlightStorage();
 
-// 执行一次控制周期：采样与估计、生成控制量、输出与记录，最后读取下一周期遥控指令并等待 500 Hz 节拍。
-void loop() {
-#if COFLY_BUILD_HIL
-  hilLoop();
-#else
+  // No worker can run until all handles and the safe initial state are installed.
+  vTaskSuspendAll();
+  storageHandle = xTaskCreateStatic(storageTask, "Storage", 3072, nullptr, 1, storageStack, &storageTcb);
+  auxiliaryHandle = xTaskCreateStatic(auxiliaryTask, "Aux", 1536, nullptr, 3, auxiliaryStack, &auxiliaryTcb);
+  linksHandle = xTaskCreateStatic(linkTask, "Links", 1024, nullptr, 4, linksStack, &linksTcb);
+  controlHandle = xTaskCreateStatic(controlTask, "Control", 2048, nullptr, 5, controlStack, &controlTcb);
+  configASSERT(storageHandle && auxiliaryHandle && linksHandle && controlHandle);
+  xTaskResumeAll();
 
-  updateFlightClock();
-  updateInertialSensors();
-  getairspeed();
-  getRotateSensor1();
-  pollSensorCalibration();
-  ProcessButtonState();
-  displayAttitude();
-  Strain_read_all();
-
-  if (!aircraftConfigurationValid() || parameterRebootRequired()) {
-    setFlightLocked(true);
-    commandSafeActuatorPositions();
-    RadioTuning::clearActivity();
-    runDebugPrints();
+  for (;;) {
+    serviceCalibrationParameters();
     pollParameterService();
     telemetry();
-    loopRate(CONTROL_LOOP_RATE_HZ);
-    return;
+    runDebugPrints();
+    vTaskDelay(1);
   }
-
-  // getpinvBplusmini();
-  receiveSensorData();
-  runControlCycle();
-  convertControlCommandsToPWM();
-  prepareActuatorCommands();
-  applyAndTransmitActuatorCommands();
-  runDebugPrints();
-
-  logFlightData();
-
-  getCommands(); // 接收值供下一周期控制使用，避免周期中途改变控制输入。
-  updateRadioNormalized();
-  RadioTuning::update();
-  pollParameterService();
-  telemetry();
-
-  loopRate(CONTROL_LOOP_RATE_HZ); // 若本周期已超时，loopRate 不会额外等待。
-#endif
 }
+} // namespace
+
+FlightStackMargins flightStackMargins() {
+  return {uxTaskGetStackHighWaterMark(controlHandle), uxTaskGetStackHighWaterMark(linksHandle),
+          uxTaskGetStackHighWaterMark(auxiliaryHandle), uxTaskGetStackHighWaterMark(parameterHandle),
+          uxTaskGetStackHighWaterMark(storageHandle)};
+}
+
+void setup() {
+  parameterHandle = xTaskCreateStatic(parameterTask, "Parameters", 3072, nullptr, 2,
+                                      parameterStack, &parameterTcb);
+  configASSERT(parameterHandle);
+  vTaskStartScheduler();
+  for (;;) {} // A failed scheduler start must never enter flight operation.
+}
+
+void loop() {}
+
+#endif

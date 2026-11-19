@@ -81,6 +81,7 @@ void convertControlCommandsToPWM()
       pwm_servo5_min_us, pwm_channel5_trim, pwm_servo5_max_us, pwm_channel5_mode);
 }
 
+#if COFLY_BUILD_HIL
 // 直接将本周期从机逻辑输出打包，不保留额外中间缓存。
 bool prepareActuatorCommandsChecked() {
   if (aircraftId() != 1) return true;
@@ -97,6 +98,8 @@ bool prepareActuatorCommandsChecked() {
   return valid;
 }
 void prepareActuatorCommands() { (void)prepareActuatorCommandsChecked(); }
+
+#endif
 
 // 直接应用已准备好的物理 PWM，再发送或转发机间数据。
 void finalizeActuatorPwm(bool locked) {
@@ -120,28 +123,9 @@ void finalizeActuatorPwm(bool locked) {
 }
 
 #if !COFLY_BUILD_HIL
-void applyAndTransmitActuatorCommands()
-{
+// Links owns command transmission. Only Mixer writes the local outputs.
+void applyActuatorCommands() {
   finalizeActuatorPwm(isFlightLocked());
   ActuatorFlexPwm::write(ActuatorOutput);
-
-  // if (aircraftIsSingle())
-  //   return;
-  if (aircraftId() == 1)
-  {
-    if (CommandLinks::left)
-    {
-      CommandLinks::left->sendPreparedChildCommands();
-    }
-    if (CommandLinks::right)
-    {
-      CommandLinks::right->sendPreparedChildCommands();
-    }
-  }
-  else
-  {
-    forwardReceivedChildSensors();
-    forwardReceivedChildCommands();
-  }
 }
 #endif

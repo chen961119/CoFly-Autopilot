@@ -2,7 +2,7 @@
 
 #include "parameters/parameter_registry.h"
 
-// Main-loop-only SD snapshot IO. The caller owns the registry and defaults.
+// The boot task loads snapshots. Runtime saves execute on the storage owner.
 namespace ParameterSD {
 // EEPROM flag gates parameter writes only. Loading and flight logging are independent.
 extern int32_t saveEnabled;
