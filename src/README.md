@@ -31,7 +31,7 @@
 
 PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录。`teensy41` 和 `teensy41_debug` 用 `-<hil/>` 排除板端 HITL 模块。仅 `teensy41_hil` 编译该模块并加载 QNEthernet。各环境的专用库见 [HITL 构建说明](../tools/teensy_hitl/README.md#板端源码和专用库)。
 
-控制流程的七层职责和主从并列运行路径见 [控制架构](../docs/control-architecture.md)。原动态矩阵模型仍保留于 `control/control_allocation.cpp`，尚未接入当前固定系数混控。
+控制流程的七层职责和主从并列运行路径见 [控制架构](../docs/control-architecture.md)。
 
 
 ## 统一惯性测量接口
