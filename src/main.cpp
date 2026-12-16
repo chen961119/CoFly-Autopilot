@@ -1,3 +1,6 @@
+#if COFLY_BUILD_HIL
+#include "hil/hil_entry.h"
+#endif
 #include "config/aircraft_config.h"
 #include "system/flight_lock.h"
 // 飞控入口：仅编排初始化与每周期任务；各模块的状态和实现留在对应模块中。
@@ -22,6 +25,9 @@
 
 // 按通信、人机界面、传感器、执行器和控制器的依赖顺序完成上电初始化。
 void setup() {
+#if COFLY_BUILD_HIL
+  hilSetup();
+#else
 
   // 建立串口链路，再初始化传感器、执行器和控制器。
   beginHumanInterfaceLinks();
@@ -60,10 +66,14 @@ void setup() {
   initializeInitialAttitude();
   initializeInitialControlMode();
   initializeControlFilters();
+#endif
 }
 
 // 执行一次控制周期：采样与估计、生成控制量、输出与记录，最后读取下一周期遥控指令并等待 500 Hz 节拍。
 void loop() {
+#if COFLY_BUILD_HIL
+  hilLoop();
+#else
 
   updateFlightClock();
   updateInertialSensors();
@@ -100,4 +110,5 @@ void loop() {
   telemetry();
 
   loopRate(500);// 目标频率 500 Hz；若本周期已超时，loopRate 不会额外等待。
+#endif
 }

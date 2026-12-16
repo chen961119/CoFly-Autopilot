@@ -469,10 +469,29 @@ bool airspeedReadValid = false;
 uint32_t lastValidAirspeedTime = 0;
 }
 
+// HIL 注入不能仅覆盖 airspeed，否则控制器会一直走无有效反馈的回退分支。
+#if COFLY_BUILD_HIL
+#include "hil/hil_clock.h"
+#else
+#include <Arduino.h>
+static inline uint32_t interaircraftClockUs() { return micros(); }
+static inline uint32_t interaircraftClockMs() { return millis(); }
+#endif
 bool airspeedValid() {
   return airspeedReadValid &&
-      static_cast<uint32_t>(micros() - lastValidAirspeedTime) <= 100000UL;
+      static_cast<uint32_t>(interaircraftClockUs() - lastValidAirspeedTime) <= 100000UL;
 }
+#if COFLY_BUILD_HIL
+// 模型替代传感器成功采样；保留实飞 0..100 m/s 有效包线与 100 ms 新鲜度判断。
+// 每个 PREPARE 恰好发布一次，墙钟等待不改变逻辑新鲜度。
+void publishHilAirspeed(float value) {
+  airspeed = value;
+  uint32_t bits;
+  memcpy(&bits, &value, sizeof(bits));
+  airspeedReadValid = (bits & 0x7f800000u) != 0x7f800000u && value >= 0 && value <= 100;
+  if (airspeedReadValid) lastValidAirspeedTime = interaircraftClockUs();
+}
+#endif
 
 AirspeedDiagnostics airspeedDiagnostics() {
   const auto &sample = airspeedSensor.MS4525_param;
@@ -927,14 +946,8 @@ void initializeAngularAccelerationFilters() {
 }
 
 // 由选定 IMU 的 ang_vel 估计 ang_acc，单位为 rad/s²；异常采样间隔时清零输出。
-void getAngularACC() {
-  // 先平滑角速度再差分，最后滤波并限幅，避免差分放大传感器噪声。
-  unsigned long now = micros();
-
-  float dt_deriv = (now - prev_time_gyro_deriv) * 1.0e-6f;
-  prev_time_gyro_deriv = now;
-
-  if (dt_deriv <= 0.0f || dt_deriv > 0.01f) {
+void updateAngularAccelerationWithDt(float sampleDt) {
+  if (sampleDt <= 0.0f || sampleDt > 0.01f) {
     // 首次调用或采样中断后重建历史值，跳过本次角加速度计算。
     gyroX_filt_prev = Units::toRadians(gyroDerivFiltX.apply(Units::toDegrees(ang_vel[0])));
     gyroY_filt_prev = Units::toRadians(gyroDerivFiltY.apply(Units::toDegrees(ang_vel[1])));
@@ -949,9 +962,9 @@ void getAngularACC() {
   float gyroY_now = gyroDerivFiltY.apply(Units::toDegrees(ang_vel[1]));
   float gyroZ_now = gyroDerivFiltZ.apply(Units::toDegrees(ang_vel[2]));
 
-  float dp_raw = (gyroX_now - Units::toDegrees(gyroX_filt_prev)) / dt_deriv;
-  float dq_raw = (gyroY_now - Units::toDegrees(gyroY_filt_prev)) / dt_deriv;
-  float dr_raw = (gyroZ_now - Units::toDegrees(gyroZ_filt_prev)) / dt_deriv;
+  float dp_raw = (gyroX_now - Units::toDegrees(gyroX_filt_prev)) / sampleDt;
+  float dq_raw = (gyroY_now - Units::toDegrees(gyroY_filt_prev)) / sampleDt;
+  float dr_raw = (gyroZ_now - Units::toDegrees(gyroZ_filt_prev)) / sampleDt;
 
   ang_acc[0] = Units::toRadians(angularAccFiltX.apply(dp_raw));
   ang_acc[1] = Units::toRadians(angularAccFiltY.apply(dq_raw));
@@ -965,6 +978,21 @@ void getAngularACC() {
   ang_acc[0] = Units::toRadians(constrain(Units::toDegrees(ang_acc[0]), -deriv_limit, deriv_limit));
   ang_acc[1] = Units::toRadians(constrain(Units::toDegrees(ang_acc[1]), -deriv_limit, deriv_limit));
   ang_acc[2] = Units::toRadians(constrain(Units::toDegrees(ang_acc[2]), -deriv_limit, deriv_limit));
+}
+void getAngularACC() {
+  unsigned long now = micros();
+  float dt_deriv = (now - prev_time_gyro_deriv) * 1.0e-6f;
+  prev_time_gyro_deriv = now;
+  updateAngularAccelerationWithDt(dt_deriv);
+}
+
+void resetAngularAccelerationState() {
+  PX4LowPassFilter2p *filters[] = {&gyroDerivFiltX, &gyroDerivFiltY, &gyroDerivFiltZ,
+                                  &angularAccFiltX, &angularAccFiltY, &angularAccFiltZ};
+  for (auto *filter : filters) filter->reset(0.0f);
+  gyroX_filt_prev = gyroY_filt_prev = gyroZ_filt_prev = 0.0f;
+  prev_time_gyro_deriv = 0;
+  for (float &value : ang_acc) value = 0.0f;
 }
 
 

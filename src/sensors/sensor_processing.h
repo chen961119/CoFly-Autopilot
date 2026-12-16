@@ -99,3 +99,10 @@ bool ResetRotateSensor();
 void loadRotateSensorOffset();
 void calibrateAirspeedSensor();
 void calibrateAttitude();
+
+#if COFLY_BUILD_HIL
+void updateAngularAccelerationWithDt(float sampleDt);
+void resetAngularAccelerationState();
+// 仅 COFLY_BUILD_HIL 构建提供实现；普通模式不调用。
+void publishHilAirspeed(float value);
+#endif

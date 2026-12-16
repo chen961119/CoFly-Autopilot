@@ -43,6 +43,7 @@ pio device monitor -e teensy41
 - [飞行数据浏览器](tools/flight_data_browser/README.md)：读取 SD 日志，多文件对比、子图、飞行区段、FFT 和 CSV 导出。
 - [USB / X6 地面站](tools/ground_station/README.md)：通过 USB 或 3DR X6 读取、修改与保存本机参数，查看姿态和构型，支持 SD 恢复和串口日志。
 - [Teensy 板上断点调试](tools/teensy_debug/README.md)：通过 `teensy41_debug` 环境与 VS Code 调试板上固件。
+- [多机 HITL](tools/teensy_hitl/README.md) 的主机入口是 [buildHIL.m](tools/teensy_hitl/buildHIL.m)，再运行 [initHIL.m](tools/teensy_hitl/initHIL.m)。固件单独使用 `teensy41_hil`，固件、Simulink 对象和 Python 模拟器跟随 `COFLY_AIRCRAFT_COUNT`。
 
 ## 仓库结构
 
@@ -59,6 +60,7 @@ CoFly-Autopilot/
 │   ├── telemetry/            # X6 双向数传
 │   ├── system/               # 时钟、锁定与重启
 │   ├── diagnostics/          # 诊断输出与固件调试
+│   ├── hil/                  # 仅 HITL 固件编译的板端模块
 │   ├── interface/            # 按键与 OLED
 │   ├── logging/              # SD 日志
 │   ├── math/                 # 数学工具
@@ -66,8 +68,9 @@ CoFly-Autopilot/
 ├── lib/                      # 随仓库保存的驱动和依赖库
 ├── tools/
 │   ├── flight_data_browser/  # Python 飞行日志读取与分析
-│   ├── ground_station/    # USB / X6 地面站与测试
-│   └── teensy_debug/         # 板上调试脚本与配置模板
+│   ├── ground_station/       # USB / X6 地面站与测试
+│   ├── teensy_debug/         # 板上调试脚本、配置模板与调试库
+│   └── teensy_hitl/          # HITL 上位机、动力学模型、验证与专用依赖
 ├── docs/
 │   ├── README.md             # 文档导航
 │   ├── architecture.md       # 当前架构与模块职责

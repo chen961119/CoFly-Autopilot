@@ -21,3 +21,9 @@ void displayfilenum();
 void displayAttitude();
 void displayRebootRequired();
 void displayFlightModeIndicators(FlightMode mode);
+
+// [HIL CFG 2026-10-28 v2.0] 上电初始化一次；仅配置/运行边界刷新，运行拍内禁止调用。
+#if COFLY_BUILD_HIL
+void initializeHilIdentityDisplay();
+void displayHilIdentity(bool running, bool rebootRequired);
+#endif

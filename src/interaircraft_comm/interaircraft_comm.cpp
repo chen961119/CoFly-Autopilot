@@ -1,3 +1,13 @@
+#if COFLY_BUILD_HIL
+#include "hil/hil_clock.h"
+#else
+#include <Arduino.h>
+static inline uint32_t interaircraftClockUs() { return micros(); }
+static inline uint32_t interaircraftClockMs() { return millis(); }
+#endif
+#if COFLY_BUILD_HIL
+#include "hil/hil_serial_hooks.h"
+#endif
 #include "diagnostics/diagnostic_frame.h"
 #include "math/units.h"
 #include "interaircraft_comm/interaircraft_comm.h"
@@ -72,9 +82,16 @@ void AircraftCommandLink::sendPreparedChildCommands() {
   if (receivePort && !dataReceived)
     // 配有上级输入的对象不能在首个有效命令到达前发送默认缓存。
     return;
-  const uint32_t now = micros();
-  if (static_cast<uint32_t>(now - lastTransmitTimeUs) < SEND_INTERVAL_US)
+#if COFLY_BUILD_HIL
+  if (!Hil::serialTxAllowed(Hil::LinkKind::Command, this)) return;
+#endif
+  const uint32_t now = interaircraftClockUs();
+  if (static_cast<uint32_t>(now - lastTransmitTimeUs) < SEND_INTERVAL_US) {
+#if COFLY_BUILD_HIL
+    Hil::serialNotDue(Hil::LinkKind::Command, this, lastTransmitTimeUs + SEND_INTERVAL_US);
+#endif
     return;
+  }
   lastTransmitTimeUs = now;
 
   uint8_t buffer[FRAME_SIZE] = {};
@@ -85,15 +102,29 @@ void AircraftCommandLink::sendPreparedChildCommands() {
   for (size_t index = 0; index < FRAME_SIZE - CHECKSUM_SIZE; ++index)
     checksum += buffer[index];
   buffer[FRAME_SIZE - CHECKSUM_SIZE] = checksum;
+#if COFLY_BUILD_HIL
+  if (transmitPort->availableForWrite() < static_cast<int>(sizeof(buffer))) {
+    Hil::serialFault(Hil::SerialFault::TxCapacity); return;
+  }
+  const size_t submitted = transmitPort->write(buffer, sizeof(buffer));
+  Hil::serialSubmitted(Hil::LinkKind::Command, this, buffer, sizeof(buffer), submitted);
+#else
   transmitPort->write(buffer, sizeof(buffer));
+#endif
 }
 
 // 完整帧校验通过后才更新命令属性；半帧和坏帧保留上一份有效命令。
 void AircraftCommandLink::receiveCommandData() {
   if (!receivePort)
     return;
+#if COFLY_BUILD_HIL
+  if (!Hil::serialRxAllowed(Hil::LinkKind::Command, this)) return;
+#endif
   while (receivePort->available()) {
     const uint8_t byte = static_cast<uint8_t>(receivePort->read());
+#if COFLY_BUILD_HIL
+    if (!Hil::serialReadByte(Hil::LinkKind::Command, this)) return;
+#endif
     if (receivePosition == 0 && byte != 0x55)
       continue;
     if (receivePosition == 1 && byte != 0x60) {
@@ -108,9 +139,16 @@ void AircraftCommandLink::receiveCommandData() {
     uint8_t checksum = 0;
     for (unsigned int index = 0; index < FRAME_SIZE - 1; ++index)
       checksum += receiveBuffer[index];
-    if (checksum != receiveBuffer[FRAME_SIZE - 1])
+    if (checksum != receiveBuffer[FRAME_SIZE - 1]) {
+#if COFLY_BUILD_HIL
+      Hil::serialFault(Hil::SerialFault::Checksum);
+#endif
       continue;
+    }
 
+#if COFLY_BUILD_HIL
+    if (!Hil::serialAcceptFrame(Hil::LinkKind::Command, this, receiveBuffer, FRAME_SIZE)) return;
+#endif
     std::memcpy(&commandPayload, receiveBuffer + HEADER_SIZE, sizeof(commandPayload));
     dataReceived = true;
     getCommandLink();
@@ -168,15 +206,21 @@ void AircraftSensorLink::configure(Stream *output, Stream *input, bool isLeft) {
 }
 
 bool AircraftSensorLink::isDataFresh() const {
-  return dataReceived && static_cast<uint32_t>(millis() - lastReceiveTimeMs) <= FRESH_INTERVAL_MS;
+  return dataReceived && static_cast<uint32_t>(interaircraftClockMs() - lastReceiveTimeMs) <= FRESH_INTERVAL_MS;
 }
 
 // 每个对象只保存自己串口的半帧；校验通过后复制协议数据并统一发布。
 void AircraftSensorLink::receiveSensorData() {
   if (!receivePort)
     return;
+#if COFLY_BUILD_HIL
+  if (!Hil::serialRxAllowed(Hil::LinkKind::Sensor, this)) return;
+#endif
   while (receivePort->available()) {
     const uint8_t byte = static_cast<uint8_t>(receivePort->read());
+#if COFLY_BUILD_HIL
+    if (!Hil::serialReadByte(Hil::LinkKind::Sensor, this)) return;
+#endif
     if (receivePosition == 0 && byte != 0x55)
       continue;
     if (receivePosition == 1 && byte != 0x71) {
@@ -190,15 +234,26 @@ void AircraftSensorLink::receiveSensorData() {
     uint8_t checksum = 0;
     for (size_t index = 0; index < FRAME_SIZE - CHECKSUM_SIZE; ++index)
       checksum += receiveBuffer[index];
-    if (checksum != receiveBuffer[FRAME_SIZE - CHECKSUM_SIZE])
+    if (checksum != receiveBuffer[FRAME_SIZE - CHECKSUM_SIZE]) {
+#if COFLY_BUILD_HIL
+      Hil::serialFault(Hil::SerialFault::Checksum);
+#endif
       continue;
+    }
     // 在复制为 bool 前验证其线上表示，避免读取非法 bool 值。
-    if (receiveBuffer[HEADER_SIZE + offsetof(SensorPayload, isLeft)] > 1)
+    if (receiveBuffer[HEADER_SIZE + offsetof(SensorPayload, isLeft)] > 1) {
+#if COFLY_BUILD_HIL
+      Hil::serialFault(Hil::SerialFault::Semantic);
+#endif
       continue;
+    }
+#if COFLY_BUILD_HIL
+    if (!Hil::serialAcceptFrame(Hil::LinkKind::Sensor, this, receiveBuffer, FRAME_SIZE)) return;
+#endif
     std::memcpy(&sensorPayload, receiveBuffer + HEADER_SIZE, sizeof(sensorPayload));
     getSensorLink();
     dataReceived = true;
-    lastReceiveTimeMs = millis();
+    lastReceiveTimeMs = interaircraftClockMs();
     printReceivedData(sensorLinkDebugSetting());
   }
 }
@@ -297,9 +352,16 @@ void AircraftSensorLink::setSensorLink() {
 void AircraftSensorLink::forwardReceivedChildSensors() {
   if (!receivePort || !transmitPort)
     return;
-  const uint32_t now = micros();
-  if (static_cast<uint32_t>(now - lastTransmitTimeUs) < SEND_INTERVAL_US)
+#if COFLY_BUILD_HIL
+  if (!Hil::serialTxAllowed(Hil::LinkKind::Sensor, this)) return;
+#endif
+  const uint32_t now = interaircraftClockUs();
+  if (static_cast<uint32_t>(now - lastTransmitTimeUs) < SEND_INTERVAL_US) {
+#if COFLY_BUILD_HIL
+    Hil::serialNotDue(Hil::LinkKind::Sensor, this, lastTransmitTimeUs + SEND_INTERVAL_US);
+#endif
     return;
+  }
   lastTransmitTimeUs = now;
   setSensorLink();
 
@@ -311,5 +373,13 @@ void AircraftSensorLink::forwardReceivedChildSensors() {
   for (size_t index = 0; index < FRAME_SIZE - CHECKSUM_SIZE; ++index)
     checksum += buffer[index];
   buffer[FRAME_SIZE - CHECKSUM_SIZE] = checksum;
+#if COFLY_BUILD_HIL
+  if (transmitPort->availableForWrite() < static_cast<int>(sizeof(buffer))) {
+    Hil::serialFault(Hil::SerialFault::TxCapacity); return;
+  }
+  const size_t submitted = transmitPort->write(buffer, sizeof(buffer));
+  Hil::serialSubmitted(Hil::LinkKind::Sensor, this, buffer, sizeof(buffer), submitted);
+#else
   transmitPort->write(buffer, sizeof(buffer));
+#endif
 }

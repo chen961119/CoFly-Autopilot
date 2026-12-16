@@ -1,4 +1,7 @@
 #include "parameters/parameter_service.h"
+#if COFLY_BUILD_HIL
+#include "interaircraft_comm/interaircraft_comm.h"
+#endif
 #include "ground_station_service/ground_station_service.h"
 #include "ground_station_service/sd_file_service.h"
 #include "config/serial_config.h"
@@ -35,6 +38,11 @@ size_t count;
 ParameterIndices indices;
 bool storageReady;
 bool rebootRequired = false;
+#if COFLY_BUILD_HIL
+// 配置快照保留真正参数值；控制RAM里的两个调试抑制覆盖和临时机号不会被误持久化。
+double hilConfiguredValues[MAX_PARAMETERS];
+bool hilConfiguration = true;
+#endif
 enum class StorageNotice { None, Saved, Failed };
 
 // Each physical link owns its parser, reply cursor and parameter snapshot.
@@ -58,7 +66,7 @@ struct ParameterSession {
   void queueReply(uint32_t id, const char *format, ...);
   void error(uint32_t id, const char *code, const char *message);
   void handleCommand(char *line);
-  void poll(Stream &port);
+  void poll(Stream &port, bool receive = true);
   bool queueDiagnostic(Stream &port, const char *text, size_t length);
 };
 ParameterSession usbSession, radioSession;
@@ -111,10 +119,22 @@ bool persist(const double *values, ParameterStorage medium) {
 
 void applyCandidateParameters() {
   for (size_t i = 0; i < count; ++i) {
+#if COFLY_BUILD_HIL
+    const bool changed = hilConfiguredValues[i] != candidate[i];
+    if (table[i].effect == ParameterEffect::Reboot && changed) rebootRequired = true;
+    // 未显式修改的重启参数保留RAM覆盖（例如临时A身份），不因修改一个PID而偷偷换机号。
+    if (table[i].effect != ParameterEffect::Reboot || changed) table[i].write(candidate[i]);
+    hilConfiguredValues[i] = candidate[i];
+#else
     if (table[i].effect == ParameterEffect::Reboot && table[i].read() != candidate[i])
       rebootRequired = true;
     table[i].write(candidate[i]);
+#endif
   }
+#if COFLY_BUILD_HIL
+  commandLinkDebugSetting() = 0;
+  sensorLinkDebugSetting() = 0;
+#endif
   if (rebootRequired)
     setFlightLocked(true);
 }
@@ -126,6 +146,9 @@ bool flushMedium(ParameterStorage medium) {
   if (medium == ParameterStorage::SD && sdFileSessionActive()) return false;
   for (size_t i = 0; i < count; ++i)
     candidate[i] = table[i].read();
+#if COFLY_BUILD_HIL
+  memcpy(candidate, hilConfiguredValues, count * sizeof(double));
+#endif
   const bool success = persist(candidate, medium);
   pending.completed(success, millis());
   storageNotice(medium, success ? StorageNotice::Saved : StorageNotice::Failed);
@@ -157,6 +180,9 @@ bool requiresFlightLock(const FlightParameter &parameter) {
 
 enum class SaveResult { Rejected, Pending, Saved };
 SaveResult saveOne(size_t index, double value) {
+#if COFLY_BUILD_HIL
+  if (!hilConfiguration) return SaveResult::Rejected;
+#endif
   if (index == count || table[index].readOnly || !validValue(index, value))
     return SaveResult::Rejected;
   if (!table[index].integer)
@@ -165,6 +191,9 @@ SaveResult saveOne(size_t index, double value) {
     return SaveResult::Rejected;
   for (size_t i = 0; i < count; ++i)
     candidate[i] = table[i].read();
+#if COFLY_BUILD_HIL
+  memcpy(candidate, hilConfiguredValues, count * sizeof(double));
+#endif
   candidate[index] = value;
   if (!validActuatorPwmParameters(table, count, candidate, indices.actuators))
     return SaveResult::Rejected;
@@ -175,7 +204,11 @@ SaveResult saveOne(size_t index, double value) {
   const size_t marker = indices.imuValid;
   if (calibrationOffset && marker == count)
     return SaveResult::Rejected;
+#if COFLY_BUILD_HIL
+  if (hilConfiguredValues[index] == value)
+#else
   if (table[index].read() == value)
+#endif
     return (table[index].storage == ParameterStorage::SD ? sdSave.dirty : eeSave.dirty)
                ? SaveResult::Pending
                : SaveResult::Saved;
@@ -212,7 +245,11 @@ void ParameterSession::error(uint32_t id, const char *code, const char *message)
   queueReply(id, "ERROR\t%s\t%s", code, message);
 }
 
+#if COFLY_BUILD_HIL
+FLASHMEM __attribute__((noinline))
+#endif
 void ParameterSession::handleCommand(char *line) {
+#if !COFLY_BUILD_HIL
   if (!strncmp(line, "SD ", 3) || !strncmp(line, "SD\t", 3)) {
     if (this != &usbSession) {
       error(0, "USB_REQUIRED", "SD files require USB");
@@ -227,6 +264,7 @@ void ParameterSession::handleCommand(char *line) {
     txLength = strlen(txLine);
     return;
   }
+#endif
   char *tokens[7];
   size_t tokenCount = 0;
   char *save;
@@ -248,11 +286,19 @@ void ParameterSession::handleCommand(char *line) {
     error(0, "SYNTAX", "Request ID must be uint32");
     return;
   }
+#if COFLY_BUILD_HIL
+  // 保留请求ID，PC才能把拒绝与当前事务对应；Ready（两拍之间）也禁止PARAM。
+  if (!hilConfiguration) { error(id, "HIL_CONFIG_LOCKED", "End group session before PARAM operations"); return; }
+#endif
   if (!strcmp(tokens[1], "HELP") && tokenCount <= 3) {
     queueReply(id, "HELP\tPARAM READ [id]; PARAM SET id name value; PARAM RESET_SD id CONFIRM; PARAM HELP [id]");
   } else if (!strcmp(tokens[1], "READ") && tokenCount <= 3) {
     for (size_t i = 0; i < count; ++i)
+#if COFLY_BUILD_HIL
+      snapshot[i] = hilConfiguredValues[i];
+#else
       snapshot[i] = table[i].read();
+#endif
     listId = id;
     listIndex = 0;
     listing = true;
@@ -263,6 +309,10 @@ void ParameterSession::handleCommand(char *line) {
                static_cast<unsigned>(loadStats.defaultsUsed),
                static_cast<unsigned>(loadStats.skipped), static_cast<unsigned>(MAX_PARAMETER_NAME));
   } else if (!strcmp(tokens[1], "RESET_SD")) {
+#if COFLY_BUILD_HIL
+    error(id, "HIL_READ_ONLY", "RESET_SD disabled in HITL");
+    return;
+#else
     if (tokenCount != 4 || strcmp(tokens[3], "CONFIRM")) {
       error(id, "SYNTAX", "Use PARAM RESET_SD id CONFIRM");
       return;
@@ -310,6 +360,7 @@ void ParameterSession::handleCommand(char *line) {
       loadImuCalibration();
     updateRadioNormalized();
     queueReply(id, "RESET_SD\t%u\tSAVED", static_cast<unsigned>(resetCount));
+#endif
   } else if (!strcmp(tokens[1], "SET") && tokenCount == 5) {
     const size_t index = findParameterIndex(table, count, tokens[3]);
     if (index == count) {
@@ -349,7 +400,11 @@ void ParameterSession::handleCommand(char *line) {
 }
 } // namespace
 
-void initializeParameterService(bool sdReady) {
+#if COFLY_BUILD_HIL
+FLASHMEM __attribute__((noinline))
+#endif
+static void initializeParametersWithPolicy(bool sdReady, bool allowWriteBack, HilParameterInitReport *report) {
+  if (report) *report = HilParameterInitReport{};
   rebootRequired = false;
   sdSave = {};
   eeSave = {};
@@ -456,8 +511,8 @@ void initializeParameterService(bool sdReady) {
   if (!validAircraftConfiguration(candidate[idIndex])) {
     candidate[idIndex] = 0;
   }
-  const bool eeSaved = saveEEPROMParameters(candidate);
-  if (!eeSaved) {
+  const bool eeSaved = allowWriteBack && saveEEPROMParameters(candidate);
+  if (allowWriteBack && !eeSaved) {
     candidate[idIndex] = 0;
     candidate[indices.imuValid] = 0;
     loadState = "EEPROM_ERROR";
@@ -478,10 +533,36 @@ void initializeParameterService(bool sdReady) {
         loadState = "MIGRATED";
     }
   }
+#if COFLY_BUILD_HIL
+  memcpy(hilConfiguredValues, candidate, count * sizeof(double));
+  hilConfiguration = true;
+#endif
+  if (!allowWriteBack) loadState = "HIL_EXPLICIT_SAVE";
   activateAircraftConfiguration();
+  if (report) {
+    report->registryValid = table && count && count <= MAX_PARAMETERS;
+    report->ready = report->registryValid && aircraftConfigurationValid();
+    report->loadedEEPROM = haveEEPROM;
+    report->loadedSD = loadedSD;
+    report->ramOnly = !allowWriteBack;
+    report->needsMigration = needsMigration;
+    for (size_t i = 0; i < count; ++i)
+      if (table[i].storage == ParameterStorage::SD && !ParameterSD::hasRecord(i) && eepromLoaded[i])
+        report->needsMigration = true;
+  }
   USBSerial.printf("[PARAM] %s; EEPROM %s; aircraft %s/%d\n", loadState, eepromParameterState(),
                    aircraftName(), aircraftCount());
 }
+
+void initializeParameterService(bool sdReady) {
+  initializeParametersWithPolicy(sdReady, true, nullptr);
+}
+#if COFLY_BUILD_HIL
+bool initializeHilParameterProfile(bool sdReady, HilParameterInitReport &report) {
+  initializeParametersWithPolicy(sdReady, false, &report);
+  return report.ready;
+}
+#endif
 
 bool saveParameterValue(const char *name, double value) {
   return saveOne(findParameterIndex(table, count, name), value) != SaveResult::Rejected;
@@ -579,7 +660,7 @@ bool ParameterSession::queueDiagnostic(Stream &port, const char *text, size_t le
   return true;
 }
 
-void ParameterSession::poll(Stream &port) {
+void ParameterSession::poll(Stream &port, bool receive) {
   if (!table || count == 0 || count > MAX_PARAMETERS) return;
   // Drop abandoned partial commands after a radio interruption. Complete
   // commands retain the same validation/locking as the USB service.
@@ -621,7 +702,7 @@ void ParameterSession::poll(Stream &port) {
     }
     return;
   }
-  if (!port.available() &&
+  if ((!receive || !port.available()) &&
       (sdNotice != StorageNotice::None || eeNotice != StorageNotice::None)) {
     auto &notice = eeNotice != StorageNotice::None ? eeNotice : sdNotice;
     queueReply(0, "STORAGE\t%s\t%s", eeNotice != StorageNotice::None ? "EEPROM" : "SD",
@@ -629,6 +710,7 @@ void ParameterSession::poll(Stream &port) {
     notice = StorageNotice::None;
     return;
   }
+  if (!receive) return; // HIL唯一USB读者在hil_entry；此桥仅发送完整参数协议帧。
   // No readStringUntil()/delay(): fragments arrive over successive cycles.
   for (unsigned budget = 0; budget < 64 && port.available(); ++budget) {
     int c = port.read();
@@ -681,3 +763,30 @@ bool queueDiagnosticOutput(const char *text, size_t length) {
   const bool radio = radioSession.queueDiagnostic(TelemetrySerial, text, length);
   return usb || radio;
 }
+
+#if COFLY_BUILD_HIL
+// [HIL CFG 2026-10-28 v2.0] 只在Idle配置窗口保存，绝不在ARM/TX/VERIFY/RUN调用保存。
+void setHilParameterConfigurationAllowed(bool allowed) { hilConfiguration = allowed; }
+bool hilParameterConfigurationAllowed() { return hilConfiguration; }
+bool hilParameterServiceBusy() {
+  return usbSession.txLength || usbSession.listing ||
+    usbSession.sdNotice != StorageNotice::None || usbSession.eeNotice != StorageNotice::None;
+}
+bool hilParameterStartReady() {
+  return hilConfiguration && table && count && !hilParameterServiceBusy() &&
+    !sdSave.dirty && !eeSave.dirty && !rebootRequired;
+}
+bool submitHilParameterCommand(const char *line) {
+  if (!line || strncmp(line, "PARAM", 5) || hilParameterServiceBusy()) return false;
+  if (!table || !count) { usbSession.error(0,"REGISTRY_INVALID","Parameter registry invalid"); return true; }
+  const size_t n = strlen(line);
+  if (n >= LINE_SIZE) { usbSession.error(0,"LINE_TOO_LONG","Parameter command too long"); return true; }
+  memcpy(usbSession.rxLine, line, n + 1);
+  usbSession.handleCommand(usbSession.rxLine);
+  return true;
+}
+void pollHilParameterService() {
+  if (hilConfiguration && table && count) pollParameterSaves();
+  if (USBSerial) usbSession.poll(USBSerial, false);
+}
+#endif
