@@ -7,7 +7,7 @@
 | 配置 | 当前入口与默认值 |
 | --- | --- |
 | 飞机身份 | EEPROM 参数 `aircraft_id`，0 未配置，1=A～7=G，重启生效 |
-| 组合数量 | `src/config/aircraft_config.h` 中 `COFLY_AIRCRAFT_COUNT`，默认 3，支持 1/3/4/5/7 |
+| 组合数量 | `src/config/aircraft_config.h` 中 `COFLY_AIRCRAFT_COUNT`，默认 3，支持 1/3/5/7 |
 | 单机/多机 | 数量 1 为单机，身份设为 A；`TEAM` 只保留为存储配置标识 |
 | IMU 与接收机 | `src/config/flight_config.h` 当前定义 `INTIMU`、`USE_SBUS_RX` |
 | 俯仰与积分 | 本机 SD 参数 `pitch_controller=0`（PID，设为 1 选用 INDI）、`integralControlEnabled=1` |

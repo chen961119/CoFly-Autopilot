@@ -1,6 +1,7 @@
 #include "control/throttle_controller.h"
 #include "control/control_output.h"
 #include "parameters/control_parameters.h"
+#include "system/flight_clock.h"
 #include <stdint.h>
 #include <string.h>
 
@@ -18,7 +19,7 @@ float clamp(float value, float minimum, float maximum) {
 
 void ThrottleController::update(float throttleTarget, float measuredAirspeed,
                                 bool feedbackValid, bool enabled,
-                                bool integralEnabled, float dt) {
+                                bool integralEnabled) {
   using namespace ControlParameters;
   auto &output = throttleControlOutput;
   output = {};

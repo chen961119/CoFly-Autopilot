@@ -1,10 +1,10 @@
 #include "parameters/parameter_text.h"
+#include "config/aircraft_config.h"
 #include <stdio.h>
 
 namespace ParameterText {
 bool validAircraftMetadata(uint32_t aircraftCount, uint32_t aircraftId) {
-  return (aircraftCount == 1 || aircraftCount == 3 || aircraftCount == 4 ||
-          aircraftCount == 5 || aircraftCount == 7) && aircraftId <= aircraftCount;
+  return supportedAircraftCount(aircraftCount) && aircraftId <= aircraftCount;
 }
 uint32_t checksum(const uint8_t *data, size_t size) {
   uint32_t value = UINT32_MAX;

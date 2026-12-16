@@ -1,5 +1,6 @@
 #pragma once
+#include "allocation/common_master_mixer.h"
 #include "control/control_types.h"
 
-// 多机增稳分段模式的主机混控入口。每段 PID 只驱动该段两端机身的副翼。
-void mixSegmentedMasterCommands(const SegmentedRollControlOutput &segments);
+// 各段只贡献给两端机身的副翼，分段数据无效时返回全零。
+RollAllocation mixSegmentedRoll(const SegmentedRollControlOutput &segments);

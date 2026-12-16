@@ -9,13 +9,13 @@
 void runSlaveController() {
   auto &controllers = controlControllers();
   controllers.pitchPid.prepare(ControlParameters::integralControlEnabled != 0, controlModeChanged);
-  controllers.rollDamping.update();
-  if (controlModeChanged) controllers.pitchIndi.reset(targets.pitch);
+  controllers.pitchIndi.prepare(targets.pitch, controlModeChanged);
 
   const bool stabilized = isStabilizedMode(currentFlightMode);
-  controllers.roll.update(0.0f, false);
+  controllers.rollDamping.update();
+  controllers.equivalentRoll.update(0.0f, false, {});
   controllers.yawRate.update(0.0f, 0.0f, 0.0f, false);
-  controllers.throttle.update(0.0f, 0.0f, false, false, false, 0.0f);
+  controllers.throttle.update(0.0f, 0.0f, false, false, false);
   controllers.pitchPid.update(targets.pitch, stabilized && activePitchController == PitchController::PID);
   controllers.pitchIndi.update(targets.pitch, stabilized && activePitchController == PitchController::INDI);
   controllers.configuration.update(targets.configuration);

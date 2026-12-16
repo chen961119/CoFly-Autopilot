@@ -16,7 +16,7 @@ class CrcMismatchError(ValueError):
 
 
 def _validate_aircraft_metadata(total, identity):
-    if total not in (1, 3, 4, 5, 7) or not 0 <= identity <= total or identity != int(identity):
+    if total not in (1, 3, 5, 7) or not 0 <= identity <= total or identity != int(identity):
         raise ValueError("飞机总数或编号无效（编号 0 表示未配置）")
 
 

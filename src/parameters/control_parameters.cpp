@@ -72,6 +72,7 @@ float Kd_yaw_rate = 0.0f;       // 偏航角速度微分增益；当前设为零
 
 
 float Kp_Flap = 6.0f;         // 襟翼角度比例增益。
+float configurationAngle = 0.0f; // 度，独立于构型 PID 的开关。
 float configurationControlScale = 0.0f; // 默认关闭独立构型控制，设为 1 恢复原倍率。
 float Kff_FLAP_RATE = 0.114591561f;
 float Kp_FLAP_RATE = 0.229183123f;

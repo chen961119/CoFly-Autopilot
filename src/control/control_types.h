@@ -8,6 +8,7 @@ enum class PitchController { PID = 0, INDI = 1 };
 // 从机接收的 pitch 同样为 rad；主机遥控直通量另存于 manual_input。
 struct ControlTargets {
   float roll = 0, pitch = 0, yawRate = 0, throttle = 0;
+  float segmentedRoll[6] = {}; // 各段绝对滚转角目标（rad），顺序 BA、AC、DB、CE、FD、EG。
   float configuration[6] = {}; // 构型角目标（rad），顺序 AB、AC、BD、CE、DF、EG。
 };
 
@@ -42,13 +43,13 @@ struct RollDampingControlOutput {
   float rateTarget = 0; // rad/s；本机滚转阻尼的角速度指令，固定为 0。
 };
 
-struct RollControlOutput {
+struct EquivalentRollControlOutput {
   float pidOutput = 0; // 整机滚转 PID，分段模式为零，各段输出见 segmentedRollControlOutput。
   float filteredPidOutput = 0; // PID 控制量的低通滤波值。
   float filteredPidOutputDerivative = 0; // PID 控制量对时间的导数，经低通滤波。
-  float equivalentRollAngle = 0; // 等效滚转角，rad；分段模式仅供记录。
+  float equivalentRollAngle = 0; // 等效滚转角，rad；分段及手动模式仅供记录。
   float rateTarget = 0; // rad/s；整机角速度指令，分段模式为零。
-  float equivalentRollRate = 0; // rad/s；各机 p 的平均值，分段模式仅供记录。
+  float equivalentRollRate = 0; // rad/s；各机 p 的平均值，分段及手动模式仅供记录。
 };
 
 // 区段按子机次序排列，BA、AC、DB、CE、FD、EG，正方向统一为左至右。
@@ -56,7 +57,7 @@ struct RollControlOutput {
 struct SegmentedRollControlOutput {
   bool selected = false;
   bool valid = false;
-  float angleTarget[CONTROL_AIRCRAFT_SLOTS] = {}; // rad，含构型偏置
+  float angleTarget[CONTROL_AIRCRAFT_SLOTS] = {}; // rad，本拍采用的分段滚转目标
   float angleMean[CONTROL_AIRCRAFT_SLOTS] = {}; // rad
   float rateMean[CONTROL_AIRCRAFT_SLOTS] = {}; // rad/s，机体 p
   float rateTarget[CONTROL_AIRCRAFT_SLOTS] = {}; // rad/s

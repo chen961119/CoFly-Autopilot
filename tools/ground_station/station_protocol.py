@@ -45,7 +45,7 @@ def decode_fields(kind, fields):
             result[key] = float(result[key])
             if not math.isfinite(result[key]):
                 raise ValueError("构型包含非有限数值")
-        if result["count"] not in (1, 3, 4, 5, 7):
+        if result["count"] not in (1, 3, 5, 7):
             raise ValueError("不支持的机数")
         result["count"] = int(result["count"])
         for key in ("master", "left_valid", "right_valid"):

@@ -35,7 +35,7 @@
 | `targets.yawRate` | 同名 | 增稳 deg/s → rad/s | 原最大角速度参数不变，在目标生成处换算；主机手动模式仍为无量纲 ±1；C |
 | `targets.configuration[6]` | 同名 | deg → rad | 由新的 SI 构型角赋值；C |
 | `slaveTargets[].pitch`、`slaveCommands[].target.pitch`、`slaveCommand.target.pitch` | 同名 | deg → rad | 从机目标基值、所有交联增量、通信接收结果均转换；C |
-| `configurationAngleDeg` | `configurationAngle` | deg → rad | 上/下反仍为物理 ±10°，全局值为 ±π/18；C |
+| `configurationAngleDeg` | `configurationAngle` | deg → rad | 当前 SD 参数以度输入，目标生成时换算为 rad，日志仍为 rad |
 | `rollControlOutput.equivalentRollAngleDeg` | `equivalentRollAngle` | deg → rad | `roll_eq` 等私有状态仍为原值，仅全局发布转换；C |
 | `configurationControlOutput.angleErrorsDeg[6]` | `angleErrors[6]` | deg → rad | 全局目标减全局测量；控制增益、mixer 阈值使用前转回度；C |
 | `configurationControlOutput.measuredAnglesDeg[6]` | `measuredAngles[6]` | deg → rad | 六对相邻机体的 SI 姿态直接相减；C |
@@ -72,12 +72,12 @@
 | `Madgwick6DOF` | 四元数解算的姿态直接发布 rad，去掉输出转度系数 | C：200 周期的四元数和三轴姿态对照；B |
 | `updateAngularVelocityFilters` | 原实现不需要改动；输入/全局输出一起变为 rad/s | C、S：在连续周期中执行；B |
 | `control/control_types.h` | 全局结构体字段去度制后缀，逐项修订单位注释 | A：旧字段名不再存在；C：所有字段读写；B |
-| `control/control_modes.h/.cpp` | 构型角改名；遥控生成的物理目标转 SI，手动归一化目标不变 | C：两种模式、CH7 的 -0.5/-0.2/0/0.2/0.5 阈值；B |
+| `control/control_modes.h/.cpp` | 构型角改名；遥控生成的物理目标转 SI，手动归一化目标不变 | C：两种模式、上反和下反目标、CH7 不影响控制；B |
 | `control/command_generation.h/.cpp` | 保留三种度制兼容 getter 的返回尺度；所有从机目标基值/增量转 rad；构型误差读入转度 | C：五种机数、三个策略、900 周期；B |
 | `master_controller.cpp` | SI 物理目标在传入现有控制器前转原单位 | C：实际完整主机入口，PID/INDI 切换；B |
 | `slave_controller.cpp` | 从机俯仰目标在 reset/update 输入边界转度 | C：实际完整从机入口；B |
 | `manual_controller.cpp` | 手动模式保持归一化直通；增稳时被记录的未启用手动结果也保持原数值尺度 | C：两种模式四个发布字段对照；B |
-| `roll_pid_controller.cpp` | 全部本机/编队反馈读入转原单位；等效滚转角仅发布时转 SI | C：五种构型、积分开关、使能与模式切换；B |
+| `roll_pid_controller.cpp`（现拆为 [等效控制器](../src/control/equivalent_roll_pid_controller.cpp) 和 [单路 PID](../src/control/roll_pid.cpp)） | 全部本机/编队反馈读入转原单位；等效滚转角仅发布时转 SI | C：五种构型、积分开关、使能与模式切换；B |
 | `pitch_pid_controller.cpp` | 姿态、角速度反馈读入转原单位，原私有历史及 PID 计算不变 | C：900 周期对照；B |
 | `yaw_rate_pid_controller.cpp` | Z 轴滤波角速度读入转原单位，协调转弯公式不变 | C：900 周期对照；B |
 | `roll_damping_controller.cpp` | 滚转角速度读入转原单位，阻尼系数不变 | C：900 周期对照；B |
@@ -154,8 +154,8 @@ git diff --check
 | 8 | [src/README.md](../src/README.md) | 48 | 48 | -1 / +1 | `PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录` |
 | 9 | [src/README.md](../src/README.md) | 58 | 58 | -1 / +1 | `PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录` |
 | 10 | [src/README.md](../src/README.md) | 69 | 68 | -0 / +2 | `PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录` |
-| 11 | [src/allocation/master_mixer.cpp](../src/allocation/master_mixer.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 12 | [src/allocation/master_mixer.cpp](../src/allocation/master_mixer.cpp) | 26 | 25 | -3 / +3 | `static void mixLegacyMaster()` |
+| 11 | `src/allocation/master_mixer.cpp`（[现公共混控](../src/allocation/common_master_mixer.cpp)） | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 12 | `src/allocation/master_mixer.cpp`（[现公共混控](../src/allocation/common_master_mixer.cpp)） | 26 | 25 | -3 / +3 | `static void mixLegacyMaster()` |
 | 13 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
 | 14 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 17 | 16 | -1 / +1 | `float targetRollDegrees() {` |
 | 15 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 22 | 21 | -1 / +1 | `float targetPitchDegrees() {` |
@@ -220,18 +220,18 @@ git diff --check
 | 74 | [src/control/pitch_pid_controller.cpp](../src/control/pitch_pid_controller.cpp) | 58 | 57 | -1 / +1 | `void PitchPidController::update(float pitchTarget, bool enabled) {` |
 | 75 | [src/control/roll_damping_controller.cpp](../src/control/roll_damping_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
 | 76 | [src/control/roll_damping_controller.cpp](../src/control/roll_damping_controller.cpp) | 10 | 9 | -1 / +1 | `void RollDampingController::update() const {` |
-| 77 | [src/control/roll_pid_controller.cpp](../src/control/roll_pid_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 78 | [src/control/roll_pid_controller.cpp](../src/control/roll_pid_controller.cpp) | 21 | 20 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 79 | [src/control/roll_pid_controller.cpp](../src/control/roll_pid_controller.cpp) | 26 | 25 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 80 | [src/control/roll_pid_controller.cpp](../src/control/roll_pid_controller.cpp) | 31 | 30 | -7 / +7 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 81 | [src/control/roll_pid_controller.cpp](../src/control/roll_pid_controller.cpp) | 74 | 73 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 82 | [src/control/roll_pid_controller.cpp](../src/control/roll_pid_controller.cpp) | 84 | 83 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 83 | [src/control/roll_pid_controller.cpp](../src/control/roll_pid_controller.cpp) | 90 | 89 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 84 | [src/control/roll_pid_controller.cpp](../src/control/roll_pid_controller.cpp) | 94 | 93 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 85 | [src/control/roll_pid_controller.cpp](../src/control/roll_pid_controller.cpp) | 98 | 97 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 86 | [src/control/roll_pid_controller.cpp](../src/control/roll_pid_controller.cpp) | 102 | 101 | -2 / +2 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 87 | [src/control/roll_pid_controller.cpp](../src/control/roll_pid_controller.cpp) | 159 | 158 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 88 | [src/control/roll_pid_controller.cpp](../src/control/roll_pid_controller.cpp) | 161 | 160 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 77 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 78 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 21 | 20 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 79 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 26 | 25 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 80 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 31 | 30 | -7 / +7 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 81 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 74 | 73 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 82 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 84 | 83 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 83 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 90 | 89 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 84 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 94 | 93 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 85 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 98 | 97 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 86 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 102 | 101 | -2 / +2 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 87 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 159 | 158 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 88 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 161 | 160 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
 | 89 | [src/control/slave_controller.cpp](../src/control/slave_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
 | 90 | [src/control/slave_controller.cpp](../src/control/slave_controller.cpp) | 13 | 12 | -1 / +1 | `void runSlaveController() {` |
 | 91 | [src/control/slave_controller.cpp](../src/control/slave_controller.cpp) | 19 | 18 | -2 / +2 | `void runSlaveController() {` |

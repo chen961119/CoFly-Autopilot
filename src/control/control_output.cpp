@@ -1,6 +1,6 @@
 #include "control/control_output.h"
 
-RollControlOutput rollControlOutput{};
+EquivalentRollControlOutput equivalentRollControlOutput{};
 SegmentedRollControlOutput segmentedRollControlOutput{};
 PitchPidControlOutput pitchPidControlOutput{};
 IndiPitchControlOutput pitchIndiControlOutput{};

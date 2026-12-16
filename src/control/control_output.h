@@ -1,7 +1,7 @@
 #pragma once
 #include "control/control_types.h"
 
-extern RollControlOutput rollControlOutput;
+extern EquivalentRollControlOutput equivalentRollControlOutput;
 extern SegmentedRollControlOutput segmentedRollControlOutput;
 extern PitchPidControlOutput pitchPidControlOutput;
 extern IndiPitchControlOutput pitchIndiControlOutput;
