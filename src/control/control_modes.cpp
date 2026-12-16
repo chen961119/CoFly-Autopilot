@@ -45,7 +45,7 @@ void prepareControlMode() {
     mixerStrategyCommand = 1.0f; // radio_channel6_normalized;
     configurationAngle = Units::toRadians(radio_channel7_normalized > 0.2f ? 5.0f :
         (radio_channel7_normalized < -0.2f ? -5.0f : 0.0f));
-    // 子机减父机的滚转差：上反时左侧为正、右侧为负，相邻飞机相差 10 度。
+    // 子机减父机的滚转差：上反时左侧为正、右侧为负，相邻飞机相差 5 度。
     for (unsigned i = 0; i < 6; ++i)
       targets.configuration[i] = i % 2 == 0 ? configurationAngle : -configurationAngle;
     brakeEnabled = radio_channel8_normalized <= 0.2f;

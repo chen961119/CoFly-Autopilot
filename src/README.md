@@ -35,11 +35,11 @@ PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录�
 
 ## 统一惯性测量接口
 
-`sensors/sensor_processing.h` 提供 `ang_vel[3]` 和 `ang_vel_filtered[3]`（rad/s，后者为传感器层统一滤波结果）、`ang_acc[3]`（rad/s²）和 `acc[3]`（m/s²），数组按 X/Y/Z 排列。`sensors/filters.h` 提供 `att[3]`（rad，滚转/俯仰/偏航）和 `quat[4]`，按 W/X/Y/Z 排列，沿用现有姿态算法约定。内置 IMU 的 X 轴符号在传感器层统一到原控制和日志方向，外置 IMU 保持其安装轴映射。
+`sensors/sensor_processing.h` 提供 `ang_vel[3]`（采集角速度）和 `ang_vel_filtered[3]`（所有控制器共用的角速度反馈），单位均为 rad/s。各机在 500 Hz 控制周期内对每轴做 40 Hz 二阶低通滤波。`ang_acc[3]` 由相邻的 `ang_vel_filtered` 样本差分，再经角加速度低通得到，单位为 rad/s²。`acc[3]` 单位为 m/s²。数组按 X/Y/Z 排列。`sensors/filters.h` 提供 `att[3]`（rad，滚转/俯仰/偏航）和 `quat[4]`，按 W/X/Y/Z 排列，沿用现有姿态算法约定。内置 IMU 的 X 轴符号在传感器层统一到原控制和日志方向，外置 IMU 保持其安装轴映射。
 
 主循环调用 `updateInertialSensors()`，按外置优先、否则当前 BMI088 路径进行采样和姿态估计，发布统一测量后计算角加速度。控制、日志、诊断、地面站和机间通信使用统一数组，具体型号的采样变量仅在 `sensors` 内部使用。
 
-机间角速度为 `ang_vel_B[3]` 至 `ang_vel_G[3]`；现有协议仅传输滚转角速度，接收端只更新 `[0]`，`[1]`/`[2]` 保持 0，不能视为有效测量。协议包布局保持不变。SD 日志列名使用 `ang_vel[i]`、`ang_acc[i]`、`acc[i]` 和 `quat[i]`；所有飞机使用统一日志格式，仅记录本机选定数据源及统一滤波结果。
+各机发送本机的 `ang_vel_filtered[0]`。接收机解码后直接将它作为对应飞机的滚转角速度反馈，机间数组 `ang_vel_B[3]` 至 `ang_vel_G[3]` 中仅 `[0]` 有测量。SD 日志使用 `ang_vel[i]` 和 `ang_vel_filtered[i]` 记录本机滤波前后的角速度，并记录 `ang_acc[i]`、`acc[i]` 和 `quat[i]`。
 
 五路应变测量统一通过 `strain_value[5]`（`int32_t` 数组）读取，索引 0～4 对应传感器通道 1～5；保持原报文解析和数值单位。SD 日志中的姿态和应变列分别使用 `att[i]`、`strain_value[i]`。
 
@@ -49,11 +49,13 @@ PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录�
 
 偏航角速度控制器为 `control/yaw_rate_pid_controller.h/.cpp` 中的 `YawRatePidController`，实例为 `controllers.yawRate`，结果为 `yawRateControlOutput`。内部增益使用 `Kp_yaw_rate` / `Ki_yaw_rate` / `Kd_yaw_rate`，最大角速度使用 `maxYawRate`；SD 和地面站参数键保留 `Kp_yaw` / `Ki_yaw` / `Kd_yaw` / `maxYaw`，继续兼容已保存的参数。
 
-构型角目标统一使用 `targets.configuration[0～5]`，依次对应 AB、AC、BD、CE、DF、EG，初始值为零。主机 `prepareControlMode()` 每周期根据第 7 通道更新构型目标：归一化值 >0.2 时上反，左侧差值为 +10°、右侧为 -10°；<-0.2 时下反，符号相反；其余为零。每对相邻飞机的目标滚转差为 10°，外侧飞机相对 A 的目标角度逐级累加。
+多机增稳滚转由主机 `roll_controller` 选择。默认 0 保留等效滚转，1 使用 `controllers.segmentedRoll` 计算相邻各段的 PID 输出。独立入口 `mixSegmentedMasterCommands()` 将每段 PID 输出分配到两端机身的四片副翼，共享机身逐片相加。详细参数、日志和无迎角闭环对照见[分段滚转内环](../docs/segmented-roll.md)。
 
-构型控制输出系数 `configurationControlScale` 由 `ControlParameters` 持有，是 Configuration 组的 float32 SD 参数，范围 0～2、默认 1，下一控制周期生效。主机六路构型控制输出统一乘该系数，模式初始化和每周期模式准备均不覆盖已加载或在线修改的值；日志及控制模式诊断继续记录当前参数值。
+构型角目标统一使用 `targets.configuration[0～5]`，依次对应 AB、AC、BD、CE、DF、EG，初始值为零。主机 `prepareControlMode()` 每周期根据第 7 通道更新构型目标：归一化值 >0.2 时上反，左侧差值为 +5°、右侧为 -5°；<-0.2 时下反，符号相反；其余为零。上反或下反时每对相邻飞机的目标滚转差幅值为 5°，外侧飞机相对 A 的目标角度逐级累加。
 
-`control/control_output.h/.cpp` 按控制器持有全局 `rollControlOutput`、`pitchPidControlOutput`、`pitchIndiControlOutput`、`rollDampingControlOutput`、`yawRateControlOutput`、`throttleControlOutput`、`configurationControlOutput`；mixer、日志及遥测直接读取。分配结果仅由 `commands.local/slaves[]` 持有。模式模块持有全局 `previousFlightMode`、`previousPitchController`；模式准备/接收阶段在覆盖当前值前保存旧值，控制入口仅判断切换。
+构型控制输出系数 `configurationControlScale` 由 `ControlParameters` 持有，是 Configuration 组的 float32 SD 参数，范围 0～2、默认 0，下一控制周期生效。为 0 时构型 PID 关闭，CH7 不改变分段滚转目标。为正时主机六路构型控制输出统一乘该系数，模式初始化和每周期模式准备均不覆盖已加载或在线修改的值；日志及控制模式诊断继续记录当前参数值。
+
+`control/control_output.h/.cpp` 按控制器持有全局 `rollControlOutput`、`segmentedRollControlOutput`、`pitchPidControlOutput`、`pitchIndiControlOutput`、`rollDampingControlOutput`、`yawRateControlOutput`、`throttleControlOutput`、`configurationControlOutput`；mixer、日志及遥测直接读取。分配结果仅由 `commands.local/slaves[]` 持有。模式模块持有全局 `previousFlightMode`、`previousPitchController`；模式准备/接收阶段在覆盖当前值前保存旧值，控制入口仅判断切换。
 
 `pitchIndiControlOutput` 直接保存角速度目标与滤波反馈、角加速度目标与实测值、命令舵偏与估计舵偏，以及有效标志和归一化 `indiOutput`，不再嵌套 `diagnostics` 或重复保存同一过程量。全局命令/估计舵偏均为 rad、下偏为正；估计值来自舵机模型，并非舵角传感器。上述字段均写入统一 SD 日志。 INDI 变量按 `theta`（俯仰角）、`q`（机体俯仰角速度）、`q_dot_ref`（虚拟控制量/目标角加速度）、`delta_e`（升降舵偏角）命名，后缀和旧名对照见 [INDI 变量命名](../docs/indi-variable-naming.md)。
 
@@ -61,7 +63,7 @@ PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录�
 
 主从控制周期均调用统一的 `prepareControlMode()`：主机读取遥控模式，从机接收上级命令，随后共同选择本机俯仰算法并计算模式状态。滚转阻尼在主机 `runMasterController()` 和从机 `mixSlaveCommands()` 内分别调用 `controlControllers().rollDamping.update()`，每周期沿所在角色路径执行一次。`mixSlaveCommands()` 与 `fuseSlaveCommands()` 均直接读写全局命令，无参数和返回值。
 
-构型结果由 `controllers.configuration.update(targets.configuration)` 直接更新全局 `configurationControlOutput`，无返回值、临时结果或外部复制。主从机每周期调用以更新构型测量；只有主机增稳模式计算构型闭环，其他周期清零构型控制量并保持积分历史。
+构型结果由 `controllers.configuration.update(targets.configuration)` 直接更新全局 `configurationControlOutput`，无返回值、临时结果或外部复制。主从机每周期调用以更新构型测量；只有主机在增稳且构型控制启用时计算构型闭环。系数为 0 时清除构型积分和控制量。
 
 所有控制器的当前结果由各自 `update()` 直接发布，未启用时在该方法内清零当周期输出；外部入口只负责准备状态、选择控制器和调用。通用结果重置函数和滚转结果 getter 已删除。油门由 `ThrottleController::update()` 发布，主机增稳时默认执行空速低通与 PI，其余路径直通或清零，见 [简单空速控制](../docs/airspeed-control.md)；INDI 的运动目标、舵机估计和归一化 `indiOutput` 均在其 `update()` 中更新，控制器内部保留物理 PWM 命令和延迟队列，出口按通道映射逆变换后取负，主/从 mixer 再取负使用。模式 0 下 `indiOutput` 为抬头正、配平为零的控制量；日志中的该字段相对旧版反号，舵偏字段与实际 PWM 保持原方向。命令范围统一使用通道3上下限；计算、接口和模型限制见 [俯仰 INDI](../docs/indi-variable-naming.md)。
 

@@ -24,7 +24,7 @@ struct IndiPitchControlOutput {
   // ref=参考值，f=滤波值，meas=测量值，hat=模型估计值，cmd=命令值。
   float q_dot_ref = 0; // q_dot_ref：目标俯仰角加速度，rad/s^2，不是舵偏或速度。
   float q_ref = 0; // q_ref：机体俯仰角速度参考值，rad/s，不是欧拉俯仰角变化率。
-  float q_f = 0; // q_f：控制器专用低通后的机体俯仰角速度反馈，rad/s。
+  float q_f = 0; // 本周期参与 INDI 计算的 ang_vel_filtered[1]，rad/s。
   bool isValid = false; // 本周期是否完成有效 INDI 控制计算。
   float indiOutput = 0; // 模式0：抬头正、0=配平的归一化俯仰控制量，mixer取负后使用；不是角加速度。模式1为-1..0。
   float q_dot_meas = 0; // q_dot：传感器层给出的俯仰角加速度反馈，rad/s^2，已差分滤波。
@@ -43,12 +43,24 @@ struct RollDampingControlOutput {
 };
 
 struct RollControlOutput {
-  float pidOutput = 0; // 滚转 PID 控制量，供后续混控分配。
+  float pidOutput = 0; // 整机滚转 PID，分段模式为零，各段输出见 segmentedRollControlOutput。
   float filteredPidOutput = 0; // PID 控制量的低通滤波值。
   float filteredPidOutputDerivative = 0; // PID 控制量对时间的导数，经低通滤波。
-  float equivalentRollAngle = 0; // 反馈使用的等效滚转角，单位 rad；单机时为本机滚转角。
-  float rateTarget = 0; // rad/s；限幅和外环滤波后实际进入内环的滚转角速度指令，编队时对应平均角速度反馈；未启用时为 0。
-  float equivalentRollRate = 0; // rad/s；内环实际使用的滚转角速度反馈，编队时为各机平均值；未启用时保留最后值。
+  float equivalentRollAngle = 0; // 等效滚转角，rad；分段模式仅供记录。
+  float rateTarget = 0; // rad/s；整机角速度指令，分段模式为零。
+  float equivalentRollRate = 0; // rad/s；各机 p 的平均值，分段模式仅供记录。
+};
+
+// 区段按子机次序排列，BA、AC、DB、CE、FD、EG，正方向统一为左至右。
+// 段均值由两端 IMU 近似。无效拍不发布上拍的控制量。
+struct SegmentedRollControlOutput {
+  bool selected = false;
+  bool valid = false;
+  float angleTarget[CONTROL_AIRCRAFT_SLOTS] = {}; // rad，含构型偏置
+  float angleMean[CONTROL_AIRCRAFT_SLOTS] = {}; // rad
+  float rateMean[CONTROL_AIRCRAFT_SLOTS] = {}; // rad/s，机体 p
+  float rateTarget[CONTROL_AIRCRAFT_SLOTS] = {}; // rad/s
+  float pidOutputs[CONTROL_AIRCRAFT_SLOTS] = {}; // 与原滚转 PID 同尺度
 };
 
 struct YawRateControlOutput {

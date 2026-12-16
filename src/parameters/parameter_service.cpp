@@ -82,6 +82,7 @@ using ParameterRecord::parseUnsigned;
 bool validValue(size_t index, double value) {
   return validParameterValue(table[index], value);
 }
+
 bool parseValue(size_t index, const char *text, double &value) {
   return ParameterRecord::parseValue(table[index], text, value) && validValue(index, value);
 }
@@ -282,8 +283,7 @@ void ParameterSession::handleCommand(char *line) {
     size_t resetCount = 0;
     for (size_t i = 0; i < count; ++i) {
       const bool onSD = table[i].storage == ParameterStorage::SD;
-      // defaults[] may contain migrated EEPROM values. Only the immutable
-      // registry snapshot represents the firmware's original defaults.
+      // Registry defaults are independent of the aircraft ID and saved calibration.
       candidate[i] = onSD ? table[i].defaultValue : table[i].read();
       if (onSD) ++resetCount;
       if (!validValue(i, candidate[i])) {
@@ -416,16 +416,6 @@ void initializeParameterService(bool sdReady) {
   const bool loadedSD = ParameterSD::load(candidate, needsMigration, loadStats);
   if (!loadedSD)
     memcpy(candidate, defaults, count * sizeof(double));
-  // Individual SD values may be in range while a min/max pair is reversed
-  // or a servo center falls outside its endpoints.
-  // Restore the PWM-limit group only; retain all other compatible parameters.
-  if (!validActuatorPwmParameters(table, count, candidate, indices.actuators)) {
-    for (size_t i = 0; i < count; ++i)
-      if (indices.isActuatorLimit(i))
-        candidate[i] = table[i].defaultValue;
-    needsMigration = true;
-    USBSerial.printf("[PARAM] Invalid actuator PWM limits; restored default limits\n");
-  }
   bool completeCalibration = true;
   for (size_t i = 0; i < count; ++i) {
     if (table[i].storage == ParameterStorage::EEPROM && eepromLoaded[i])
@@ -455,6 +445,19 @@ void initializeParameterService(bool sdReady) {
     candidate[idIndex] = 0;
   if (!validAircraftConfiguration(candidate[idIndex])) {
     candidate[idIndex] = 0;
+  }
+  // A damaged channel must not discard another channel's valid calibration.
+  for (const auto &a : indices.actuators) {
+    if (validActuatorPwmChannel(table, count, candidate, a)) continue;
+    if (candidate[a.minimum] > candidate[a.maximum]) {
+      candidate[a.minimum] = table[a.minimum].defaultValue;
+      candidate[a.maximum] = table[a.maximum].defaultValue;
+    }
+    if (candidate[a.mode] == 0 &&
+        (candidate[a.trim] < candidate[a.minimum] || candidate[a.trim] > candidate[a.maximum]))
+      candidate[a.trim] = constrain(table[a.trim].defaultValue, candidate[a.minimum], candidate[a.maximum]);
+    needsMigration = true;
+    USBSerial.printf("[PARAM] Repaired actuator PWM calibration for %s\n", table[a.trim].name);
   }
   const bool eeSaved = saveEEPROMParameters(candidate);
   if (!eeSaved) {

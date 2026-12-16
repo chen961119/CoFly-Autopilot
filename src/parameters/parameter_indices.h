@@ -67,9 +67,4 @@ struct ParameterIndices {
     if (member == IMU_CALIBRATION_OFFSET_COUNT) return imuValid;
     return member == IMU_CALIBRATION_OFFSET_COUNT + 1 ? imuModel : imuChecksum;
   }
-  bool isActuatorLimit(size_t index) const {
-    for (const auto &a : actuators)
-      if (index == a.minimum || index == a.maximum) return true;
-    return false;
-  }
 };

@@ -23,7 +23,9 @@
 
 升降舵到副翼交联 `elevator_aileron_gain` 为 Control 组 float32 SD 参数，默认 -0.05、范围 -1～1，下一控制周期生效并沿用 SD 延迟保存。交联量为 `gain * elevator`，同量叠加到本机两路副翼；0 关闭、负值反向、正值同向，副翼和升降舵均以下偏为正。主从机各自读取本机参数，默认等效于原来的 `-elevator/20`。从机手动模式使用上级升降舵指令做交联，增稳使用本机 PID/INDI 的舵面贡献，不把上级前馈重复计入交联。滚转阻尼、升降舵输出及通信融合不变。旧 SD 文件缺项时使用默认 -0.05，后续保存补齐。
 
-构型控制总系数 `configurationControlScale` 为 Configuration 组 float32 SD 参数，默认 1、范围 0～2，下一控制周期生效并沿用 SD 延迟保存。主机计算六路构型闭环时，统一缩放各路 P/I/FF 合成后的控制输出；构型角目标和角速度指令不随该系数改变。从机不计算构型闭环，使用主机已分配的贡献，不再乘本机系数。模式初始化、切换及遥控输入处理不覆盖此参数。日志列名仍为 `configurationControlScale`，控制模式诊断也显示其当前值；地面站通过动态参数表读取，无需新增固定界面项。旧 SD 文件缺项时保留默认 1，后续保存补齐。
+多机主机的 SD 参数 `roll_controller` 默认 0 使用等效 PID，1 使用分段 PID。两种模式共用滚转增益、前馈、积分限幅和滤波参数。参见[分段滚转内环](../../docs/segmented-roll.md)。
+
+构型控制总系数 `configurationControlScale` 为 Configuration 组 float32 SD 参数，默认 0、范围 0～2，下一控制周期生效。为 0 时保留构型测量，清除积分、速率目标和构型输出，CH7 不改变分段目标。设为正值时启用 CH7 构型目标及独立构型 PID，系数统一缩放主机六路构型 PID 的合成输出，1 为原倍率。从机不重复缩放。SD 文件缺项时使用默认值，已有值优先。
 
 控制器内部统一使用弧度，30、0.01 和执行器尺度补偿直接合入现有参数值，不再新增输出字段或输出增益参数。滚转/构型的 P/I/D/FF（有对应项时）变为旧值的 `0.02 / Units::toRadians(1.0f)`，俯仰变为旧值的 `0.05 / Units::toRadians(1.0f)`；角度外环 Kp/Ki 和 Kp_Flap 变为旧值的 30 倍。角度常量用 `Units::toRadians(原度数)` 定义；五项乘 Ki 前的误差积分限幅从 45 改为 `Units::toRadians(45.0f)`：角度积分为 rad*s，角速度积分为 rad。k_Clp 变为旧值的 `0.00625 / Units::toRadians(1.0f)`。偏航控制和空速控制参数不作此次换算。主从 mixer 直接使用最终舵面尺度，不再末尾乘 2/5；PID 等效性以提交 528c840 为基准；按明确选择，INDI 模式采用与 PID 相同的副翼主分配尺度，其滚转/构型贡献为该提交 INDI 分配的 2 倍，详见 [核对说明](../../docs/control-output-equivalence.md)。
 
@@ -37,9 +39,9 @@ EEPROM 参数仅在锁定时可修改；普通 SD 参数在锁定或解锁时均
 
 八路遥控归一化参数为 `RC1_MIN/MAX/TRIM/REV/DZ` 至 `RC8_MIN/MAX/TRIM/REV/DZ`，直接绑定 `radio_comm` 的参数，全部位于 SD，可通过普通参数读写接口修改。
 
-五路执行器软件限幅为整数 SD 参数 `pwm_servo1_min_us/max_us` 至 `pwm_servo5_min_us/max_us`，默认每路 1000～2000 us。`pwm_channel1_mode` 至 `pwm_channel5_mode` 默认均为 0：模式 0 接收 -1～1，按 min/绝对 trim/max 三点插值；模式 1 接收 0～1，按 min/max 两点插值。五路统一调用 `actuatorCommandToPwm`，调用方负责匹配范围；当前舵面应使用 mode=0，油门必须设置并保存 mode=1，不再有油门专用转换函数。模式 0 要求 min<=trim<=max，模式 1 的 trim 仅为安全位置、可在解锁范围外（仍需在驱动范围内）。锁定或解锁时均可修改并立即生效，最后变动满 2 秒后保存；行程每周期使用当前参数，不缓存。各路锁定输出均直接使用绝对 trim（默认 1500）；普通单向电调可设置油门 mode=1、trim=1000。旧 SD 文件缺少模式时补默认 0，因此油门模式须核对；已存上下限倒置或模式 0 中位越界时整组限值恢复默认并迁移保存。旧相对偏置 trim 须按 1500+旧值手动转换后保存，不自动迁移。
+五路执行器软件限幅为整数 SD 参数 `pwm_servo1_min_us/max_us` 至 `pwm_servo5_min_us/max_us`。五路均默认为 1000～2000 μs，配平默认 1500 μs。`pwm_channel1_mode` 至 `pwm_channel5_mode` 默认均为 0：模式 0 接收 -1～1，按 min/绝对 trim/max 三点插值；模式 1 接收 0～1，按 min/max 两点插值。五路统一调用 `actuatorCommandToPwm`，调用方负责匹配范围；当前舵面应使用 mode=0，油门必须设置并保存 mode=1，不再有油门专用转换函数。模式 0 要求 min<=trim<=max，模式 1 的 trim 仅为安全位置、可在解锁范围外（仍需在驱动范围内）。锁定或解锁时均可修改并立即生效，最后变动满 2 秒后保存；行程每周期使用当前参数，不缓存。各路锁定输出均直接使用本机绝对 trim。普通单向电调可设置油门 mode=1、trim=1000。旧 SD 文件缺少模式时补默认 0，因此油门模式须核对；已存上下限倒置或模式 0 中位越界时，按统一默认值修复问题通道的行程或中位，并迁移保存。旧相对偏置 trim 须按 1500+旧值手动转换后保存，不自动迁移。
 
-本机俯仰算法由整数 SD 参数 `pitch_controller` 选择：0 PID、1 INDI，默认 1；增稳模式使用此选择，修改下一周期生效。各机独立设置，原 `TESTINDI` 宏已移除。控制历史状态由 `control/` 下各控制器对象持有，模式切换由 `control/control_modes.cpp` 管理。
+本机俯仰算法由整数 SD 参数 `pitch_controller` 选择：0 为默认 PID，1 为 INDI。增稳模式使用此选择，修改下一周期生效。各机独立设置，原 `TESTINDI` 宏已移除。控制历史状态由 `control/` 下各控制器对象持有，模式切换由 `control/control_modes.cpp` 管理。
 
 `V_cruise` 为 float32 SD 参数，默认 13 m/s，允许范围 0.1～100 m/s。偏航协调转弯计算直接读取该参数，修改后下一控制周期生效；通过现有参数保存/加载流程持久化，旧文件缺少该项时保留默认值。
 
@@ -81,7 +83,7 @@ Debug 组保留 `usb_*_debug` 参数名以兼容已有 SD 文件，但所有诊�
 
 ## 当前控制参数单位
 
-控制参数直接使用当前弧度值，不提供旧度制参数自动换算、旧控制参数名称别名或控制单位版本标记。`indi_pitch_pwm_to_rad_k` 和 `indi_pitch_rate_limit_rad_s` 分别使用 rad/μs 和 rad/s，原 P/I/D/FF 名称保留，参数总数不变。固件加载、在线 PARAM SET 和电脑文件导入都直接按当前数值读写。遥控角度显示与 IMU 原始零偏仍按既有边界约定使用度。
+控制参数直接使用当前弧度值，不提供旧度制参数自动换算、旧控制参数名称别名或控制单位版本标记。`indi_pitch_up_rad` 和 `indi_pitch_down_rad` 分别记录升降舵的上、下角行程，默认均为 20°（约 0.349066 rad）。角行程设为 0 的一侧使用后备斜率 `indi_pitch_pwm_to_rad_k`（rad/μs）。`indi_pitch_rate_limit_rad_s` 的单位为 rad/s。默认值及换算见[升降舵三点标定](../../docs/indi-variable-naming.md#升降舵三点标定)。固件加载、在线 PARAM SET 和电脑文件导入都直接按当前数值读写。遥控角度显示与 IMU 原始零偏仍按既有边界约定使用度。
 
 ## 换算表达式与参数说明
 

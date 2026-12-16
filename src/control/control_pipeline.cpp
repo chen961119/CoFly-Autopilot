@@ -5,6 +5,7 @@
 #include "control/slave_controller.h"
 #include "control/control_modes.h"
 #include "allocation/master_mixer.h"
+#include "allocation/segmented_master_mixer.h"
 #include "allocation/slave_mixer.h"
 #include "allocation/command_fusion.h"
 #include "config/aircraft_config.h"
@@ -17,7 +18,10 @@ void runControlCycle() {
   prepareControlMode();
   if (aircraftId() == 1) {
     runMasterController();
-    mixMasterCommands();
+    if (segmentedRollControlOutput.selected)
+      mixSegmentedMasterCommands(segmentedRollControlOutput);
+    else
+      mixMasterCommands();
     generateSlaveCommand();
   } else {
     runSlaveController();

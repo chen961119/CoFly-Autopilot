@@ -1,12 +1,16 @@
 # 控制架构
 
+多机增稳默认使用等效滚转 PID。主机选择 `roll_controller=1` 时，[分段滚转 PID](segmented-roll.md) 复用原增益，每段独立计算。每段的 PID 输出只分配给该段两端机身的四片副翼，共享机身逐片叠加两段贡献。分段模式下各机跟踪共同俯仰指令。
+
 ## 主从流程
 
 A 主机（含单机配置）负责整体滚转、偏航角速度、油门、构型及本机俯仰；B～G 从机负责本机俯仰及本机副翼交联/阻尼。`control_pipeline.cpp` 每周期清空全局 `ControlCycleOutput commands`，调用一次 `prepareControlMode()`，再按角色运行：
 
 ```text
-A：模式/目标准备 → runMasterController() → mixMasterCommands()
-                                      → generateSlaveCommand()
+A：模式/目标准备 → runMasterController()
+    ├→ 手动、单机或等效滚转 → mixMasterCommands()
+    └→ 分段滚转 → mixSegmentedMasterCommands()
+    → generateSlaveCommand()
     ├→ commands.local → PWM → 本机输出
     └→ slaveCommands[] → 机间命令
 
@@ -19,7 +23,8 @@ B～G：接收模式/目标/上级贡献 → runSlaveController() → mixSlaveCo
 | --- | --- | --- |
 | 模式与主机目标 | `src/control/control_modes.cpp` | 遥控或接收命令 → 模式、`targets`、上级贡献 |
 | 主机控制 | `src/control/master_controller.cpp` | 目标与测量 → 各控制器输出 |
-| 主机分配 | `src/allocation/master_mixer.cpp` | 手动目标或增稳控制器输出 → 本机最终指令、从机原始分配 |
+| 原主机分配 | `src/allocation/master_mixer.cpp` | 手动目标或等效滚转与其他通道 → 本机及从机指令 |
+| 分段主机分配 | `src/allocation/segmented_master_mixer.cpp` | 整机滚转 PID 为零时复用原混控的其他通道，再逐段分配滚转 |
 | 从机目标与发送命令 | `src/control/command_generation.cpp` | 当周期主分配 → `slaveTargets[]`、`slaveCommands[]` |
 | 从机控制 | `src/control/slave_controller.cpp` | 本机俯仰目标与测量 → PID 或 INDI 输出 |
 | 从机分配 | `src/allocation/slave_mixer.cpp` | 本机俯仰或手动贡献 → 本机交联/阻尼与闭环贡献 |
@@ -33,8 +38,8 @@ B～G：接收模式/目标/上级贡献 → runSlaveController() → mixSlaveCo
 | --- | --- |
 | `targets` / `ControlTargets` | 所有模式下 roll/pitch 为 rad、yawRate 为 rad/s、throttle 为 0～1 |
 | `manual_input[0..3]` | 主机遥控直通输入，顺序为 roll/pitch/throttle/yaw；roll/pitch/yaw 为 -1～1，throttle 为 0～1 |
-| `targets.configuration[6]` | 构型角目标，deg，顺序 AB、AC、BD、CE、DF、EG |
-| `slaveTargets[0..5]` | B～G 的俯仰角目标，始终为 deg；A 单独存储 |
+| `targets.configuration[6]` | 构型角目标，rad，顺序 AB、AC、BD、CE、DF、EG |
+| `slaveTargets[0..5]` | B～G 的俯仰角目标，始终为 rad；A 单独存储 |
 | `commands.local` / `commands.slaves[0..5]` | 本机和 B～G 的 `ActuatorCommand`，五路逻辑控制偏移 |
 | `slaveCommands[]` / `slaveCommand` | 待发送/接收的模式、俯仰目标及 `masterContribution` |
 | `ActuatorOutput[0..4]` | 最终物理 PWM，顺序为副翼1、副翼2、升降舵、油门、方向舵 |
@@ -51,11 +56,11 @@ B～G：接收模式/目标/上级贡献 → runSlaveController() → mixSlaveCo
 
 增稳模式下，A 主机默认使用空速低通与 PI 调节基础油门，油门杆映射目标空速；手动模式直通。原始 `airspeed` 保留，反馈有效性、参数、最低杆处理和回退行为见 [简单空速控制](airspeed-control.md)。从机继续使用主机分配的油门。
 
-仅有手动（通信编码 0）和增稳（编码 1）两种模式。主机 CH5 大于 0 时为手动，其余位置为增稳；从机使用接收的 `mode`。本机 SD 参数 `pitch_controller` 选择增稳俯仰算法：0 PID、1 INDI，默认 1；各机独立配置，下一周期生效，不通过机间帧同步算法。
+仅有手动（通信编码 0）和增稳（编码 1）两种模式。主机 CH5 大于 0 时为手动，其余位置为增稳；从机使用接收的 `mode`。本机 SD 参数 `pitch_controller` 选择增稳俯仰算法：0 为默认 PID，1 为 INDI。各机独立配置，下一周期生效，不通过机间帧同步算法。
 
 滚转、俯仰、构型和空速积分由本机 SD 整数参数 `integralControlEnabled` 控制，默认 1；0 时关闭并清历史。偏航积分独立，不受此开关控制；`Ki_yaw_rate=0` 时清除偏航 I 项。模式或俯仰算法变化触发相应 PID 状态准备和 INDI 重置，INDI 以当前俯仰目标作为差分起点；构型积分不因模式切换统一清零。偏航 `prepare()` 清除切换前积分并重建微分起点，随后 `update()` 在切换当周期即从零开始累加 `Ki*error*dt` 并限幅；首次启用、切换或重新启用的首个周期 D 项为 0。手动不启用俯仰闭环，INDI 模式不计算未使用的俯仰 PID。
 
-主机当前固定 `mixerStrategyCommand=1`、`configurationControlScale=1`。代码中的策略 2/3 不等于已接入遥控切换。CH7 选择构型角 10°/0°/−10°，左右目标交替取反；CH8 小于等于 0.2 时启用刹车。构型测量使用相邻 IMU 滚转差，MT6701 只用于测量记录，见 [固件指南](firmware-guide.md#传感器与统一测量接口)。
+主机当前固定 `mixerStrategyCommand=1`。构型控制参数 `configurationControlScale` 默认 0，关闭时清除构型积分、速率指令和输出，CH7 不改变分段滚转目标。设为 1 恢复原倍率。代码中的策略 2/3 不等于已接入遥控切换。CH7 选择构型角 5°/0°/−5°，左右目标交替取反；CH8 小于等于 0.2 时启用刹车。构型测量使用相邻 IMU 滚转差，MT6701 只用于测量记录，见 [固件指南](firmware-guide.md#传感器与统一测量接口)。
 
 刹车启用时，主机在本机及各从机的两路副翼指令上分别叠加 `brake_aileron_offset`。该 SD 参数位于 Control 组，默认 0.1、允许 0～1，修改主机参数后下一周期生效；设为 0 可取消刹车偏置。数值是下偏为正的归一化偏置，不是 PWM 限幅或固定微秒量，实际 PWM 变化由各机的 min/trim/max、rev 和原有指令决定。最终输出仍使用原有 PWM 限幅。从机接收已包含刹车偏置的分配结果，不再叠加本机参数。
 

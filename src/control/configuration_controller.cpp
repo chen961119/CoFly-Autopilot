@@ -18,8 +18,8 @@ void ConfigurationController::update(const float (&targets)[6]) {
   configurationControlOutput.measuredAngles[3] = att_E[0] - att_C[0];
   configurationControlOutput.measuredAngles[4] = att_F[0] - att_D[0];
   configurationControlOutput.measuredAngles[5] = att_G[0] - att_E[0];
-  configurationControlOutput.measuredRates[0] = ang_vel_B[0] - ang_vel[0];
-  configurationControlOutput.measuredRates[1] = ang_vel_C[0] - ang_vel[0];
+  configurationControlOutput.measuredRates[0] = ang_vel_B[0] - ang_vel_filtered[0];
+  configurationControlOutput.measuredRates[1] = ang_vel_C[0] - ang_vel_filtered[0];
   configurationControlOutput.measuredRates[2] = ang_vel_D[0] - ang_vel_B[0];
   configurationControlOutput.measuredRates[3] = ang_vel_E[0] - ang_vel_C[0];
   configurationControlOutput.measuredRates[4] = ang_vel_F[0] - ang_vel_D[0];
@@ -28,6 +28,12 @@ void ConfigurationController::update(const float (&targets)[6]) {
   // 非闭环周期不更新积分历史；保留最近的构型误差供主 mixer 使用。
   for (float &command : configurationControlOutput.pidOutputs) command = 0;
   for (float &rateTarget : configurationControlOutput.rateTargets) rateTarget = 0;
+  if (configurationControlScale == 0.0f) {
+    // 保留实测量。关闭时清掉积分，避免重新启用时带入原构型的控制量。
+    prepare(false);
+    for (float &error : configurationControlOutput.angleErrors) error = 0;
+    return;
+  }
   if (aircraftId() != 1 || aircraftIsSingle() || !isStabilizedMode(currentFlightMode)) return;
 
   configurationControlOutput.angleErrors[0] = targets[0] - configurationControlOutput.measuredAngles[0];
