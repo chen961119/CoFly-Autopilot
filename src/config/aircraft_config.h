@@ -17,6 +17,8 @@ bool aircraftConfigurationValid();
 int aircraftId();
 constexpr int aircraftCount() { return COFLY_AIRCRAFT_COUNT; }
 constexpr bool aircraftIsSingle() { return COFLY_AIRCRAFT_COUNT == 1; }
+// A=0，左链 B、D、F，右链 C、E、G。子机 child 与父机组成第 child-1 段。
+constexpr int rollSegmentParent(int child) { return child <= 2 ? 0 : child - 2; }
 bool aircraftIsLeft();
 bool aircraftIsRight();
 bool validAircraftConfiguration(int id);

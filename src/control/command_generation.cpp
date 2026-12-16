@@ -18,7 +18,9 @@ void generateSlaveCommand() {
     slaveCommands[i] = {};
   }
 
-  const float roll = targets.roll;
+  // 4/5/7 机旧策略用滚转杆改变各机俯仰。仅在主动选用分段滚转时，
+  // 去掉这项额外的滚转输入，保留各机已收到的 targets.pitch。
+  const float roll = segmentedRollControlOutput.selected ? 0.0f : targets.roll;
   const float rollCommand = rollControlOutput.pidOutput;
   const bool strategy1 = mixerStrategyCommand > 0.2f;
   const bool strategy2 = mixerStrategyCommand < 0.2f && mixerStrategyCommand > -0.2f;

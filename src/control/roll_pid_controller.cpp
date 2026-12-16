@@ -20,7 +20,6 @@ void RollPidController::prepare(bool integralControlEnabled, bool controlModeCha
 void RollPidController::update(float rollTarget, bool enabled) {
   rollControlOutput = {0, roll_PID_lpf, roll_PID_dot_lpf, roll_eq, 0, rollControlOutput.equivalentRollRate};
   if (!enabled) return;
-  float roll_des_ol = 0;
   if (aircraftIsSingle())
   {
     roll_eq = att[0];
@@ -58,19 +57,6 @@ void RollPidController::update(float rollTarget, bool enabled) {
           cos(phiF) + cos(phiG)));
     }
   }
-  error_roll = rollTarget - roll_eq;
-  integral_roll_ol = i_valid > 0.0f ? integral_roll_prev_ol + error_roll * dt : 0.0f;
-  integral_roll_ol =
-  constrain(integral_roll_ol, -i_limit_roll_angle,
-      i_limit_roll_angle);
-  if (ModeChange == 1)
-  {
-    integral_roll_ol = 0;
-  }
-  derivative_roll = (att[0] - previous_roll_att) / dt;
-  roll_des_ol = Kp_roll_angle * error_roll + i_valid * Ki_roll_angle * integral_roll_ol;
-  roll_des_ol = constrain(roll_des_ol, -Units::toRadians(240.0f), Units::toRadians(240.0f));
-  roll_des_ol = (1.0 - B_loop_roll) * roll_des_prev + B_loop_roll * roll_des_ol;
   float Rollrate;
   if (aircraftIsSingle())
   {
@@ -97,7 +83,23 @@ void RollPidController::update(float rollTarget, bool enabled) {
       7.0;
     }
   }
-  error_roll = roll_des_ol - Rollrate;
+  rollControlOutput = updateMeasured(rollTarget, roll_eq, Rollrate);
+}
+
+RollControlOutput RollPidController::updateMeasured(float rollTarget, float angle, float rate) {
+  error_roll = rollTarget - angle;
+  integral_roll_ol = i_valid > 0.0f ? integral_roll_prev_ol + error_roll * dt : 0.0f;
+  integral_roll_ol =
+  constrain(integral_roll_ol, -i_limit_roll_angle,
+      i_limit_roll_angle);
+  if (ModeChange == 1)
+  {
+    integral_roll_ol = 0;
+  }
+  float roll_des_ol = Kp_roll_angle * error_roll + i_valid * Ki_roll_angle * integral_roll_ol;
+  roll_des_ol = constrain(roll_des_ol, -Units::toRadians(240.0f), Units::toRadians(240.0f));
+  roll_des_ol = (1.0 - B_loop_roll) * roll_des_prev + B_loop_roll * roll_des_ol;
+  error_roll = roll_des_ol - rate;
   integral_roll_il = i_valid > 0.0f ? integral_roll_prev_il + error_roll * dt : 0.0f;
   integral_roll_il =
   constrain(integral_roll_il, -i_limit_roll_rate,
@@ -146,7 +148,6 @@ void RollPidController::update(float rollTarget, bool enabled) {
   integral_roll_prev_ol = integral_roll_ol;
   integral_roll_prev_il = integral_roll_il;
   error_roll_prev = error_roll;
-  previous_roll_att = att[0];
   roll_des_prev = roll_des_ol;
-  rollControlOutput = {roll_PID, roll_PID_lpf, roll_PID_dot_lpf, roll_eq, roll_des_ol, Rollrate};
+  return {roll_PID, roll_PID_lpf, roll_PID_dot_lpf, angle, roll_des_ol, rate};
 }

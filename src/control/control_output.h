@@ -2,6 +2,7 @@
 #include "control/control_types.h"
 
 extern RollControlOutput rollControlOutput;
+extern SegmentedRollControlOutput segmentedRollControlOutput;
 extern PitchPidControlOutput pitchPidControlOutput;
 extern IndiPitchControlOutput pitchIndiControlOutput;
 extern RollDampingControlOutput rollDampingControlOutput;

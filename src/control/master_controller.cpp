@@ -14,14 +14,18 @@ void runMasterController()
   auto &controllers = controlControllers();
   const bool integralEnabled = ControlParameters::integralControlEnabled != 0;
   controllers.rollDamping.update();
-  controllers.roll.prepare(integralEnabled, controlModeChanged);
+  const bool stabilized = isStabilizedMode(currentFlightMode);
+  const bool useSegments = stabilized && !aircraftIsSingle() && ControlParameters::roll_controller == 1;
+  const bool rollChanged = useSegments != segmentedRollControlOutput.selected;
+  if (rollChanged) controllers.roll = {};
+  controllers.roll.prepare(integralEnabled, controlModeChanged || rollChanged);
   controllers.yawRate.prepare(controlModeChanged);
   controllers.configuration.prepare(integralEnabled);
   controllers.pitchPid.prepare(integralEnabled, controlModeChanged);
   if (controlModeChanged) controllers.pitchIndi.reset(targets.pitch);
 
-  const bool stabilized = isStabilizedMode(currentFlightMode);
-  controllers.roll.update(targets.roll, stabilized);
+  controllers.segmentedRoll.update(targets, useSegments, integralEnabled, controlModeChanged || rollChanged);
+  if (!useSegments) controllers.roll.update(targets.roll, stabilized);
   controllers.yawRate.update(targets.yawRate, targets.roll, targets.pitch, stabilized);
   controllers.throttle.update(targets.throttle, airspeed, airspeedValid(),
                               stabilized, integralEnabled, dt);

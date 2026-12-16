@@ -28,6 +28,12 @@ void ConfigurationController::update(const float (&targets)[6]) {
   // 非闭环周期不更新积分历史；保留最近的构型误差供主 mixer 使用。
   for (float &command : configurationControlOutput.pidOutputs) command = 0;
   for (float &rateTarget : configurationControlOutput.rateTargets) rateTarget = 0;
+  if (configurationControlScale == 0.0f) {
+    // 保留实测量。关闭时清掉积分，避免重新启用时带入原构型的控制量。
+    prepare(false);
+    for (float &error : configurationControlOutput.angleErrors) error = 0;
+    return;
+  }
   if (aircraftId() != 1 || aircraftIsSingle() || !isStabilizedMode(currentFlightMode)) return;
 
   configurationControlOutput.angleErrors[0] = targets[0] - configurationControlOutput.measuredAngles[0];

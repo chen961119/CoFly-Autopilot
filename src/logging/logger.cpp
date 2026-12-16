@@ -221,6 +221,13 @@ namespace
     LOG_FIELD(rollControlOutput.equivalentRollAngle);
     LOG_FIELD(rollControlOutput.rateTarget);
     LOG_FIELD(rollControlOutput.equivalentRollRate);
+    LOG_FIELD(segmentedRollControlOutput.selected);
+    LOG_FIELD(segmentedRollControlOutput.valid);
+    LOG_ARRAY(segmentedRollControlOutput.angleTarget);
+    LOG_ARRAY(segmentedRollControlOutput.angleMean);
+    LOG_ARRAY(segmentedRollControlOutput.rateTarget);
+    LOG_ARRAY(segmentedRollControlOutput.rateMean);
+    LOG_ARRAY(segmentedRollControlOutput.pidOutputs);
     LOG_FIELD(pitchPidControlOutput.pidOutput);
     LOG_FIELD(pitchPidControlOutput.rateTarget);
     LOG_FIELD(pitchIndiControlOutput.q_dot_ref);

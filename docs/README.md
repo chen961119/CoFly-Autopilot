@@ -8,6 +8,7 @@ CoFly Autopilot（Collaborative Distributed Autopilot，分布式协同飞控系
 | --- | --- |
 | [系统架构](architecture.md) | 实现边界、模块职责、主循环及修改入口 |
 | [控制架构](control-architecture.md) | 主从流程、目标与输出接口、模式、混控和融合 |
+| [分段滚转内环](segmented-roll.md) | 原机 PID 参数复用、两段到六片副翼的映射及无中心迎角闭环对照 |
 | [简单空速控制](airspeed-control.md) | 增稳空速 PI、反馈低通、目标映射、回退与调参 |
 | [俯仰 INDI](indi-variable-naming.md) | 控制公式、PWM 与逻辑输出换算、变量单位和模型限制 |
 | [固件指南](firmware-guide.md) | 编译、配置、接线、锁定、方向迁移及日志 |

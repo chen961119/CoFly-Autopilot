@@ -25,6 +25,7 @@ extern float airspeed_min, airspeed_max; // 油门杆映射的目标空速范围
 extern float throttle_cruise; // 空速 PI 的基础油门，0～1。
 extern float Kp_airspeed, Ki_airspeed; // 油门/(m/s)、油门/(m/s*s)。
 extern float airspeed_lpf_hz; // 控制器反馈一阶低通截止频率；0 直通。
+extern int32_t roll_controller; // 多机主机增稳：0 等效滚转 PID，1 分段滚转 PID。
 extern float Kp_roll_angle;
 extern float Ki_roll_angle;
 extern float B_loop_roll;
@@ -32,7 +33,7 @@ extern float Kp_pitch_angle;
 extern float Ki_pitch_angle;
 extern float B_loop_pitch;
 extern float Kp_Flap;
-extern float configurationControlScale; // 构型控制输出总系数，SD 参数，范围 0～2，默认 1。
+extern float configurationControlScale; // 构型控制输出总系数，SD 参数，范围 0～2，默认 0。
 extern float indi_pitch_q_gain;
 extern float indi_pitch_effectiveness;
 extern float indi_pitch_pwm_to_rad_k;

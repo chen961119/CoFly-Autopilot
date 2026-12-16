@@ -46,6 +46,9 @@ float indi_pitch_servo_tau_s = 0.015f;  // 估计模型的一阶时间常数，s
 float indi_pitch_rate_limit_rad_s = Units::toRadians(800.0f); // 舵偏命令限速，rad/s；每周期允许变化量为该值乘 dt。
 float indi_pitch_cmd_lpf_fc_hz = 6.0f;      // 舵偏命令的一阶低通截止频率，Hz；非正值关闭此低通。
 
+// 多机增稳由主机选择反馈方式。两种模式共用下面的滚转 PID 参数。
+int32_t roll_controller = 0; // 0 整机等效，1 相邻分段。
+
 // roll pid
 float Kff_roll_rate = 0.137509868f;  // 滚转角速度前馈增益。
 float Kp_roll_angle = 7.5f;  // 滚转角比例增益。
@@ -69,7 +72,7 @@ float Kd_yaw_rate = 0.0f;       // 偏航角速度微分增益；当前设为零
 
 
 float Kp_Flap = 6.0f;         // 襟翼角度比例增益。
-float configurationControlScale = 1.0f; // 六路构型控制输出总系数，范围 0～2。
+float configurationControlScale = 0.0f; // 默认关闭独立构型控制，设为 1 恢复原倍率。
 float Kff_FLAP_RATE = 0.114591561f;
 float Kp_FLAP_RATE = 0.229183123f;
 float Ki_FLAP_RATE = 0.229183123f;

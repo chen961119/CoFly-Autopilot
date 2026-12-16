@@ -43,12 +43,24 @@ struct RollDampingControlOutput {
 };
 
 struct RollControlOutput {
-  float pidOutput = 0; // 滚转 PID 控制量，供后续混控分配。
+  float pidOutput = 0; // 整机滚转 PID，分段模式为零，各段输出见 segmentedRollControlOutput。
   float filteredPidOutput = 0; // PID 控制量的低通滤波值。
   float filteredPidOutputDerivative = 0; // PID 控制量对时间的导数，经低通滤波。
-  float equivalentRollAngle = 0; // 反馈使用的等效滚转角，单位 rad；单机时为本机滚转角。
-  float rateTarget = 0; // rad/s；限幅和外环滤波后实际进入内环的滚转角速度指令，编队时对应平均角速度反馈；未启用时为 0。
-  float equivalentRollRate = 0; // rad/s；内环实际使用的滚转角速度反馈，编队时为各机平均值；未启用时保留最后值。
+  float equivalentRollAngle = 0; // 等效滚转角，rad；分段模式仅供记录。
+  float rateTarget = 0; // rad/s；整机角速度指令，分段模式为零。
+  float equivalentRollRate = 0; // rad/s；各机 p 的平均值，分段模式仅供记录。
+};
+
+// 区段按子机次序排列，BA、AC、DB、CE、FD、EG，正方向统一为左至右。
+// 段均值由两端 IMU 近似。无效拍不发布上拍的控制量。
+struct SegmentedRollControlOutput {
+  bool selected = false;
+  bool valid = false;
+  float angleTarget[CONTROL_AIRCRAFT_SLOTS] = {}; // rad，含构型偏置
+  float angleMean[CONTROL_AIRCRAFT_SLOTS] = {}; // rad
+  float rateMean[CONTROL_AIRCRAFT_SLOTS] = {}; // rad/s，机体 p
+  float rateTarget[CONTROL_AIRCRAFT_SLOTS] = {}; // rad/s
+  float pidOutputs[CONTROL_AIRCRAFT_SLOTS] = {}; // 与原滚转 PID 同尺度
 };
 
 struct YawRateControlOutput {
