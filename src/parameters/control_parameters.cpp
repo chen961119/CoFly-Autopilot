@@ -37,9 +37,9 @@ float B_loop_pitch = 1.0;    // 俯仰外环阻尼系数，范围 0～1。
 // INDI 的 q、dq 抬头为正；升降舵偏角 delta_e 下偏为正，单位 rad。
 float indi_pitch_q_gain = 25.0f;           // 单位 1/s；dq_des = Kq * (q_des - q_filtered)。
 float indi_pitch_effectiveness = -113.65f; // 局部舵效 G，单位 (rad/s^2)/rad；负值表示下偏使俯仰角加速度减小。
-// 每侧为从零舵角到该端点的正幅值。参数服务按机号载入出厂标定及本机 SD 覆盖值。
-float indi_pitch_up_rad = 0.0f;
-float indi_pitch_down_rad = 0.0f;
+// 上、下偏角为正幅值，单位 rad。各机共用 20° 默认值，可在 SD 中分别设置。
+float indi_pitch_up_rad = Units::toRadians(20.0f);
+float indi_pitch_down_rad = Units::toRadians(20.0f);
 float indi_pitch_pwm_to_rad_k = Units::toRadians(0.090909f); // 某侧角度为 0 时使用的旧斜率，rad/μs。
 float indi_pitch_servo_delay_s = 0.03f; // 估计模型的纯延迟，s；按当前 dt 换算并取最近整数周期，最多 63 周期。
 float indi_pitch_servo_tau_s = 0.015f;  // 估计模型的一阶时间常数，s；延迟后的命令还需经过此响应过程。
