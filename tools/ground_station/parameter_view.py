@@ -425,7 +425,7 @@ class ParameterConsole:
             return
         if not importing["queue"]:
             self.file_import = None
-            self.status.set(f"文件导入完成：已确认应用 {importing['done']} 项 SD 参数，{importing.get('pending_save', 0)} 项等待合并保存，{importing['ram_only']} 项仅内存生效；SD 在最后变动满 2 秒后保存，解锁时也可保存")
+            self.status.set(f"文件导入完成：已确认应用 {importing['done']} 项 SD 参数，{importing.get('pending_save', 0)} 项等待合并保存，{importing['ram_only']} 项仅内存生效")
             self._update_controls()
             return
         name, value = importing["queue"].popleft()
@@ -463,6 +463,7 @@ class ParameterConsole:
         try:
             if kind == "ERROR" and len(fields) == 2:
                 messages = {
+                    "SD_DISABLED": "SD 参数保存已关闭，请先将 sd_param_save_enabled 设为 1",
                     "NO_SD": "SD 卡不可用，内存未修改",
                     "SD_WRITE": "SD 保存或读回校验失败，内存未修改",
                     "RANGE": "数值超出范围或不是有效数字",
@@ -520,7 +521,7 @@ class ParameterConsole:
                     pending = self.pending
                     storage = "SD 就绪" if pending["storage"] == "SD_READY" else "SD 不可用"
                     source = {"LOADED": "从持久参数加载", "SAVED": "已保存", "DEFAULTS": "源码默认值",
-                              "PENDING": "参数已修改，等待合并保存",
+                              "PENDING": "参数已修改，等待合并保存", "RAM_ONLY": "SD 参数保存已关闭，改动只在内存生效",
                               "MIGRATED": "已迁移到新参数表", "MIGRATION_PENDING": "已加载旧值，SD 迁移待完成"}.get(
                         pending["source"], pending["source"])
                     stats = pending.get("migration_stats")

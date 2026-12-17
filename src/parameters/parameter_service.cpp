@@ -7,6 +7,7 @@
 #include "parameters/parameter_eeprom.h"
 #include "parameters/parameter_indices.h"
 #include "parameters/parameter_registry.h"
+#include "parameters/radio_tuning.h"
 #include "parameters/actuator_parameter_validation.h"
 #include "parameters/parameter_save_debounce.h"
 #include "parameters/parameter_sd.h"
@@ -122,7 +123,7 @@ void applyCandidateParameters() {
 
 bool flushMedium(ParameterStorage medium) {
   auto &pending = medium == ParameterStorage::SD ? sdSave : eeSave;
-  if (!pending.dirty)
+  if (!pending.dirty || (medium == ParameterStorage::SD && !ParameterSD::saveEnabled))
     return true;
   if (medium == ParameterStorage::SD && sdFileSessionActive()) return false;
   for (size_t i = 0; i < count; ++i)
@@ -136,7 +137,7 @@ bool flushMedium(ParameterStorage medium) {
 void pollParameterSaves() {
   if (eeSave.due(millis()))
     flushMedium(ParameterStorage::EEPROM);
-  if (!sdFileSessionActive() && sdSave.due(millis()))
+  if (ParameterSD::saveEnabled && !sdFileSessionActive() && sdSave.due(millis()))
     flushMedium(ParameterStorage::SD);
 }
 
@@ -186,6 +187,9 @@ SaveResult saveOne(size_t index, double value) {
   }
   applyCandidateParameters();
   // Initialization enforces one medium for the entire IMU group, including its marker.
+  // Keep unsaved edits in RAM while disabled. Re-enable starts a fresh debounce interval.
+  if (table[index].integer == &ParameterSD::saveEnabled && ParameterSD::saveEnabled && sdSave.dirty)
+    sdSave.changed(millis());
   markParameterWrites(table[index].storage == ParameterStorage::SD,
                       table[index].storage == ParameterStorage::EEPROM);
   if (calibrationOffset)
@@ -259,7 +263,7 @@ void ParameterSession::handleCommand(char *line) {
     listing = true;
     queueReply(id, "BEGIN\t%s\t%u\t%s\t%s\t%u\t%u\t%u\t%u", ParameterText::VERSION,
                static_cast<unsigned>(count), storageReady ? "SD_READY" : "NO_SD",
-               (sdSave.dirty || eeSave.dirty) ? "PENDING" : loadState,
+               !ParameterSD::saveEnabled ? "RAM_ONLY" : parameterWritesPending() ? "PENDING" : loadState,
                static_cast<unsigned>(loadStats.matched),
                static_cast<unsigned>(loadStats.defaultsUsed),
                static_cast<unsigned>(loadStats.skipped), static_cast<unsigned>(MAX_PARAMETER_NAME));
@@ -274,6 +278,10 @@ void ParameterSession::handleCommand(char *line) {
     }
     if (sdFileSessionActive() || sensorCalibrationBusy()) {
       error(id, "BUSY", "Close SD file session and finish sensor calibration first");
+      return;
+    }
+    if (!ParameterSD::saveEnabled) {
+      error(id, "SD_DISABLED", "Enable sd_param_save_enabled before restoring defaults");
       return;
     }
     if (!storageReady) {
@@ -303,6 +311,7 @@ void ParameterSession::handleCommand(char *line) {
       return;
     }
     applyCandidateParameters();
+    RadioTuning::resolve(table, count);
     sdSave.completed(true, millis());
     storageNotice(ParameterStorage::SD, StorageNotice::Saved);
     loadState = "SAVED";
@@ -322,16 +331,16 @@ void ParameterSession::handleCommand(char *line) {
       return;
     }
     if (table[index].readOnly) {
-      error(id, "READ_ONLY", "Calibration metadata is managed by firmware");
+      error(id, "READ_ONLY", "Read-only parameter managed by firmware");
       return;
     }
     if (requiresFlightLock(table[index]) && !isFlightLocked()) {
       error(id, "LOCK_REQUIRED", "Lock aircraft before changing EEPROM parameters");
       return;
     }
-    if (table[index].storage == ParameterStorage::SD && !storageReady &&
+    if (table[index].storage == ParameterStorage::SD && (!storageReady || !ParameterSD::saveEnabled) &&
         table[index].effect == ParameterEffect::Reboot) {
-      error(id, "NO_SD", "SD card unavailable; RAM unchanged");
+      error(id, ParameterSD::saveEnabled ? "NO_SD" : "SD_DISABLED", "SD writes unavailable; RAM unchanged");
       return;
     }
     const SaveResult result = saveOne(index, value);
@@ -342,6 +351,7 @@ void ParameterSession::handleCommand(char *line) {
     char formatted[VALUE_SIZE];
     formatValue(index, value, formatted, sizeof(formatted));
     queueReply(id, "OK\t%s\t%s\t%s\t%s", table[index].name, table[index].type(), formatted,
+               table[index].storage == ParameterStorage::SD && !ParameterSD::saveEnabled ? "RAM_ONLY" :
                result == SaveResult::Saved ? "SAVED" : "PENDING");
   } else {
     error(id, "SYNTAX", "Use PARAM HELP for supported commands");
@@ -416,9 +426,21 @@ void initializeParameterService(bool sdReady) {
   const bool loadedSD = ParameterSD::load(candidate, needsMigration, loadStats);
   if (!loadedSD)
     memcpy(candidate, defaults, count * sizeof(double));
+  // Old cards have no mapping rows. Never combine a partial mapping with default endpoints.
+  if (loadedSD) {
+    for (const auto &slot : indices.radioTuning) {
+      // Cards predating LEVELS keep their saved continuous mappings.
+      if (!ParameterSD::hasRecord(slot[3])) candidate[slot[3]] = 0;
+      if (ParameterSD::hasRecord(slot[0]) && ParameterSD::hasRecord(slot[1]) &&
+          ParameterSD::hasRecord(slot[2])) continue;
+      for (size_t index : slot) candidate[index] = table[index].defaultValue;
+      needsMigration = true;
+    }
+  }
   bool completeCalibration = true;
   for (size_t i = 0; i < count; ++i) {
-    if (table[i].storage == ParameterStorage::EEPROM && eepromLoaded[i])
+    if (table[i].integer == &ParameterSD::saveEnabled ||
+        (table[i].storage == ParameterStorage::EEPROM && eepromLoaded[i]))
       candidate[i] = defaults[i];
     if (indices.isImuCalibration(i) && !eepromLoaded[i] &&
         !ParameterSD::hasRecord(i))
@@ -475,12 +497,16 @@ void initializeParameterService(bool sdReady) {
       if (table[i].storage == ParameterStorage::SD && !ParameterSD::hasRecord(i) && eepromLoaded[i])
         missingSD = true;
     if (storageReady && (needsMigration || missingSD)) {
-      if (!ParameterSD::save(candidate, true) || !retireMigratedSources(candidate))
+      if (!ParameterSD::saveEnabled) {
+        sdSave.changed(millis());
+        loadState = "MIGRATION_PENDING";
+      } else if (!ParameterSD::save(candidate, true) || !retireMigratedSources(candidate))
         loadState = "MIGRATION_PENDING";
       else
         loadState = "MIGRATED";
     }
   }
+  RadioTuning::resolve(table, count);
   activateAircraftConfiguration();
   USBSerial.printf("[PARAM] %s; EEPROM %s; aircraft %s/%d\n", loadState, eepromParameterState(),
                    aircraftName(), aircraftCount());
@@ -489,8 +515,39 @@ void initializeParameterService(bool sdReady) {
 bool saveParameterValue(const char *name, double value) {
   return saveOne(findParameterIndex(table, count, name), value) != SaveResult::Rejected;
 }
+const char *saveRadioTuning(char *const *fields, char *const *levels) {
+  if (!isFlightLocked()) return "LOCK_REQUIRED";
+  if (sensorCalibrationBusy() || sdFileSessionActive()) return "BUSY";
+  if ((!storageReady && ParameterSD::saveEnabled) || !count) return "NO_SD";
+  RadioTuning::Binding proposed[RadioTuning::Count];
+  if (const char *error = RadioTuning::parseBindings(table, count, fields, proposed, levels)) return error;
+  // Commit all mappings together so channels can be swapped without an intermediate conflict.
+  for (size_t i = 0; i < count; ++i) candidate[i] = table[i].read();
+  for (unsigned slot = 0; slot < RadioTuning::Count; ++slot) {
+    const auto &indicesForSlot = indices.radioTuning[slot];
+    candidate[indicesForSlot[0]] = proposed[slot].key;
+    candidate[indicesForSlot[1]] = proposed[slot].low;
+    candidate[indicesForSlot[2]] = proposed[slot].high;
+    candidate[indicesForSlot[3]] = proposed[slot].levels;
+  }
+  for (size_t i = 0; i < count; ++i)
+    if (!validValue(i, candidate[i])) return "RANGE";
+  if (ParameterSD::saveEnabled && !ParameterSD::save(candidate)) return "SAVE_FAILED";
+  applyCandidateParameters();
+  RadioTuning::resolve(table, count);
+  if (!ParameterSD::saveEnabled) {
+    markParameterWrites(true, false);
+    return nullptr;
+  }
+  sdSave.completed(true, millis());
+  storageNotice(ParameterStorage::SD, StorageNotice::Saved);
+  loadState = "SAVED";
+  return nullptr;
+}
+
 bool saveRadioCalibrationParameters(const char *const *values) {
-  if (sdFileSessionActive() || !table || !count || !storageReady || !values || !isFlightLocked() || !radioInputValid())
+  if (!ParameterSD::saveEnabled || sdFileSessionActive() || !table || !count || !storageReady ||
+      !values || !isFlightLocked() || !radioInputValid())
     return false;
   for (size_t i = 0; i < count; ++i) candidate[i] = table[i].read();
   for (unsigned channel = 0; channel < 4; ++channel) {
@@ -517,7 +574,7 @@ bool saveRadioCalibrationParameters(const char *const *values) {
 bool flushParameterWrites() {
   if (!table || !count)
     return true;
-  // Explicit reboot must not drop queued changes; attempt both media.
+  // An explicit reboot flushes enabled media only. RAM-only changes expire here.
   const bool eeSaved = flushMedium(ParameterStorage::EEPROM);
   const bool sdSaved = flushMedium(ParameterStorage::SD);
   return eeSaved && sdSaved;
@@ -526,7 +583,7 @@ bool parameterRebootRequired() {
   return rebootRequired;
 }
 
-bool parameterWritesPending() { return sdSave.dirty || eeSave.dirty; }
+bool parameterWritesPending() { return (ParameterSD::saveEnabled && sdSave.dirty) || eeSave.dirty; }
 
 bool saveImuCalibrationParameters(const float *offsets) {
   if (!table || !count || !offsets || !isFlightLocked())

@@ -38,9 +38,21 @@ PARAM HELP
 
 `VALUE` 为名称、类型、当前/待启动值、最小值、最大值、分组、说明、`SD|EEPROM`、`IMMEDIATE|REBOOT`、`EDITABLE|READ_ONLY`。电脑端仍支持以前未携带后三项元数据的格式。
 
-`OK` 依次携带名称、类型、当前值、`SAVED|PENDING`。`PENDING` 表示已接受，相关介质等待合并保存；`SAVED` 表示相关介质没有待保存变动。地面站也兼容旧固件的 `RAM_ONLY`。范围、只读和锁定验证失败不修改内存。错误包含 `UNKNOWN_PARAMETER`、`RANGE`、`READ_ONLY`、`LOCK_REQUIRED`、`NO_SD`、`SAVE_FAILED` 等。异步通知使用请求 ID 0：`@COFLY\t0\tSTORAGE\tSD|EEPROM\tSAVED|FAILED`；其中 `SAVED` 才表示本次合并写入及校验成功，`FAILED` 表示保留待保存状态并在 2 秒后重试。`BEGIN` 的来源状态 `PENDING` 表示仍有待写入参数。
+`OK` 依次携带名称、类型、当前值、`SAVED|PENDING|RAM_ONLY`。`PENDING` 表示已接受，相关介质等待合并保存；`SAVED` 表示相关介质没有待保存变动。关闭 `sd_param_save_enabled` 时，SD 参数的 `OK` 和 `BEGIN` 的来源状态使用 `RAM_ONLY`。范围、只读和锁定验证失败不修改内存。错误包含 `UNKNOWN_PARAMETER`、`RANGE`、`READ_ONLY`、`LOCK_REQUIRED`、`NO_SD`、`SAVE_FAILED` 等。异步通知使用请求 ID 0：`@COFLY\t0\tSTORAGE\tSD|EEPROM\tSAVED|FAILED`；其中 `SAVED` 才表示本次合并写入及校验成功，`FAILED` 表示保留待保存状态并在 2 秒后重试。`BEGIN` 的来源状态 `PENDING` 表示仍有待写入参数。
 
 `GCS CONFIG` 返回当前生效的 `aircraft_id` 和 `config_valid`，以及构型数量/姿态。参数页的编号/数量是待启动值，飞行页显示当前生效身份。
+
+## CH6～8 参数映射
+
+`CAPS` 中的 `rc_map=2` 支持自定义档数，旧版 `rc_map=1` 仅支持原调节方式。飞机锁定后，按 CH6、CH7、CH8 顺序一次发送三组参数名、负端值、正端值。未分配使用 `OFF 0 0`。三组后可追加 CH6、CH7、CH8 各自的档数，省略等同于三个 0。0 保持原调节方式，2～65535 表示含端点的等间距档数。未分配和 0/1 开关必须用 0。下例将 CH7 配成 −5、0、5 三档。
+
+```text
+GCS RC_MAP 42 brake_enabled 1 0 configurationAngle -5 5 OFF 0 0 0 3 0
+```
+
+成功响应为 `RC_MAP`，字段 `status=SAVED` 表示完整 SD 快照已读回验证，`status=RAM_ONLY` 表示 EEPROM 开关关闭。失败时返回 `ERROR`，常见原因包括 `LOCK_REQUIRED`、`BUSY`、`CHANNEL`、`CONFLICT`、`NOT_TUNABLE`、`RANGE`、`NO_SD` 和 `SAVE_FAILED`。不自动重试写入。
+
+`DATA` 在新版中用 `levels6`、`levels7`、`levels8` 返回各通道档数，并返回 `sd_param_save=0|1` 和 `tune6`、`tune7`、`tune8`。每项为 `OFF`、`INVALID` 或 `参数名,负端值,正端值,当前参数值,输入有效标志`。开关关闭时 `RESET_SD` 和 `RC_SAVE` 返回 `SD_DISABLED`。已有的遥控量字段及 CH5 飞行模式保持不变。
 
 ## 恢复 SD 默认参数
 

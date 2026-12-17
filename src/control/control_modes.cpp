@@ -40,8 +40,8 @@ void prepareControlMode() {
   if (aircraftId() == 1) {
     // 主机：由本机遥控输入准备模式及混控配置。
     currentFlightMode = radio_channel5_normalized > 0.0f ? MANUAL_MODE : STABILIZE_MODE;
-    mixerStrategyCommand = 1.0f; // radio_channel6_normalized;
-    brakeEnabled = radio_channel8_normalized <= 0.2f;
+    mixerStrategyCommand = 1.0f;
+    brakeEnabled = ControlParameters::brake_enabled != 0;
 
     // 遥控直通量与物理目标分开保存，切换模式不改变各字段的尺度。
     manual_input[0] = constrain(radio_channel1_normalized, -1.0f, 1.0f);

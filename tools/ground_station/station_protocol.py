@@ -1,5 +1,6 @@
 """Versioned USB ground station replies. Parameter framing is shared."""
 import math
+import re
 
 MODES = {"MANUAL": "手动", "STABILIZE": "增稳"}
 NUMERIC = ("ms", "roll", "pitch", "yaw", "gx", "gy", "gz", "ax", "ay", "az",
@@ -37,6 +38,27 @@ def decode_fields(kind, fields):
                     raise ValueError("遥控数据包含非有限数值")
         if "radio_valid" in result and result["radio_valid"] not in (0, 1):
             raise ValueError("遥控接收状态无效")
+        if "sd_param_save" in result:
+            if result["sd_param_save"] not in ("0", "1"):
+                raise ValueError("SD 参数保存状态无效")
+            result["sd_param_save"] = int(result["sd_param_save"])
+        for ch in range(6, 9):
+            levels = f"levels{ch}"
+            if levels in result:
+                if not re.fullmatch(r"[0-9]{1,5}", result[levels]) or not 0 <= int(result[levels]) <= 65535:
+                    raise ValueError("遥控映射档数无效")
+                result[levels] = int(result[levels])
+            key = f"tune{ch}"
+            if key not in result or result[key] in ("OFF", "INVALID"):
+                continue
+            parts = result[key].split(",")
+            if (len(parts) != 5 or not re.fullmatch(r"[A-Za-z0-9_]{1,128}", parts[0])
+                    or parts[4] not in ("0", "1")):
+                raise ValueError("遥控映射格式无效")
+            numbers = tuple(map(float, parts[1:4]))
+            if not all(math.isfinite(x) and abs(x) <= 3.40282347e38 for x in numbers):
+                raise ValueError("遥控映射数值无效")
+            result[key] = (parts[0], *numbers, parts[4] == "1")
     elif kind == "CONFIG":
         required = ("count", "master", "roll_a", "ab", "ac", "bd", "ce", "df", "eg", "left_valid", "right_valid")
         if any(key not in result for key in required):
@@ -88,6 +110,9 @@ def decode_fields(kind, fields):
             raise ValueError("传感器校准完成状态无效")
         if result["status"] == "FAILED" and result["error"] == "NONE":
             raise ValueError("传感器校准缺少失败原因")
+    elif kind == "RC_MAP":
+        if result not in ({"status": "SAVED"}, {"status": "RAM_ONLY"}):
+            raise ValueError("遥控映射保存响应无效")
     elif kind == "RC_SAVE":
         if result != {"status": "SAVED"}:
             raise ValueError("遥控校准保存响应无效")

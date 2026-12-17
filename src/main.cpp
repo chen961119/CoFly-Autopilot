@@ -14,6 +14,7 @@
 #include "interaircraft_comm/interaircraft_comm.h"
 #include "logging/logger.h"
 #include "parameters/parameter_service.h"
+#include "parameters/radio_tuning.h"
 #include "radio_comm/radio_comm.h"
 #include "sensors/sensor_processing.h"
 #include "sensors/sensor_calibration.h"
@@ -77,6 +78,7 @@ void loop() {
   if (!aircraftConfigurationValid() || parameterRebootRequired()) {
     setFlightLocked(true);
     commandSafeActuatorPositions();
+    RadioTuning::clearActivity();
     runDebugPrints();
     pollParameterService();
     telemetry();
@@ -96,6 +98,7 @@ void loop() {
 
   getCommands(); // 接收值供下一周期控制使用，避免周期中途改变控制输入。
   updateRadioNormalized();
+  RadioTuning::update();
   pollParameterService();
   telemetry();
 

@@ -100,6 +100,11 @@ def decode_sd_file(data, parameters, *, allow_crc_mismatch=False):
         if p.read_only and format_value(value, dtype) != format_value(p.value, dtype):
             raise ValueError(f"不能导入不同的只读参数：{name}")
         values[name] = value
-    if set(values) != sd_names:
+    # Older snapshots predate the mapping group. Preserve the controller's bindings.
+    mapping_names = {name for name in sd_names if parameters[name].group == "RC tuning"}
+    missing = sd_names - set(values)
+    legacy_missing = mapping_names | ({"brake_enabled"} & sd_names)
+    level_names = {name for name in mapping_names if name.endswith("_LEVELS")}
+    if missing and (not mapping_names or missing not in (legacy_missing, level_names)):
         raise ValueError("文件与当前 SD 参数表不完整匹配；请读取当前飞控参数后重试")
     return values

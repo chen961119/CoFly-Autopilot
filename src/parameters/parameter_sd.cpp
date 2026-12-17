@@ -174,6 +174,8 @@ bool saveSnapshot(const double *values, bool preserveStoredFile) {
 } // namespace
 
 namespace ParameterSD {
+int32_t saveEnabled = 1;
+
 void initialize(bool ready, const FlightParameter *parameters, size_t size,
                 const double *defaultValues, ValueValidator validator) {
   table = parameters;
@@ -197,7 +199,7 @@ bool load(double *values, bool &needsMigration, MigrationStats &stats) {
 }
 
 bool save(const double *values, bool preserveStoredFile) {
-  return saveSnapshot(values, preserveStoredFile);
+  return saveEnabled && saveSnapshot(values, preserveStoredFile);
 }
 
 bool hasRecord(size_t index) {
