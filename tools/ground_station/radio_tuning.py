@@ -1,11 +1,14 @@
-"""CH6–8 editor. The controller owns both defaults and the saved mapping."""
+"""CH5–8 editor. The controller owns both defaults and the saved mapping."""
 from dataclasses import replace
 import math
+import time
+import zlib
 import tkinter as tk
 from tkinter import ttk
 from protocol import format_value, validate_edit
 
-CHANNELS = range(6, 9)
+CHANNELS = range(5, 9)
+LEGACY_CHANNELS = range(6, 9)
 LABELS = {"OFF": "未分配", "INVALID": "映射无效"}
 CODES = {label: key for key, label in LABELS.items()}
 
@@ -62,10 +65,11 @@ def level_preview(p, a, b, levels):
     return "、".join(label(i) for i in range(levels))
 
 
-def encode_mapping(rows, parameters, levels=None):
+def encode_mapping(rows, parameters, levels=None, *, legacy=False):
+    channels = LEGACY_CHANNELS if legacy else CHANNELS
     levels = levels or {}
     args, used = [], set()
-    for channel, (name, low, high) in zip(CHANNELS, rows, strict=True):
+    for channel, (name, low, high) in zip(channels, rows, strict=True):
         if name != "OFF" and name in used:
             raise ValueError(f"CH{channel} 的目标已被其他通道使用")
         used.add(name)
@@ -79,8 +83,9 @@ def encode_mapping(rows, parameters, levels=None):
         except ValueError as exc:
             raise ValueError(f"CH{channel}  {name}  {exc}") from exc
         args.extend((name, format_value(a, parameters[name].dtype), format_value(b, parameters[name].dtype)))
-    if any(levels.values()):
-        args.extend(str(levels.get(ch, 0)) for ch in CHANNELS)
+    # v3 always sends all four counts, including zeros, to avoid ambiguity with v2.
+    if not legacy or any(levels.values()):
+        args.extend(str(levels.get(ch, 0)) for ch in channels)
     return args
 
 
@@ -88,17 +93,19 @@ class MappingRow:
     def __init__(self, parent, channel, panel):
         self.panel = panel
         self.channel = channel
-        row = channel - 5
+        row = channel - CHANNELS.start + 1
         ttk.Label(parent, text=f"CH{channel}").grid(row=row, column=0, sticky="w")
         self.target = ttk.Combobox(parent, width=24, state="disabled")
         self.target.bind("<<ComboboxSelected>>", self.select)
         self.low, self.high = tk.StringVar(), tk.StringVar()
         self.entries = [ttk.Entry(parent, textvariable=v, width=9) for v in (self.low, self.high)]
         self.mode = ttk.Combobox(parent, width=7, state="disabled")
-        self.mode.bind("<<ComboboxSelected>>", self.preview)
+        self.mode.bind("<<ComboboxSelected>>", self.commit)
         for widget in (self.mode, *self.entries):
             widget.bind("<KeyRelease>", self.preview)
             widget.bind("<FocusIn>", self.preview)
+            for event in ("<Return>", "<KP_Enter>", "<FocusOut>"):
+                widget.bind(event, self.commit)
         self.live = tk.StringVar(value="—")
         for col, widget in enumerate((self.target, self.mode, *self.entries, ttk.Label(parent, textvariable=self.live, width=16)), 1):
             widget.grid(row=row, column=col, sticky="ew", padx=5, pady=3)
@@ -125,7 +132,12 @@ class MappingRow:
         try:
             levels = level_count(self.mode.get(), p)
             if not levels:
-                hint = ("开关阈值 0.2" if name == "brake_enabled" else "开关阈值 0") if is_switch(p) else "可从下拉列表选档，也可直接输入档数"
+                if name == "flight_mode":
+                    hint = "0 手动，1 增稳。通道值 ≤ 0 取负端值，> 0 取正端值"
+                elif is_switch(p):
+                    hint = "开关阈值 0.2" if name == "brake_enabled" else "开关阈值 0"
+                else:
+                    hint = "可从下拉列表选档，也可直接输入档数"
             elif not low or not high:
                 hint = "填写两个端值后可预览各档数值"
             else:
@@ -135,8 +147,15 @@ class MappingRow:
             hint = str(exc)
         self.panel.preview_text.set(f"CH{self.channel}  {name}    {hint}")
 
+    def commit(self, event=None):
+        self.preview()
+        self.panel.changed(self)
+
     def select(self, event):
         name = self.fields()[0]
+        if name == getattr(self.parameter, "name", None):
+            self.commit()
+            return
         self.mode.set(default_mode(self.panel.station.parameters.get(name)))
         self.panel.preview_text.set("")
         self.low.set("")
@@ -145,7 +164,7 @@ class MappingRow:
         p = self.panel.station.parameters.get(name)
         if p and p.dtype == "int":
             lo, hi = p.minimum, p.maximum
-            if name == "brake_enabled":
+            if name in ("brake_enabled", "flight_mode"):
                 lo, hi = hi, lo
             self.low.set(format_value(lo, p.dtype))
             self.high.set(format_value(hi, p.dtype))
@@ -154,6 +173,7 @@ class MappingRow:
             self.panel.station.status.set(
                 f"CH{self.channel}  {name} ({p.dtype})    当前值 {format_value(p.value, p.dtype)}    "
                 f"范围 {format_value(p.minimum, p.dtype)} ～ {format_value(p.maximum, p.dtype)}    {p.description}")
+        self.panel.changed(self)
 
 
 class RadioTuningPanel:
@@ -161,17 +181,12 @@ class RadioTuningPanel:
         self.station = station
         self.saved = None
         self.saved_levels = {}
+        self.queued = {}
+        self.sent = {}
         self.preview_text = tk.StringVar()
         self.enabled = False
         self.options = ()
-        head = ttk.Frame(page)
-        head.pack(fill="x", pady=(14, 5))
-        ttk.Label(head, text="辅助通道映射", style="Accent.TLabel").pack(side="left")
-        self.save = ttk.Button(head, text="保存到飞控 SD 卡", command=self.submit)
-        self.reset = ttk.Button(head, text="撤销编辑", command=self.restore)
-        self.read = ttk.Button(head, text="读取参数", command=station.read_parameters)
-        for button in (self.save, self.reset, self.read):
-            button.pack(side="right", padx=4)
+        ttk.Label(page, text="辅助通道映射", style="Accent.TLabel").pack(anchor="w", pady=(14, 5))
         table = ttk.Frame(page)
         table.pack(fill="x")
         table.columnconfigure(1, weight=1)
@@ -183,22 +198,26 @@ class RadioTuningPanel:
         self.note = tk.StringVar()
         ttk.Label(page, textvariable=self.note, style="Muted.TLabel", wraplength=740).pack(anchor="w", pady=5)
 
-    def restore(self):
+    def cancel_changes(self):
+        for row in self.rows:
+            if self.saved and (row.channel in self.sent or row.channel in self.queued):
+                row.load(self.saved[row.channel - CHANNELS.start])
+        self.queued.clear()
+        self.sent.clear()
         self.preview_text.set("")
-        for row, binding in zip(self.rows, self.saved or [("", "", "")] * len(CHANNELS)):
-            row.load(binding)
-        self.update_entries()
 
     def update_entries(self):
         for row in self.rows:
-            available = self.station.caps.get("radio") == "SBUS" or row.channel <= 6
+            version = self.station.caps.get("rc_map")
+            available = ((version == "3" or row.channel in LEGACY_CHANNELS)
+                         and (self.station.caps.get("radio") == "SBUS" or row.channel <= 6))
             row.target.configure(state="readonly" if self.enabled and available else "disabled")
             p = self.station.parameters.get(row.fields()[0])
             edit = self.enabled and available and p is not None
             if p and not getattr(row, "parameter", None) and not row.mode.get():
                 row.mode.set(default_mode(p))
             row.parameter = p
-            selectable = edit and self.station.caps.get("rc_map") == "2" and not is_switch(p)
+            selectable = edit and version in ("2", "3") and not is_switch(p)
             if selectable:
                 choices = [default_mode(p)] + [f"{n} 档" for n in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 21)
                                               if p.dtype == "float" or n <= p.maximum - p.minimum + 1]
@@ -209,8 +228,12 @@ class RadioTuningPanel:
 
     def refresh(self, idle):
         s = self.station
-        supported = s.caps.get("rc_map") in ("1", "2") and s.caps.get("radio") != "DISABLED"
-        ready = supported and "sd_param_save" in s.data and all(f"tune{ch}" in s.data for ch in CHANNELS)
+        version = s.caps.get("rc_map")
+        channels = CHANNELS if version == "3" else LEGACY_CHANNELS
+        supported = version in ("1", "2", "3") and s.caps.get("radio") != "DISABLED"
+        ready = supported and "sd_param_save" in s.data and all(f"tune{ch}" in s.data for ch in channels)
+        if version == "3":
+            ready = ready and all(f"levels{ch}" in s.data for ch in channels)
         self.enabled = bool(idle and ready and s.parameters and s.data.get("locked") == 1)
         options = (LABELS["OFF"],
                    *sorted((p.name for p in s.parameters.values() if tunable(p)), key=str.lower))
@@ -221,6 +244,8 @@ class RadioTuningPanel:
         snapshot = []
         for row in self.rows:
             item = s.data.get(f"tune{row.channel}") if ready else None
+            if ready and row.channel not in channels:
+                item = "旧固件固定飞行模式"
             if isinstance(item, tuple):
                 name, a, b, value, active = item
                 snapshot.append((name, format_value(a), format_value(b)))
@@ -228,31 +253,53 @@ class RadioTuningPanel:
                 row.live.set(prefix + format_value(value) + ("" if active else "（未接收）"))
             else:
                 snapshot.append((item, "", ""))
-                row.live.set(LABELS.get(item, "—"))
+                row.live.set(LABELS.get(item, item or "—"))
         # Repeated telemetry must not overwrite partially edited endpoints.
         levels = {ch: s.data[f"levels{ch}"] for ch in CHANNELS
                   if s.data.get(f"levels{ch}") and isinstance(s.data.get(f"tune{ch}"), tuple)}
         if ready and (snapshot != self.saved or levels != self.saved_levels):
-            self.saved_levels = levels
-            self.saved = snapshot
-            self.restore()
-        elif not s.connected:
+            old, old_levels = self.saved, self.saved_levels
+            self.saved, self.saved_levels = snapshot, levels
+            for i, row in enumerate(self.rows):
+                ch = row.channel
+                if old and old[i] == snapshot[i] and old_levels.get(ch) == levels.get(ch):
+                    continue
+                # An echo of our last write must not erase a newer, unfinished edit.
+                if ch not in self.queued and self.sent.get(ch) != (snapshot[i], levels.get(ch, 0)):
+                    row.load(snapshot[i])
+                self.sync_binding(ch, snapshot[i], levels.get(ch, 0))
+        if not ready or not s.data.get("locked"):
+            self.cancel_changes()
+        if not s.connected:
             self.saved = None
             self.saved_levels.clear()
-            self.restore()
+            for row in self.rows:
+                row.load(("", "", ""))
         self.update_entries()
-        self.read.configure(state="normal" if idle and supported else "disabled")
-        self.reset.configure(state="normal" if self.enabled else "disabled")
         saving = s.data.get("sd_param_save") == 1
-        self.save.configure(state="normal" if self.enabled else "disabled",
-                            text="保存到飞控 SD 卡" if saving else "应用到飞控内存" if ready else "应用映射")
-        storage = "停止调节 2 秒后写入 SD 卡" if saving else "SD 参数保存已关闭，改动仅在内存生效"
+        storage = "映射立即写入 SD 卡，旋钮停止调节 2 秒后写入" if saving else "SD 参数保存已关闭，改动仅在内存生效"
         self.note.set("连接飞控后读取映射" if not s.caps else
                       "当前固件或接收机不支持映射" if not supported else
                       "等待飞控返回映射…" if not ready else
                       f"飞机已解锁，仅显示当前映射。{storage}。" if not s.data.get("locked") else
-                      f"请先读取参数，再选择调节目标。{storage}。" if not s.parameters else
-                      f"端值可反向。拨动通道后修改参数，{storage}。")
+                      "正在读取参数…" if s.pending and s.pending["kind"] == "READ" else
+                      "尚未获取参数，可在参数页重新读取。" if not s.parameters else
+                      f"选择后自动应用，手输端值或档数后按回车或移开焦点。{storage}。" if version == "3" else
+                      f"旧固件仅支持 CH6～8，自动应用后需拨动通道。{storage}。")
+
+    def sync_binding(self, channel, binding, levels):
+        """Keep the read-only SD fields in file exports consistent with DATA."""
+        name, low, high = binding
+        if name == "INVALID" or (channel == 5 and self.station.caps.get("rc_map") != "3"):
+            return
+        key = 0 if name == "OFF" else zlib.crc32(name.encode("ascii")) & 0x7fffffff
+        for field, value in (("KEY", key), ("LOW", float(low or 0)), ("HIGH", float(high or 0)), ("LEVELS", levels)):
+            label = f"RC{channel}_TUNE_{field}"
+            p = self.station.parameters.get(label)
+            if p and p.read_only:
+                self.station.parameters[label] = replace(p, value=value)
+                if self.station.tree.exists(label):
+                    self.station.tree.set(label, "value", format_value(value, p.dtype))
 
     def sync_values(self, data):
         """Refresh the parameter view and file export without disturbing an edit."""
@@ -271,22 +318,53 @@ class RadioTuningPanel:
                 if s.tree.exists(name):
                     s.tree.set(name, "value", text)
 
-    def submit(self):
+    def changed(self, row):
+        """Only explicit user edits enter the queue. Never send a half-edited row."""
         if not self.enabled:
             return
-        rows = [r.fields() for r in self.rows]
+        ch = row.channel
+        self.queued.pop(ch, None)
+        name, low, high = row.fields()
+        p = self.station.parameters.get(name)
         try:
-            levels = {}
-            for row in self.rows:
-                p = self.station.parameters.get(row.fields()[0])
-                count = level_count(row.mode.get(), p)
-                if count:
-                    levels[row.channel] = count
-            args = encode_mapping(rows, self.station.parameters, levels)
+            count = level_count(row.mode.get(), p)
+            if p:
+                if not low.strip() or not high.strip():
+                    self.preview_text.set(f"CH{ch}  {name}    填好两个端值后自动应用")
+                    return
+                a, b = endpoints(p, low, high, count)
+                low, high = format_value(a, p.dtype), format_value(b, p.dtype)
+            elif name != "OFF":
+                return
         except ValueError as exc:
-            self.station.status.set(str(exc))
+            self.preview_text.set(f"CH{ch}  {name}    {exc}，未应用")
             return
-        if rows == self.saved and levels == self.saved_levels:
-            self.station.status.set("映射未改变")
-            return
-        self.station._request("RC_MAP", *args)
+        change = ((name, low, high), count)
+        current = (self.saved[ch - CHANNELS.start], self.saved_levels.get(ch, 0))
+        if change != self.sent.get(ch, current):
+            self.queued[ch] = change
+            self.station.root.after_idle(self.submit)
+
+    def submit(self):
+        s = self.station
+        if not self.queued or not self.enabled or self.sent or s.gcs_pending or s.pending:
+            return False
+        if time.monotonic() - s.last_data > 2:
+            self.cancel_changes()
+            return False
+        # RC_MAP replaces the entire table. Preserve confirmed values on other channels.
+        rows, levels = self.saved.copy(), self.saved_levels.copy()
+        for ch, (binding, count) in self.queued.items():
+            rows[ch - CHANNELS.start] = binding
+            levels[ch] = count
+        legacy = s.caps.get("rc_map") != "3"
+        try:
+            args = encode_mapping(rows[1:] if legacy else rows, s.parameters, levels, legacy=legacy)
+        except ValueError as exc:
+            self.cancel_changes()
+            s.status.set(f"映射未应用，{exc}")
+            return False
+        self.sent, self.queued = self.queued, {}
+        s.status.set("正在应用辅助通道映射…")
+        s._request("RC_MAP", *args)
+        return True

@@ -111,16 +111,19 @@ static float normalizeRadioChannel(int raw, const RadioChannelParameters &p) {
 }
 
 bool readTuningChannel(unsigned channel, float &normalized) {
-  if (channel < 6 || channel > 8 || !radioInputValid()) return false;
+  if (channel < 5 || channel > 8 || !radioInputValid()) return false;
 #if !defined USE_SBUS_RX
-  if (channel != 6 || !radioReceived[5] || micros() - radioReceivedAt[5] > 250000u) return false;
+  if (channel > 6 || !radioReceived[channel - 1] ||
+      micros() - radioReceivedAt[channel - 1] > 250000u) return false;
 #endif
-  const int raw = channel == 6 ? radio_channel6_raw : channel == 7 ? radio_channel7_raw : radio_channel8_raw;
+  const int values[] = {radio_channel5_raw, radio_channel6_raw, radio_channel7_raw, radio_channel8_raw};
+  const int raw = values[channel - 5];
   const auto &p = radioChannelParameters[channel - 1];
   if (raw < 800 || raw > 2200 || p.trim - p.deadzone <= p.minimum ||
       p.trim + p.deadzone >= p.maximum) return false;
-  normalized = channel == 6 ? radio_channel6_normalized :
-               channel == 7 ? radio_channel7_normalized : radio_channel8_normalized;
+  const float inputs[] = {radio_channel5_normalized, radio_channel6_normalized,
+                          radio_channel7_normalized, radio_channel8_normalized};
+  normalized = inputs[channel - 5];
   return true;
 }
 
@@ -242,6 +245,7 @@ void getPPM() {
   
     if (ppm_counter == 5) { // 第 5 通道。
       channel_5_raw = dt_ppm;
+      markRadioReceived(4);
     }
   
     if (ppm_counter == 6) { // 第 6 通道。
@@ -309,6 +313,7 @@ void getCh5() {
   }
   else if(trigger == 0) {
     channel_5_raw = micros() - rising_edge_start_5;
+    markRadioReceived(4);
   }
 }
 

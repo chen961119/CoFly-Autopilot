@@ -216,7 +216,7 @@ class ParameterConsole:
         self._render_table()
         self.selected_name.set("未选择参数")
         self.new_value.set("")
-        self.status.set("已断开；重新连接后请读取参数")
+        self.status.set("已断开")
         self._update_controls()
 
     def _update_controls(self):
@@ -662,7 +662,7 @@ class ParameterConsole:
                 continue
             if kind == "connected":
                 self.connected = True
-                self.status.set("已连接；点击“读取参数”获取飞控当前值")
+                self.status.set("已连接")
                 self._update_controls()
             elif kind == "rx":
                 if self.log_file:

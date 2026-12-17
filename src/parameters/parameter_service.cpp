@@ -520,9 +520,10 @@ const char *saveRadioTuning(char *const *fields, char *const *levels) {
   if (sensorCalibrationBusy() || sdFileSessionActive()) return "BUSY";
   if ((!storageReady && ParameterSD::saveEnabled) || !count) return "NO_SD";
   RadioTuning::Binding proposed[RadioTuning::Count];
-  if (const char *error = RadioTuning::parseBindings(table, count, fields, proposed, levels)) return error;
   // Commit all mappings together so channels can be swapped without an intermediate conflict.
   for (size_t i = 0; i < count; ++i) candidate[i] = table[i].read();
+  if (const char *error = RadioTuning::stageBindings(table, count, fields, proposed, levels, candidate))
+    return error;
   for (unsigned slot = 0; slot < RadioTuning::Count; ++slot) {
     const auto &indicesForSlot = indices.radioTuning[slot];
     candidate[indicesForSlot[0]] = proposed[slot].key;
@@ -535,6 +536,7 @@ const char *saveRadioTuning(char *const *fields, char *const *levels) {
   if (ParameterSD::saveEnabled && !ParameterSD::save(candidate)) return "SAVE_FAILED";
   applyCandidateParameters();
   RadioTuning::resolve(table, count);
+  RadioTuning::update();
   if (!ParameterSD::saveEnabled) {
     markParameterWrites(true, false);
     return nullptr;

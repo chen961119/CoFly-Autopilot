@@ -64,6 +64,7 @@ class GroundStation(ParameterConsole):
         self.last_configuration = 0
         self.config_supported = True
         self.auto_probe = True
+        self.parameter_read_connection = None
         self.page = "飞行"
         self.metric_vars = {}
         self.action_buttons = []
@@ -277,7 +278,7 @@ class GroundStation(ParameterConsole):
         window = self.radio_scroll.create_window(0, 0, window=page, anchor="nw")
         self.radio_scroll.bind("<Configure>", lambda e: self.radio_scroll.itemconfigure(window, width=e.width))
         page.bind("<Configure>", lambda _: self.radio_scroll.configure(scrollregion=self.radio_scroll.bbox("all")))
-        self._heading(page, "遥控器", "CH5 固定切换手动 / 增稳，CH6–8 可映射到开关或连续参数。")
+        self._heading(page, "遥控器", "CH5–8 可自由映射。主机飞行模式由 flight_mode 决定，0 手动，1 增稳。")
         head = ttk.Frame(page)
         head.pack(fill="x", pady=(0, 6))
         self.radio_label = tk.StringVar(value="接收机：未识别")
@@ -286,7 +287,7 @@ class GroundStation(ParameterConsole):
         self.radio_calibrate_button.pack(side="right")
         self.rc_bars = []
         self.rc_normalized = []
-        for index, name in enumerate(("滚转", "俯仰", "油门", "偏航", "飞行模式", "辅助1", "辅助2", "辅助3"), 1):
+        for index, name in enumerate(("滚转", "俯仰", "油门", "偏航", "辅助1", "辅助2", "辅助3", "辅助4"), 1):
             row = ttk.Frame(page)
             row.pack(fill="x", pady=2)
             ttk.Label(row, text=f"CH{index}  {name}", width=16).pack(side="left")
@@ -435,7 +436,8 @@ class GroundStation(ParameterConsole):
         if hasattr(self, "parameter_read"):
             polling = self.gcs_pending is not None and self.gcs_pending["verb"] in ("DATA", "CONFIG")
             idle = self.connected and self.pending is None and (self.gcs_pending is None or polling) and self.file_import is None and self.radio_calibration is None and self.sensor_calibration is None and self.deferred_action is None and self.radio_save is None and self.sd_browser is None and not self.reset_confirmation
-            self.radio_tuning.refresh(idle)
+            mapping = self.gcs_pending is not None and self.gcs_pending["verb"] == "RC_MAP"
+            self.radio_tuning.refresh(idle or mapping)
             self.radio_calibrate_button.configure(state="normal" if idle and self.caps.get("radio_calibration") == "SUPPORTED" and self.caps.get("radio") != "DISABLED" else "disabled")
             self.calibration_radio_button.configure(state=self.radio_calibrate_button.cget("state"))
             self.read_button.configure(state="normal" if idle else "disabled")
@@ -517,6 +519,8 @@ class GroundStation(ParameterConsole):
             self.status.set("正在接收串口数据，请稍后再试")
             return
         super()._start_request(*args)
+        if self.pending and self.pending["kind"] == "READ":
+            self.parameter_read_connection = self.connection_id
 
     def _defer_for_poll(self, callback, *args):
         if self.deferred_action is not None:
@@ -704,6 +708,8 @@ class GroundStation(ParameterConsole):
                                 "该传感器不支持校准" if code == "UNSUPPORTED_SENSOR" else
                                 "请先重启飞控使配置生效，再校准" if code == "REBOOT_REQUIRED" else
                                 "待保存参数写入失败，已取消重启；请检查存储介质" if code == "SAVE_FAILED" else f"固件拒绝地面站请求：{code}")
+                if pending["verb"] == "RC_MAP":
+                    self.radio_tuning.cancel_changes()
                 if pending["verb"] == "CAPS":
                     self.device_label.set("固件不支持地面站协议；参数页仍可使用。请更新固件后重试识别。")
                 elif pending["verb"] == "CONFIG":
@@ -717,21 +723,15 @@ class GroundStation(ParameterConsole):
                 if kind in ("CALIBRATE", "CAL_STATUS"):
                     self._calibration_result(values)
                 if kind == "RC_MAP":
-                    self.data.clear()
-                    self._render_data()
-                    self.radio_tuning.saved = None
-                    self.parameters.clear()
-                    self.parameter_file_version = None
-                    self._render_table()
-                    self.read_parameters()
-                    self.status.set("映射已保存到飞控 SD 卡，正在重新读取参数" if values["status"] == "SAVED"
+                    self.status.set("映射已保存到飞控 SD 卡" if values["status"] == "SAVED"
                                     else "映射仅在内存生效，SD 参数保存已关闭")
+                    self._request("DATA", automatic=True)
                 if kind == "RC_SAVE":
                     self.radio_save = None
                     self.parameters.clear()
                     self.parameter_file_version = None
                     self._render_table()
-                    self.status.set("遥控器校准参数已写入 SD 卡并生效；请重新读取参数")
+                    self.read_parameters()
                     messagebox.showinfo("遥控器校准", "新参数已写入 SD 卡并生效。", parent=self.root)
                 if kind == "REBOOT":
                     self.disconnect()
@@ -764,9 +764,15 @@ class GroundStation(ParameterConsole):
         except (ValueError, IndexError, KeyError) as exc:
             if pending["verb"] == "RC_SAVE":
                 self.radio_save = None
+            if pending["verb"] == "RC_MAP":
+                self.radio_tuning.cancel_changes()
+                self.data.clear()
+                self._render_data()
             self.status.set(f"地面站响应错误：{exc}")
         self._update_controls()
-        if self._run_deferred_action():
+        if kind == "DATA":
+            self.radio_tuning.sent.clear()
+        if self._run_deferred_action() or self.radio_tuning.submit():
             return
         if kind == "DATA" and self.page == "飞行" and self.config_supported and self.radio_save is None:
             self._request("CONFIG", automatic=True)
@@ -903,14 +909,15 @@ class GroundStation(ParameterConsole):
             verb = self.gcs_pending["verb"]
             self.gcs_pending = None
             if verb == "RC_MAP":
-                self.parameters.clear()
-                self.parameter_file_version = None
-                self._render_table()
+                self.radio_tuning.cancel_changes()
+                self.data.clear()  # Reconcile with telemetry, never repeat an unconfirmed write.
+                self._render_data()
             if verb == "RC_SAVE":
                 self.radio_save = None  # Do not retry an unacknowledged SD write.
             self.status.set("地面站请求超时；请检查固件或重试识别" if verb == "CAPS" else "串口请求超时，结果未确认")
             self._update_controls()
         self._run_deferred_action()
+        self.radio_tuning.submit()
         if self.sensor_calibration and now >= self.sensor_calibration["deadline"]:
             self.sensor_calibration = None
             self.sensor_note.set("校准结果未确认，请检查连接；飞控不会自动重复校准，可通过 GCS CAL_STATUS 查询结果。")
@@ -928,8 +935,10 @@ class GroundStation(ParameterConsole):
             elif self.auto_probe:
                 self.auto_probe = False
                 self._request("CAPS", automatic=True)
+            elif self.parameter_read_connection != self.connection_id and not (self.radio_calibration or self.radio_save):
+                self.read_parameters()
             elif self.caps and (self.page in ("飞行", "遥控器", "校准")
-                               or (self.page == "参数" and self.caps.get("rc_map") in ("1", "2"))
+                               or (self.page == "参数" and self.caps.get("rc_map") in ("1", "2", "3"))
                                or (self.page == "串口助手" and self.link_type.get() == "USB" and self.caps.get("sd_files") == "USB_V1")
                                or self.radio_calibration or self.radio_save) and not (self.radio_calibration and self.radio_calibration.closed):
                 self._request("DATA", automatic=True)

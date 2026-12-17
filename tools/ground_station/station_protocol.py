@@ -42,7 +42,7 @@ def decode_fields(kind, fields):
             if result["sd_param_save"] not in ("0", "1"):
                 raise ValueError("SD 参数保存状态无效")
             result["sd_param_save"] = int(result["sd_param_save"])
-        for ch in range(6, 9):
+        for ch in range(5, 9):
             levels = f"levels{ch}"
             if levels in result:
                 if not re.fullmatch(r"[0-9]{1,5}", result[levels]) or not 0 <= int(result[levels]) <= 65535:

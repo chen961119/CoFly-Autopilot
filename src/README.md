@@ -51,7 +51,7 @@ PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录�
 
 多机增稳滚转由主机 `roll_controller` 选择。默认 0 使用 `controllers.equivalentRoll` 计算整机滚转，1 使用 `controllers.segmentedRoll` 计算相邻各段的 PID 输出。两种控制器读取同一份 `RollFeedback`，各自独立写入等效或分段输出。[主机混控入口](allocation/common_master_mixer.cpp) 在 `mixEquivalentRoll()` 和 `mixSegmentedRoll()` 中选择其一，将返回的 `RollAllocation` 统一交给 `mixCommonAilerons()` 合成副翼指令。分段模式将每段 PID 输出分配到两端机身的四片副翼，共享机身逐片相加。详细参数、日志和无迎角闭环对照见[分段滚转内环](../docs/segmented-roll.md)。
 
-主机每周期根据 CH1 和 SD 参数 `configurationAngle`（度，默认 0）生成 `targets.segmentedRoll[]`。左段目标为整机滚转加偏置，右段减偏置，正值表示上反。各段独立跟踪绝对滚转角，CH6～8 默认均未分配，可将任意一路映射到 `configurationAngle`。三机整机滚转为 0、参数为 5 时，BA、AC 目标为 +5°、−5°。
+主机每周期根据 CH1 和 SD 参数 `configurationAngle`（度，默认 0）生成 `targets.segmentedRoll[]`。左段目标为整机滚转加偏置，右段减偏置，正值表示上反。各段独立跟踪绝对滚转角，CH5～8 默认均未分配，可将任意一路映射到 `configurationAngle`。三机整机滚转为 0、参数为 5 时，BA、AC 目标为 +5°、−5°。
 
 `targets.configuration[]` 保存子机减父机的相对滚转角目标，左右取正负偏置。独立构型 PID 的输出系数 `configurationControlScale` 默认 0，关闭时分段偏置仍生效。分段均角和机身角差的区别见[对称上反与下反](../docs/segmented-roll.md#对称上反与下反)。
 

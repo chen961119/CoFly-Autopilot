@@ -100,11 +100,12 @@ def decode_sd_file(data, parameters, *, allow_crc_mismatch=False):
         if p.read_only and format_value(value, dtype) != format_value(p.value, dtype):
             raise ValueError(f"不能导入不同的只读参数：{name}")
         values[name] = value
-    # Older snapshots predate the mapping group. Preserve the controller's bindings.
+    # Accept complete older schemas without changing new fields or mappings.
     mapping_names = {name for name in sd_names if parameters[name].group == "RC tuning"}
     missing = sd_names - set(values)
-    legacy_missing = mapping_names | ({"brake_enabled"} & sd_names)
+    ch5 = {name for name in mapping_names if name.startswith("RC5_")} | ({"flight_mode"} & sd_names)
+    legacy_missing = mapping_names | ({"brake_enabled", "flight_mode"} & sd_names)
     level_names = {name for name in mapping_names if name.endswith("_LEVELS")}
-    if missing and (not mapping_names or missing not in (legacy_missing, level_names)):
+    if missing and (not mapping_names or missing not in (legacy_missing, ch5, ch5 | level_names, level_names)):
         raise ValueError("文件与当前 SD 参数表不完整匹配；请读取当前飞控参数后重试")
     return values

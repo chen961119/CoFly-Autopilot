@@ -39,7 +39,7 @@ void prepareControlMode() {
   previousPitchController = activePitchController;
   if (aircraftId() == 1) {
     // 主机：由本机遥控输入准备模式及混控配置。
-    currentFlightMode = radio_channel5_normalized > 0.0f ? MANUAL_MODE : STABILIZE_MODE;
+    currentFlightMode = ControlParameters::flight_mode == 1 ? STABILIZE_MODE : MANUAL_MODE;
     mixerStrategyCommand = 1.0f;
     brakeEnabled = ControlParameters::brake_enabled != 0;
 

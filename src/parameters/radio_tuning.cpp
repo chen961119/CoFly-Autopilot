@@ -20,7 +20,7 @@ bool supported(unsigned slot) {
 #if defined USE_SBUS_RX
   return slot < Count;
 #elif defined USE_PWM_RX || defined USE_PPM_RX
-  return slot == 0;
+  return FirstChannel + slot <= 6;
 #else
   return false;
 #endif
@@ -50,10 +50,28 @@ bool validLevels(const FlightParameter &p, const Binding &b) {
   return !(p.minimum == 0 && p.maximum == 1) && b.levels <= fabsf(b.high - b.low) + 1;
 }
 
+bool isSwitch(const FlightParameter &p) {
+  return p.integer && p.minimum == 0 && p.maximum == 1;
+}
+
+float mappedValue(const FlightParameter &p, const Binding &b, float input) {
+  if (isSwitch(p)) {
+    const float threshold = !strcmp(p.name, "brake_enabled") ? 0.2f : 0.0f;
+    return input <= threshold ? b.low : b.high;
+  }
+  double t = (static_cast<double>(input) + 1.0) * 0.5;
+  if (b.levels) {
+    const int intervals = b.levels - 1;
+    t = round(t * intervals) / intervals;
+  }
+  const double value = b.low + (static_cast<double>(b.high) - b.low) * t;
+  return static_cast<float>(p.integer ? round(value) : value);
+}
+
 } // namespace
 
-const char *parseBindings(const FlightParameter *table, size_t count, char *const *fields,
-                          Binding *result, char *const *levels) {
+const char *stageBindings(const FlightParameter *table, size_t count, char *const *fields,
+                          Binding *result, char *const *levels, double *snapshot) {
   for (unsigned slot = 0; slot < Count; ++slot, fields += 3) {
     auto &b = result[slot];
     b = {};
@@ -77,6 +95,11 @@ const char *parseBindings(const FlightParameter *table, size_t count, char *cons
       if (i != index && eligible(table[i]) && keyFor(table[i].name) == b.key) return "CONFLICT";
     for (unsigned j = 0; j < slot; ++j)
       if (result[j].key == b.key) return "CONFLICT";
+
+    // Commit a valid receiver position and the binding in the same SD transaction.
+    float input;
+    if (readTuningChannel(FirstChannel + slot, input))
+      snapshot[index] = mappedValue(table[index], b, input);
   }
   return nullptr;
 }
@@ -117,37 +140,19 @@ void update() {
       continue;
     }
     const auto &b = bindings[i];
-    // A new binding, power-up or link recovery only establishes a reference.
-    // Leave the stored parameter untouched until the operator moves the control.
-    if (!ch.active) {
-      ch.previous = input;
-      ch.active = true;
-      continue;
-    }
-    if (input == ch.previous) continue;
-    float value;
-    if (ch.target->integer && ch.target->minimum == 0 && ch.target->maximum == 1) {
-      // The 1 -> 0 direction reproduces the former brake switch.
-      const float threshold = !strcmp(ch.target->name, "brake_enabled") ? 0.2f : 0.0f;
-      value = input <= threshold ? b.low : b.high;
-      if ((input <= threshold) == (ch.previous <= threshold)) continue;
-    } else {
-      // Ignore about 3 us of jitter but always reach the endpoints and trim.
+    // Apply the first valid sample even when a switch has not moved since boot.
+    if (ch.active) {
+      if (input == ch.previous) continue;
       if (!ch.target->integer && !b.levels && fabsf(input - ch.previous) < 0.006f &&
           input != -1.0f && input != 0.0f && input != 1.0f) continue;
-      double t = (static_cast<double>(input) + 1.0) * 0.5;
-      if (b.levels) {
-        // Snap the input to the nearest of N equally spaced positions, endpoints included.
-        const int intervals = b.levels - 1;
-        t = round(t * intervals) / intervals;
-      }
-      const double interpolated = b.low + (static_cast<double>(b.high) - b.low) * t;
-      // Round before converting to float so half steps also work on descending ranges.
-      value = static_cast<float>(ch.target->integer ? round(interpolated) : interpolated);
     }
-    // Use PARAM SET's validation and ordinary two-second SD save debounce.
-    if (ch.target->read() == value || saveParameterValue(ch.target->name, value))
+    const float value = mappedValue(*ch.target, b, input);
+    if (ch.active && isSwitch(*ch.target) && value == mappedValue(*ch.target, b, ch.previous))
+      continue;
+    if (ch.target->read() == value || saveParameterValue(ch.target->name, value)) {
       ch.previous = input;
+      ch.active = true;
+    }
   }
 }
 

@@ -42,17 +42,19 @@ PARAM HELP
 
 `GCS CONFIG` 返回当前生效的 `aircraft_id` 和 `config_valid`，以及构型数量/姿态。参数页的编号/数量是待启动值，飞行页显示当前生效身份。
 
-## CH6～8 参数映射
+## CH5～8 参数映射
 
-`CAPS` 中的 `rc_map=2` 支持自定义档数，旧版 `rc_map=1` 仅支持原调节方式。飞机锁定后，按 CH6、CH7、CH8 顺序一次发送三组参数名、负端值、正端值。未分配使用 `OFF 0 0`。三组后可追加 CH6、CH7、CH8 各自的档数，省略等同于三个 0。0 保持原调节方式，2～65535 表示含端点的等间距档数。未分配和 0/1 开关必须用 0。下例将 CH7 配成 −5、0、5 三档。
+新版 `CAPS` 返回 `rc_map=3`。飞机锁定后，按 CH5、CH6、CH7、CH8 顺序一次发送四组参数名、负端值、正端值，再按相同顺序发送四个档数。未分配使用 `OFF 0 0`。档数 0 保持参数原调节方式，2～65535 表示含端点的等间距档数。未分配和 0/1 开关必须用 0。新版命令的档数字段全部必填，避免与旧版带档数的三路命令混淆。地面站连接 `rc_map=1` 或 `rc_map=2` 固件时仍按旧版三路格式发送。
+
+下例给 CH5 绑定飞行模式，CH6 绑定刹车，CH7 配成 −5、0、5 三档，CH8 未分配。保存时有效通道的当前位置与映射同时生效。
 
 ```text
-GCS RC_MAP 42 brake_enabled 1 0 configurationAngle -5 5 OFF 0 0 0 3 0
+GCS RC_MAP 42 flight_mode 1 0 brake_enabled 1 0 configurationAngle -5 5 OFF 0 0 0 0 3 0
 ```
 
 成功响应为 `RC_MAP`，字段 `status=SAVED` 表示完整 SD 快照已读回验证，`status=RAM_ONLY` 表示 EEPROM 开关关闭。失败时返回 `ERROR`，常见原因包括 `LOCK_REQUIRED`、`BUSY`、`CHANNEL`、`CONFLICT`、`NOT_TUNABLE`、`RANGE`、`NO_SD` 和 `SAVE_FAILED`。不自动重试写入。
 
-`DATA` 在新版中用 `levels6`、`levels7`、`levels8` 返回各通道档数，并返回 `sd_param_save=0|1` 和 `tune6`、`tune7`、`tune8`。每项为 `OFF`、`INVALID` 或 `参数名,负端值,正端值,当前参数值,输入有效标志`。开关关闭时 `RESET_SD` 和 `RC_SAVE` 返回 `SD_DISABLED`。已有的遥控量字段及 CH5 飞行模式保持不变。
+`DATA` 在新版中用 `levels5`、`levels6`、`levels7`、`levels8` 返回各通道档数，并返回 `sd_param_save=0|1` 和 `tune5`、`tune6`、`tune7`、`tune8`。每项为 `OFF`、`INVALID` 或 `参数名,负端值,正端值,当前参数值,输入有效标志`。开关关闭时 `RESET_SD` 和 `RC_SAVE` 返回 `SD_DISABLED`。`mode` 仍上报实际生效的手动或增稳模式。
 
 ## 恢复 SD 默认参数
 

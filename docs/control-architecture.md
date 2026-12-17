@@ -66,7 +66,7 @@ B～G：接收模式/目标/上级贡献 → runSlaveController() → mixSlaveCo
 
 滚转、俯仰、构型和空速积分由本机 SD 整数参数 `integralControlEnabled` 控制，默认 1；0 时关闭并清历史。偏航积分独立，不受此开关控制；`Ki_yaw_rate=0` 时清除偏航 I 项。模式或俯仰算法变化触发相应 PID 状态准备和 INDI 重置，INDI 以当前俯仰目标作为差分起点；构型积分不因模式切换统一清零。偏航 `prepare()` 清除切换前积分并重建微分起点，随后 `update()` 在切换当周期即从零开始累加 `Ki*error*dt` 并限幅；首次启用、切换或重新启用的首个周期 D 项为 0。手动不启用俯仰闭环，INDI 模式不计算未使用的俯仰 PID。
 
-主机当前固定 `mixerStrategyCommand=1`。CH5 固定切换手动和增稳。CH6～8 默认无映射，可在地面站遥控器页绑定参数。`brake_enabled` 为主机刹车开关，默认 0，设为 1 启用。主机参数 `configurationAngle` 默认 0°，转换为弧度后，左段目标为整机滚转加该角，右段为整机滚转减该角。独立构型 PID 仍使用左正右负的相邻机身角差目标。`configurationControlScale` 默认 0，关闭时清除构型积分、速率指令和输出，分段角偏置仍生效。构型测量使用相邻 IMU 滚转差，MT6701 只用于测量记录，见 [固件指南](firmware-guide.md#传感器与统一测量接口)。
+主机当前固定 `mixerStrategyCommand=1`。主机由 `flight_mode` 选择手动（0，默认）或增稳（1），从机跟随主机。CH5～8 默认无映射，可在地面站遥控器页绑定该参数或其他可调参数。`brake_enabled` 为主机刹车开关，默认 0，设为 1 启用。主机参数 `configurationAngle` 默认 0°，转换为弧度后，左段目标为整机滚转加该角，右段为整机滚转减该角。独立构型 PID 仍使用左正右负的相邻机身角差目标。`configurationControlScale` 默认 0，关闭时清除构型积分、速率指令和输出，分段角偏置仍生效。构型测量使用相邻 IMU 滚转差，MT6701 只用于测量记录，见 [固件指南](firmware-guide.md#传感器与统一测量接口)。
 
 刹车启用时，主机在本机及各从机的两路副翼指令上分别叠加 `brake_aileron_offset`。该 SD 参数位于 Control 组，默认 0.2、允许 0～1，修改主机参数后下一周期生效；设为 0 可取消刹车偏置。数值是下偏为正的归一化偏置，不是 PWM 限幅或固定微秒量，实际 PWM 变化由各机的 min/trim/max、rev 和原有指令决定。最终输出仍使用原有 PWM 限幅。从机接收已包含刹车偏置的分配结果，不再叠加本机参数。
 

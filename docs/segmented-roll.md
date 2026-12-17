@@ -8,7 +8,7 @@ CH1 给滚转角，CH2 给俯仰角。单机保留原 PID，手动保留直通�
 
 - **等效滚转** 由 [EquivalentRollPidController](../src/control/equivalent_roll_pid_controller.cpp) 计算等效滚转角和各机 p 的平均值，启用时运行一次 PID。
 - **分段滚转** 沿用 TonyAircraftReality 的相邻区段划分。用两端 IMU 滚转角的短弧中点近似梁段平均滚转角，机体滚转角速度 p 取两端均值。每段调用同一份 [RollPid::updateMeasured](../src/control/roll_pid.cpp)，独立存储积分、差分和滤波历史。
-- **分段目标** 由 [prepareControlMode()](../src/control/control_modes.cpp) 写入 `targets.segmentedRoll[]`。每段跟踪自己的绝对滚转角。主机 SD 参数 `configurationAngle` 使用度，默认 0，生成目标时转换为弧度。CH6～8 默认不改变目标，也可在地面站将其中一路绑定到 `configurationAngle`。
+- **分段目标** 由 [prepareControlMode()](../src/control/control_modes.cpp) 写入 `targets.segmentedRoll[]`。每段跟踪自己的绝对滚转角。主机 SD 参数 `configurationAngle` 使用度，默认 0，生成目标时转换为弧度。CH5～8 默认不改变目标，也可在地面站将其中一路绑定到 `configurationAngle`。
 - **独立构型控制** 读取 `targets.configuration[]`，跟踪子机减父机的滚转角差。倍率 `configurationControlScale=0` 时保留测量，清除该控制器的积分与输出，分段偏置仍然有效。倍率大于 0 时，独立构型 PID 的输出会另外叠加到副翼上。
 
 ## 对称上反与下反

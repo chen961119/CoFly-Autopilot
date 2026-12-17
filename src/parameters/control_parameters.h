@@ -9,6 +9,7 @@ extern int32_t integralControlEnabled; // 0 关闭滚转/俯仰/构型/空速积
 extern int32_t pitch_controller; // 0 PID，1 INDI；各机独立设置。
 extern float Trim_pitch_angle;
 extern float k_Clp;
+extern int32_t flight_mode; // 主机飞行模式，0 手动，1 增稳。
 extern int32_t brake_enabled; // 主机刹车开关，0 关闭、1 启用。
 extern float brake_aileron_offset; // 主机刹车时两路副翼的归一化下偏偏置，0～1。
 extern float elevator_aileron_gain; // 本机升降舵到两路副翼的归一化交联系数，负值为反向。
