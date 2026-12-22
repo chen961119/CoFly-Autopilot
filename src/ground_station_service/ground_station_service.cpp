@@ -70,6 +70,10 @@ void calibrationReply(uint32_t id, const char *kind, char *response, size_t capa
 }
 }
 
+#if COFLY_BUILD_HIL
+// [HIL OBS 2026-10-28 v1.0] 低频地面站格式化放Flash，普通实飞内存布局不变。
+FLASHMEM __attribute__((noinline))
+#endif
 void handleGroundStationCommand(char *line, char *response, size_t capacity) {
   char *tokens[20], *save;
   size_t count = 0;
@@ -83,6 +87,8 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
     return;
   }
   const char *code = "SYNTAX", *message = "Invalid GCS arguments";
+#if !COFLY_BUILD_HIL
+  // [HIL OBS 2026-10-28 v1.0] HIL不链接参数保存/重启分支，不能通过共享formatter绕过只读边界。
   if (!strcmp(tokens[1], "RC_SAVE") && count == 19) {
     if (sensorCalibrationBusy()) { code = "BUSY"; message = "Sensor calibration in progress"; }
     else if (!isFlightLocked()) { code = "LOCK_REQUIRED"; message = "Lock aircraft before radio calibration"; }
@@ -108,6 +114,7 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
                isFlightLocked() ? "Pending parameter writes failed; reboot cancelled" : "Lock aircraft before reboot");
     return;
   }
+#endif
   if (!strcmp(tokens[1], "CAPS") && count == 3) {
     // main.loop samples BMI088 into the legacy *_6050 variables. Do not
     // claim MPU6050 or BMP280 is sampled based on old config names.
@@ -189,6 +196,7 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
                static_cast<unsigned long>(id));
     return;
   }
+#if !COFLY_BUILD_HIL
   if (!strcmp(tokens[1], "CAL_STATUS") && count == 3) {
     calibrationReply(id, "CAL_STATUS", response, capacity);
     return;
@@ -203,5 +211,6 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
   } else if (!strcmp(tokens[1], "SENSOR_SET") && count == 5 && activeSensor(tokens[3])) {
     requestGroundSensorSetting(tokens[3], tokens[4]); code = "NOT_IMPLEMENTED"; message = "Sensor setting reserved for V2";
   }
+#endif
   snprintf(response, capacity, "@COFLY\t%lu\tERROR\t%s\t%s\n", static_cast<unsigned long>(id), code, message);
 }

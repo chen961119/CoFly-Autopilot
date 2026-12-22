@@ -43,6 +43,7 @@ int32_t &accelDebugSetting() { return accel_debug; }
 int32_t &attitudeDebugSetting() { return attitude_debug; }
 int32_t &quaternionDebugSetting() { return quaternion_debug; }
 
+#if !defined(COFLY_BUILD_SIL)
 void runDebugPrints() {
   printActuatorOutput(actuatorOutputDebugSetting());
   printControlMode(controlModeDebugSetting());
@@ -331,3 +332,4 @@ void printQuaternion(int enabled) {
   }
   output.send();
 }
+#endif

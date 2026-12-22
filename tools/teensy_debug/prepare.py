@@ -106,9 +106,9 @@ def main():
     parser.add_argument("--attach", action="store_true")
     args = parser.parse_args()
     if not args.attach:
-        vendor_manifest = ROOT / "tools/teensy_debug/vendor/TeensyDebug/library.properties"
-        if not vendor_manifest.is_file():
-            raise RuntimeError(f"Vendored TeensyDebug manifest is missing: {vendor_manifest}")
+        library_manifest = ROOT / "tools/teensy_debug/lib/TeensyDebug/library.properties"
+        if not library_manifest.is_file():
+            raise RuntimeError(f"TeensyDebug manifest is missing: {library_manifest}")
         repair_library_cache()
         pio = shutil.which("platformio") or str(
             Path.home() / ".platformio/penv/Scripts/platformio.exe"

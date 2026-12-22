@@ -15,6 +15,7 @@
 | `telemetry` | 3DR X6 双向地面站链路 |
 | `system` | 时钟、飞行锁定与设备重启 |
 | `diagnostics` | 诊断输出与 Teensy 固件调试 |
+| [hil](hil) | HITL 板端会话、协议、虚拟时钟与输入输出。配置见 [hil_config.h](config/hil_config.h) |
 | `interface` | 按键与 OLED 人机界面 |
 | `logging` | SD 飞行日志 |
 | `math` | 数学辅助函数 |
@@ -28,7 +29,7 @@
 #include "parameters/parameter_service.h"
 ```
 
-PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录，`build_src_filter = +<*>` 编译所有模块下的源码。普通和调试环境使用相同布局。调试脚本中的文件路径及主机测试中的头文件搜索路径须随文件迁移同步更新。
+PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录。`teensy41` 和 `teensy41_debug` 用 `-<hil/>` 排除板端 HITL 模块。仅 `teensy41_hil` 编译该模块并加载 QNEthernet。各环境的专用库见 [HITL 构建说明](../tools/teensy_hitl/README.md#板端源码和专用库)。
 
 控制流程的七层职责和主从并列运行路径见 [控制架构](../docs/control-architecture.md)。原动态矩阵模型仍保留于 `control/control_allocation.cpp`，尚未接入当前固定系数混控。
 

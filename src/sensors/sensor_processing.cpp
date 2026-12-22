@@ -9,6 +9,7 @@
 #include "config/flight_config.h"
 #include "system/flight_clock.h"
 #include "math/math_utils.h"
+#if !defined(COFLY_BUILD_SIL)
 #include "MS4525.h"
 #include "MT6701.h"
 #include <cmath>
@@ -93,6 +94,7 @@ void calibrateAttitude() {
 
 // 传感器测量值由本模块更新，控制器与日志模块读取。
 SPISettings bmiSettings(10000000, MSBFIRST, SPI_MODE3);
+#endif
 FC_Binary_Packet airdata;
 CalibrationAccGyroData calAccGyroData;
 namespace { CalibrationAccGyroData appliedImuCalibration; }
@@ -105,6 +107,7 @@ float Gyro_X_EXT, Gyro_Y_EXT, Gyro_Z_EXT;
 float Acc_X_EXT, Acc_Y_EXT, Acc_Z_EXT;
 float airspeed;
 
+#if !defined(COFLY_BUILD_SIL)
 namespace {
 unsigned long last_read_Strain_Time = 0;
 unsigned int read_Strain_freq = 10; // 读取应变数据频率
@@ -450,9 +453,10 @@ void writeReg(TwoWire &bus, uint8_t addr, uint8_t reg, uint8_t val) {
 }
 
 
+#endif
 float relativeAngle_raw, relativeAngle_ready, relativeAngle_offset;
 
-
+#if !defined(COFLY_BUILD_SIL)
 namespace {
 MT6701 angleSensor(Wire1);
 bool angleReadValid = false;
@@ -464,16 +468,37 @@ constexpr unsigned long ANGLE_RETRY_INTERVAL_US = 20000;
 
 // CUAV MEAS/MS4525 空速计：底板6号口，SCL2=24（TX6）、SDA2=25（RX6）。
 MS4525read_Task airspeedSensor(&Wire2);
+#endif
 namespace {
 bool airspeedReadValid = false;
 uint32_t lastValidAirspeedTime = 0;
 }
 
+// HIL 注入不能仅覆盖 airspeed，否则控制器会一直走无有效反馈的回退分支。
+#if COFLY_BUILD_HIL
+#include "hil/hil_clock.h"
+#else
+#include <Arduino.h>
+static inline uint32_t interaircraftClockUs() { return micros(); }
+static inline uint32_t interaircraftClockMs() { return millis(); }
+#endif
 bool airspeedValid() {
   return airspeedReadValid &&
-      static_cast<uint32_t>(micros() - lastValidAirspeedTime) <= 100000UL;
+      static_cast<uint32_t>(interaircraftClockUs() - lastValidAirspeedTime) <= 100000UL;
 }
+#if COFLY_BUILD_HIL
+// 模型替代传感器成功采样；保留实飞 0..100 m/s 有效包线与 100 ms 新鲜度判断。
+// 每个 PREPARE 恰好发布一次，墙钟等待不改变逻辑新鲜度。
+void publishHilAirspeed(float value) {
+  airspeed = value;
+  uint32_t bits;
+  memcpy(&bits, &value, sizeof(bits));
+  airspeedReadValid = (bits & 0x7f800000u) != 0x7f800000u && value >= 0 && value <= 100;
+  if (airspeedReadValid) lastValidAirspeedTime = interaircraftClockUs();
+}
+#endif
 
+#if !defined(COFLY_BUILD_SIL)
 AirspeedDiagnostics airspeedDiagnostics() {
   const auto &sample = airspeedSensor.MS4525_param;
   return {airspeedSensor.lastReadBytes, airspeedSensor.lastStatus,
@@ -894,6 +919,7 @@ void initializeInitialAttitude() {
 #endif
 }
 
+#endif
 namespace {
 PX4LowPassFilter2p angularAccLowpass[3];
 float previousRate[3] = {};
@@ -917,10 +943,8 @@ void initializeAngularAccelerationFilters() {
 }
 
 // 对连续的控制反馈样本差分并低通，ang_acc 的单位为 rad/s²。
-void getAngularACC() {
+void updateAngularAccelerationWithDt(float interval) {
   constexpr float limitRadS2 = Units::toRadians(3000.0f);
-  const unsigned long now = micros();
-  const float interval = (now - previousRateTimeUs) * 1.0e-6f;
   const bool canDifferentiate = havePreviousRate && interval > 0.0f && interval <= 0.01f;
   for (unsigned int axis = 0; axis < 3; ++axis) {
     const float rate = ang_vel_filtered[axis];
@@ -933,11 +957,17 @@ void getAngularACC() {
     }
     previousRate[axis] = rate;
   }
-  previousRateTimeUs = now;
   havePreviousRate = true;
 }
 
+void getAngularACC() {
+  const unsigned long now = micros();
+  const float interval = (now - previousRateTimeUs) * 1.0e-6f;
+  previousRateTimeUs = now;
+  updateAngularAccelerationWithDt(interval);
+}
 
+#if !defined(COFLY_BUILD_SIL)
 // 数据源优先级与原控制一致：外置 IMU 优先，否则使用选定内置 IMU。
 void updateSensorMeasurements() {
 #if defined EXTIMU
@@ -968,3 +998,4 @@ void updateInertialSensors() {
   updateSensorMeasurements();
   getAngularACC();
 }
+#endif

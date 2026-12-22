@@ -11,6 +11,10 @@
 #include "system/flight_clock.h"
 #include "sensors/sensor_processing.h"
 #include <SD.h>
+#if COFLY_BUILD_HIL
+#include "hil/hil_clock.h"
+#include <string.h>
+#endif
 
 using ControlParameters::integralControlEnabled;
 using ControlParameters::configurationControlScale;
@@ -159,13 +163,22 @@ namespace
     bool first = true;
   };
 
+#if COFLY_BUILD_HIL
+  // HIL新增的低频CSV格式化放Flash执行，保留RAM1/ITCM给原飞行控制；普通固件属性不变。
+  FLASHMEM __attribute__((noinline))
+#endif
   void buildLoggerRecord(bool header) {
     CsvLogWriter writer(header);
 #define LOG_FIELD(value) writer.field(#value, value)
 #define LOG_ARRAY(value) writer.array(#value, value)
 
     // 1. 本周期时间戳（us）与循环间隔（s）。
+#if COFLY_BUILD_HIL
+    // [HIL OBS 2026-10-28 v1.0] 日志列名/单位保持实飞；值取仿真时间us，不能混入网络等待。
+    writer.field("current_time", static_cast<uint32_t>(Hil::simulationUs()));
+#else
     LOG_FIELD(current_time);
+#endif
     LOG_FIELD(dt);
 
     // 2. 本机传感器发布值和滤波值；不读取其他飞机的传感器状态。
@@ -293,3 +306,15 @@ void logFlightData() {
     fileCycle = millis();
   }
 }
+
+#if COFLY_BUILD_HIL
+// [HIL OBS 2026-10-28 v1.0] 只复用实飞CSV序列化，不初始化传感器、不改控制状态、不访问SD。
+// 返回不含换行的字节数；缓冲不足返回0。HIL专用模块负责快照元数据与逻辑50Hz采样。
+size_t formatHilFlightLog(bool header, char *buffer, size_t capacity) {
+  buildLoggerRecord(header);
+  const size_t length = dataString.length();
+  if (length + 1 > capacity) return 0;
+  memcpy(buffer, dataString.c_str(), length + 1);
+  return length;
+}
+#endif

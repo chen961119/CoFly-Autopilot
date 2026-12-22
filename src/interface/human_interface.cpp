@@ -408,3 +408,21 @@ void ProcessButtonState() {
     longPressActive1 = false;
   }
 }
+
+#if COFLY_BUILD_HIL
+namespace { bool hilOledReady = false; }
+FLASHMEM void initializeHilIdentityDisplay() {
+  hilOledReady = display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS);
+  if (!hilOledReady) USBSerial.println("[HIL] OLED unavailable; USB diagnostics remain available.");
+}
+FLASHMEM void displayHilIdentity(bool running, bool rebootRequired) {
+  if (!hilOledReady) return;
+  display.clearDisplay(); display.setTextSize(1); display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0,0); display.print("HIL-"); display.print(aircraftCount()); display.println(" LOCKSTEP");
+  display.print(aircraftName()); display.print(" ID:"); display.println(aircraftId());
+  // 物理输出始终禁用；运行时虚拟锁定由PC控制，固定画面不冒充动态状态。
+  display.println(running ? "PHYS:LOCK V:PC" : "PHYS:LOCK V:LOCK");
+  display.println(rebootRequired ? "REBOOT REQUIRED" : (running ? "RUN / SCREEN FROZEN" : "CONFIG / IDLE"));
+  display.display();
+}
+#endif

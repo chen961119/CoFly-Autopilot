@@ -8,7 +8,9 @@
 #include "actuators/actuator_pwm_limits.h"
 #include "actuators/actuator_pwm_mapping.h"
 #include "interaircraft_comm/interaircraft_comm.h"
+#if !COFLY_BUILD_HIL
 #include <Servo.h>
+#endif
 #include <control/control_pipeline.h>
 
 // 最终物理 PWM（μs），顺序为副翼1、副翼2、升降舵、油门、方向舵。
@@ -48,6 +50,7 @@ float pwm_channel3_trim = 1500;
 float pwm_channel4_trim = 1500;
 float pwm_channel5_trim = 1500;
 
+#if !COFLY_BUILD_HIL
 const int servo1Pin = 2; // 左副翼
 const int servo2Pin = 3; // 右副翼
 const int servo3Pin = 4; // 升降
@@ -97,6 +100,7 @@ void commandSafeActuatorPositions()
 }
 
 // 只将融合后的归一化指令转换到本机物理 PWM；舵面均下偏为正，rev 仅适配安装方向。
+#endif
 void convertControlCommandsToPWM()
 {
   // 每周期使用当前参数计算行程，SD 加载和在线修改后无需刷新缓存。
@@ -113,23 +117,26 @@ void convertControlCommandsToPWM()
 }
 
 // 直接将本周期从机逻辑输出打包，不保留额外中间缓存。
-void prepareActuatorCommands() {
-  if (aircraftId() != 1) return;
+bool prepareActuatorCommandsChecked() {
+  if (aircraftId() != 1) return true;
+  bool valid = true;
   for (unsigned side = 0; side < 2; ++side) {
     AircraftCommandLink *link = side == 0 ? CommandLinks::left : CommandLinks::right;
     if (!link) continue;
     for (unsigned slot = 0; slot < 3; ++slot) {
       const unsigned aircraft = slot * 2 + side;
-      link->setCommandLink(slot, slaveCommands[aircraft]);
+      const bool accepted = link->setCommandLink(slot, slaveCommands[aircraft]);
+      valid = accepted && valid;
     }
   }
+  return valid;
 }
+void prepareActuatorCommands() { (void)prepareActuatorCommandsChecked(); }
 
 // 直接应用已准备好的物理 PWM，再发送或转发机间数据。
-void applyAndTransmitActuatorCommands()
-{
+void finalizeActuatorPwm(bool locked) {
   // 锁定时直接回到 trim 位置；仅解锁后的控制输出应用软件限幅。
-  if (isFlightLocked())
+  if (locked)
   {
     ActuatorOutput[0] = static_cast<int>(pwm_channel1_trim);
     ActuatorOutput[1] = static_cast<int>(pwm_channel2_trim);
@@ -145,6 +152,12 @@ void applyAndTransmitActuatorCommands()
     ActuatorOutput[3] = limitActuatorPwm(ActuatorOutput[3], pwm_servo4_min_us, pwm_servo4_max_us, static_cast<int>(pwm_channel4_trim));
     ActuatorOutput[4] = limitActuatorPwm(ActuatorOutput[4], pwm_servo5_min_us, pwm_servo5_max_us, static_cast<int>(pwm_channel5_trim));
   }
+}
+
+#if !COFLY_BUILD_HIL
+void applyAndTransmitActuatorCommands()
+{
+  finalizeActuatorPwm(isFlightLocked());
   servo1.writeMicroseconds(ActuatorOutput[0]);
   servo2.writeMicroseconds(ActuatorOutput[1]);
   servo3.writeMicroseconds(ActuatorOutput[2]);
@@ -170,3 +183,4 @@ void applyAndTransmitActuatorCommands()
     forwardReceivedChildCommands();
   }
 }
+#endif

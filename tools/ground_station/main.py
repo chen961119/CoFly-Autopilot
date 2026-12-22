@@ -21,6 +21,7 @@ SETTINGS_PATH = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "CoFly"
 
 
 class GroundStation(ParameterConsole):
+    hitl = False
     def __init__(self, root, settings_path=None):
         self.settings_path = Path(settings_path) if settings_path else SETTINGS_PATH
         try:
@@ -83,7 +84,7 @@ class GroundStation(ParameterConsole):
         top = ttk.Frame(shell, padding=(20, 12))
         top.pack(fill="x")
         ttk.Label(top, text="CoFly", style="Brand.TLabel").pack(side="left")
-        ttk.Label(top, text="  地面站 / USB · 3DR X6", style="Muted.TLabel").pack(side="left")
+        ttk.Label(top, text="  HITL / USB · 虚拟输出" if self.hitl else "  地面站 / USB · 3DR X6", style="Muted.TLabel").pack(side="left")
         self.link_label = tk.StringVar(value="● 未连接")
         ttk.Label(top, textvariable=self.link_label, style="Accent.TLabel").pack(side="right")
         ttk.Label(shell, textvariable=self.status, padding=(20, 10), wraplength=1150).pack(side="bottom", fill="x")
@@ -910,7 +911,11 @@ class GroundStation(ParameterConsole):
 
 def main():
     root = tk.Tk()
-    station = GroundStation(root)
+    if "--hitl" in sys.argv:
+        from hil_station import HilGroundStation
+        station = HilGroundStation(root)
+    else:
+        station = GroundStation(root)
     if "--self-test" in sys.argv:
         root.withdraw()
         root.after(300, station.close)

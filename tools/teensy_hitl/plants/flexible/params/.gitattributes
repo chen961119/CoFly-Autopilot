@@ -1,0 +1,2 @@
+# CRC32 covers the original bytes written by the flight controller.
+**/params.cfg -text
