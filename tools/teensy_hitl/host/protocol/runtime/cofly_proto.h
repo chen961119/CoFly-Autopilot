@@ -6,13 +6,15 @@
 #include <string.h>
 
 enum { HELLO=1, HELLO_ACK, PREPARE, PREPARED, PHASE, PHASE_ACK, RUN, RESULT,
-       ERROR_FRAME, ABORT, ABORTED, QUIESCE, QUIESCED, COMMIT, COMMITTED };
+       ERROR_FRAME, ABORT, ABORTED, QUIESCE, QUIESCED, COMMIT, COMMITTED,
+       PARAM_CHUNK, PARAM_ACK };
+enum { PARAM_BYTES=124, PARAM_LIMIT=16384, VIRTUAL_SUPPORTED=64, VIRTUAL_ACTIVE=128 };
 enum { ARM_UP=1, TX_UP, VERIFY_UP, ARM_DOWN, TX_DOWN, VERIFY_DOWN };
 enum { MAX_FRAME=147, RX_CAPACITY=148, MAX_WIRE=83, VERSION=2 };
 #define NO_STEP UINT32_MAX
 #define SCHEMA UINT32_C(0x43460002)
 
-static const uint8_t payload_sizes[16]={0,16,64,64,4,16,36,0,12,8,0,0,0,4,0,0};
+static const uint8_t payload_sizes[]={0,16,64,64,4,16,36,0,12,8,0,0,0,4,0,0,128,64};
 /* 中文导读：按协议小端顺序从两个字节拼出 16 位值，避免对网络地址做未对齐的指针转换。 */
 static uint16_t read16(const uint8_t *p) {
     return (uint16_t)(p[0] | (uint16_t)p[1] << 8);
@@ -73,6 +75,6 @@ static size_t build_body(uint8_t *p,uint8_t type,uint8_t dst,uint32_t sid,uint32
 static int valid_header(const uint8_t *p,size_t n) {
     if(n<19 || n>MAX_FRAME || p[0]!=0xa5 || p[1]!=0x5a || p[2]!=VERSION || p[4]) return 0;
     uint8_t type=p[3];
-    return type>=1 && type<=15 && n==(size_t)payload_sizes[type]+19 && read16(p+7)==payload_sizes[type];
+    return type>=1 && type<=PARAM_ACK && n==(size_t)payload_sizes[type]+19 && read16(p+7)==payload_sizes[type];
 }
 #endif

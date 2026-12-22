@@ -1,6 +1,6 @@
-function buildFlexible()
-root=fileparts(fileparts(mfilename('fullpath'))); out=fullfile(root,'build');
-if ~isfolder(out), mkdir(out); end
+function job=buildFlexible()
+% 有输出时返回任务清单供 buildHIL 汇总进度，无输出时单独编译。
+root=fileparts(fileparts(mfilename('fullpath')));
 src=fullfile(root,'plants','flexible');
 args={'-R2018a','-O','-DNDEBUG','-DEIGEN_DONT_PARALLELIZE',...
     ['-I' fullfile(matlabroot,'simulink','include')],...
@@ -12,16 +12,13 @@ if contains(cc(1).Name,'MinGW','IgnoreCase',true)
 else
     args{end+1}='COMPFLAGS=$COMPFLAGS /std:c++17';
 end
-objects={};
-for sub={'cases','FiniteElement','Formula','Iterator','Solver','Terms','Initialization'}
-    for f=dir(fullfile(src,sub{1},'*.cpp'))'
-        mex(args{:},'-c',fullfile(f.folder,f.name));
-        [~,base]=fileparts(f.name);obj=dir([base '.o*']);
-        objects{end+1}=obj(1).name;
-    end
-end
-for name={'flexible_mex','flexible_sfun'}
-    folder='mex';if endsWith(name{1},'sfun'),folder='simulink';end
-    mex(args{:},'-outdir',out,fullfile(src,folder,[name{1} '.cpp']),objects{:});
+job.name='flexible';
+job.args=args;
+folders={'cases','FiniteElement','Formula','Iterator','Solver','Terms','Initialization'};
+files=cellfun(@(sub) dir(fullfile(src,sub,'*.cpp')),folders,'UniformOutput',false);
+job.sources=vertcat(files{:});
+job.targets={fullfile(src,'mex','flexible_mex.cpp'),fullfile(src,'simulink','flexible_sfun.cpp')};
+if nargout==0
+    compileHILMex(fullfile(root,'build'),job)
 end
 end

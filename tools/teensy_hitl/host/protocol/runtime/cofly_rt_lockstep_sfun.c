@@ -21,6 +21,7 @@
 #include "simstruc.h"
 #endif
 #include "cofly_proto.h"
+#include "../../../plants/surface_mapping.h"
 
 enum {
     MAX_STEPS = 300000,      /* 精简模式上限：600 s @ 2 ms */
@@ -66,6 +67,11 @@ typedef struct {
     uint8_t seen;
     uint8_t aborted;
     unsigned count;
+    const uint8_t *param_file[MAX_NODES];
+    uint32_t param_size[MAX_NODES], param_offset;
+    uint8_t imported;
+    uint32_t profile_flags[MAX_NODES];
+    uint16_t low[MAX_NODES][5], high[MAX_NODES][5], center[MAX_NODES][5];
     int rounds, abort_phase;
     Round plan[MAX_ROUNDS + 3];
     uint8_t up_mask[MAX_NODES];
@@ -192,6 +198,7 @@ static int measuring(const Bench *b) {
 }
 
 static uint32_t wire_step(const Bench *b) {
+    if (b->phase == START_HELLO && b->plan[START_HELLO].type == PARAM_CHUNK) return b->param_offset;
     return measuring(b) ? (uint32_t)b->step : NO_STEP;
 }
 
@@ -203,6 +210,11 @@ static unsigned frame_size(uint8_t type) {
 static unsigned seal(const Bench *b, uint8_t *buf, uint8_t type, unsigned node, uint32_t step,
                      uint8_t action, uint8_t mask, const uint32_t hashes[2], double *crc_ms) {
     size_t n = build_body(buf, type, (uint8_t)(node + 1), b->session, step, action, mask, hashes, b->count);
+    if (type == PARAM_CHUNK) {
+        uint32_t left = b->param_size[node] - step;
+        write32(buf + 17, b->param_size[node]);
+        memcpy(buf + 21, b->param_file[node] + step, left < PARAM_BYTES ? left : PARAM_BYTES);
+    }
     if (type == PREPARE) {
         for (unsigned k = 0; k < 7; k++) {
             float f = (float)b->wire[node * 7 + k];
@@ -334,19 +346,43 @@ static void accept(Bench *b, const uint8_t *p, unsigned n, Stamp at, double *crc
     b->seen |= (uint8_t)bit;
 }
 
-static int profile_ok(const uint8_t *p, unsigned node, unsigned count) {
+static int profile_ok(Bench *b, const uint8_t *p, unsigned node, int final) {
     /* HELLO_ACK [16,20) is reserved and [20,24) is the firmware build ID.
        Both fields remain covered by the frame CRC, but do not gate compatibility. */
-    if (read32(p) != 2000 || read32(p + 4) != SCHEMA || read32(p + 8) != 10000 || read32(p + 12) != count ||
+    if (read32(p) != 2000 || read32(p + 4) != SCHEMA || read32(p + 8) != 10000 || read32(p + 12) != b->count ||
         (read32(p + 24) & 3) != 3 ||
         read32(p + 28) != node + 1 || read16(p + 62)) return 0;
+    uint32_t flags = read32(p + 24);
+    if (b->param_size[node] && !(flags & VIRTUAL_SUPPORTED)) {
+        failed(b, "Virtual parameter import unsupported. Update HIL firmware on all boards or disable [13].");
+        return 0;
+    }
+    if (!!(flags & VIRTUAL_ACTIVE) != final) return 0;
+    b->profile_flags[node] = flags;
     for (int i = 0; i < 5; i++) {
-        if (read16(p + 32 + 2 * i) != 1000 || read16(p + 42 + 2 * i) != 2000 ||
-            read16(p + 52 + 2 * i) != 1500) {
-            return 0;
+        int lo = b->low[node][i] = read16(p + 32 + 2*i);
+        int hi = b->high[node][i] = read16(p + 42 + 2*i);
+        int mid = b->center[node][i] = read16(p + 52 + 2*i);
+        if (lo < 1000 || hi > 2000 || lo > hi || mid < 1000 || mid > 2000) return 0;
+        if (!(flags & VIRTUAL_SUPPORTED) && (lo != 1000 || hi != 2000 || mid != 1500)) return 0;
+        if (!(flags & (1u << (16+i))) && (mid < lo || mid > hi)) return 0;
+    }
+    if (final) b->imported |= (uint8_t)(1u << node);
+    return 1;
+}
+
+/* 原始 PWM 单独送给示波器。模型按本机归一化指令计算偏角。 */
+static void plant_commands(const Bench *b, double *out, const uint16_t *raw) {
+    for (unsigned node=0; node<b->count; ++node) {
+        const uint32_t flags=b->profile_flags[node];
+        for (unsigned i=0; i<4; ++i) {
+            /* 旧版 mock 的固定行程仅左副翼反向，新版按本机实际标定。 */
+            const int reverse=(flags & VIRTUAL_SUPPORTED) ? !!(flags & (1u << (8+i))) : i==0;
+            out[i*b->count+node]=cofly_pwm_command(raw[5*node+i],reverse,
+                b->low[node][i],b->center[node][i],b->high[node][i],
+                !!(flags & (1u << (16+i))),i==3);
         }
     }
-    return 1;
 }
 
 static int tx_ok(const uint8_t *p, uint8_t allowed, uint16_t bytes) {
@@ -377,7 +413,10 @@ static int content_ok(Bench *b, const Round *r) {
         const uint8_t *p = b->rx[node] + 17;
         switch (r->type) {
             case HELLO:
-                if (!profile_ok(p, node, b->count)) return 0;
+                if (!profile_ok(b,p,node,0)) return 0;
+                break;
+            case PARAM_CHUNK:
+                if (!profile_ok(b,p,node,b->param_offset+PARAM_BYTES>=b->param_size[node])) return 0;
                 break;
             case QUIESCE:
                 if (read32(p) != 10000) return 0;
@@ -419,7 +458,7 @@ static int content_ok(Bench *b, const Round *r) {
                 size_t pwm_base = ((size_t)b->step * b->count + node) * 5;
                 for (unsigned i = 0; i < 5; i++) {
                     uint16_t pwm = read16(p + 2 * i);
-                    if (pwm < 1000 || pwm > 2000) return 0;
+                    if (pwm < b->low[node][i] || pwm > b->high[node][i]) return 0;
                     b->pwm[pwm_base + i] = pwm;
                 }
                 break;
@@ -469,7 +508,12 @@ static void finish_round(Bench *b, double final_rx, double final_crc) {
     }
 
     start = clock_now();
-    if (r->type == COMMIT) {
+    if ((r->type == HELLO || r->type == PARAM_CHUNK) && b->param_size[0]) {
+        if (r->type == PARAM_CHUNK) b->param_offset+=PARAM_BYTES;
+        uint8_t remaining=(uint8_t)(((1u << b->count)-1u) & ~b->imported);
+        if (remaining) b->plan[START_HELLO]=(Round){PARAM_CHUNK,PARAM_ACK,remaining,{0},"PARAM_CHUNK"};
+        else b->phase=START_QUIESCE;
+    } else if (r->type == COMMIT) {
         b->mask_log[(size_t)tick * 2 + 0] = b->up_mask[0];
         b->mask_log[(size_t)tick * 2 + 1] = b->down_mask[1] | b->down_mask[2];
         b->step++;
@@ -536,10 +580,14 @@ static int stage_plant_input(SimStruct *S, Bench *b, Stamp now) {
 
 static void mdlInitializeSizes(SimStruct *S) {
     int params=ssGetSFcnParamsCount(S);
-    if(params<4 || params>6){ssSetErrorStatus(S,"Expected 4 to 6 parameters.");return;}
+    if(params<4 || params>7){ssSetErrorStatus(S,"Expected 4 to 7 parameters.");return;}
     ssSetNumSFcnParams(S,params);
     int monitor=params>=5, nodes=3; // existing three-board SLX files
-    if(params==6) {
+    if(params==7) {
+        monitor=mxGetScalar(ssGetSFcnParam(S,4))==1;
+        ssSetSFcnParamTunable(S,6,SS_PRM_NOT_TUNABLE);
+    }
+    if(params>=6) {
         const mxArray *arg=ssGetSFcnParam(S,5);
         double n=mxIsDouble(arg)&&!mxIsComplex(arg)&&mxGetNumberOfElements(arg)==1?mxGetScalar(arg):0;
         if(n!=1 && n!=3 && n!=4 && n!=5 && n!=7){ssSetErrorStatus(S,"Invalid aircraft count."); return;}
@@ -565,9 +613,11 @@ static void mdlInitializeSizes(SimStruct *S) {
         ssSetInputPortDirectFeedThrough(S, p, 1);
     }
 
-    if (!ssSetNumOutputPorts(S, nodes + (monitor ? 6 : 5))) return;
+    if (!ssSetNumOutputPorts(S, nodes + (monitor ? 7 : 6))) return;
+    ssSetOutputPortWidth(S, ssGetNumOutputPorts(S)-1, 4*nodes);
+    ssSetOutputPortDataType(S, ssGetNumOutputPorts(S)-1, SS_DOUBLE);
+    if (params>=5) ssSetSFcnParamTunable(S, 4, SS_PRM_NOT_TUNABLE);
     if (monitor) {
-        ssSetSFcnParamTunable(S, 4, SS_PRM_NOT_TUNABLE);
         ssSetOutputPortWidth(S, nodes+5, 1);
         ssSetOutputPortDataType(S, nodes+5, SS_DOUBLE);
     }
@@ -600,8 +650,9 @@ static void mdlInitializeSampleTimes(SimStruct *S) {
 static void mdlStart(SimStruct *S) {
     if (ssGetNumSFcnParams(S) >= 5) {
         const mxArray *opt = ssGetSFcnParam(S, 4);
-        if (!mxIsDouble(opt) || mxIsComplex(opt) || mxGetNumberOfElements(opt) != 1 || mxGetScalar(opt) != 1.0) {
-            ssSetErrorStatus(S, "Optional timing output flag must be 1.");
+        if (!mxIsDouble(opt) || mxIsComplex(opt) || mxGetNumberOfElements(opt) != 1 ||
+            (mxGetScalar(opt)!=1.0 && !(ssGetNumSFcnParams(S)==7 && mxGetScalar(opt)==0.0))) {
+            ssSetErrorStatus(S, "Invalid timing output flag.");
             return;
         }
     }
@@ -682,6 +733,21 @@ static void mdlStart(SimStruct *S) {
     }
 
     make_plan(b,ssGetInputPortWidth(S,2)/7);
+    if (ssGetNumSFcnParams(S)==7) {
+        const mxArray *files=ssGetSFcnParam(S,6);
+        size_t rows=mxGetM(files);
+        if (!mxIsUint8(files)||mxIsComplex(files)||!rows||rows>PARAM_LIMIT||mxGetN(files)!=b->count) {
+            free_bench(b); ssSetErrorStatus(S,"Invalid virtual parameter file matrix."); return;
+        }
+        for (unsigned i=0;i<b->count;++i) {
+            const uint8_t *data=(const uint8_t *)mxGetData(files)+i*rows;
+            size_t size=rows;
+            while (size && !data[size-1]) --size;
+            if (!size) { free_bench(b); ssSetErrorStatus(S,"Missing virtual parameter file."); return; }
+            b->param_file[i]=data;
+            b->param_size[i]=(uint32_t)size;
+        }
+    }
     size_t cap = (size_t)target;
     b->tick_ms      = (double *)calloc(cap, sizeof(double));
     b->tick_at_s    = (double *)calloc(cap, sizeof(double));
@@ -755,7 +821,7 @@ static void mdlOutputs(SimStruct *S, int_T tid) {
         }
     }
 
-    if (ssGetNumOutputPorts(S) == b->count + 6) {
+    if (ssGetNumOutputPorts(S) == b->count + 7) {
         *ssGetOutputPortRealSignal(S, b->count+5) = b->plant_steps ? b->tick_ms[b->plant_steps - 1] : 0.;
     }
 
@@ -769,10 +835,6 @@ static void mdlOutputs(SimStruct *S, int_T tid) {
         return;
     }
 
-    if (b->step > 0) {
-        memcpy(ssGetOutputPortSignal(S, b->count+4), b->pwm + (size_t)(b->step - 1) * b->count * 5,
-               sizeof(uint16_t) * b->count * 5);
-    }
 
     int step_before = b->step;
     if (b->active) {
@@ -815,9 +877,12 @@ static void mdlOutputs(SimStruct *S, int_T tid) {
         }
     }
 
+    if (b->step > 0) {
+        const uint16_t *raw=b->pwm+(size_t)(b->step-1)*b->count*5;
+        memcpy(ssGetOutputPortSignal(S,b->count+4),raw,5*b->count*sizeof(*raw));
+        plant_commands(b,ssGetOutputPortRealSignal(S,ssGetNumOutputPorts(S)-1),raw);
+    }
     if (b->step != step_before) {
-        memcpy(ssGetOutputPortSignal(S, b->count+4), b->pwm + (size_t)step_before * b->count * 5,
-               sizeof(uint16_t) * b->count * 5);
         b->commit_at = clock_now();
         b->awaiting_plant = 1;
         *commit = 1;
@@ -857,10 +922,11 @@ static mxArray *make_log(const Bench *b) {
         "Aborted", "Rejected", "Duplicates", "Failure", "FailingStep", "FailingPhase",
         "SetupAbortMs", "PhaseNames", "TickMs", "TickAt", "PhaseMs", "PhaseAttempts",
         "UartMasks", "PwmUs", "RadioCmd", "PlantMs", "ClosedLoopMs",
-        "Timing", "TxRaw", "RxRaw", "RxLengths", "LastPreparedWire"
+        "Timing", "TxRaw", "RxRaw", "RxLengths", "LastPreparedWire", "VirtualParamMask"
     };
     mxArray *log = mxCreateStructMatrix(1, 1, sizeof(names) / sizeof(names[0]), names);
     scalar(log, "Session", (double)b->session);
+    scalar(log, "VirtualParamMask", (double)b->imported);
     scalar(log, "Completed", (double)b->step);
     scalar(log, "TargetSteps", (double)b->target);
     scalar(log, "PlantSteps", (double)b->plant_steps);

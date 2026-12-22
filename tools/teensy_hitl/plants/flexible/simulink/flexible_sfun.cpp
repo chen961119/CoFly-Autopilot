@@ -20,8 +20,8 @@ static void mdlInitializeSizes(SimStruct* S){
     if(!ssSetNumInputPorts(S,2)||!ssSetNumOutputPorts(S,5))return;
     for(int i=0;i<2;i++){
         ssSetSFcnParamTunable(S,i,SS_PRM_NOT_TUNABLE);
-        ssSetInputPortWidth(S,i,i?1:5*count);
-        ssSetInputPortDataType(S,i,i?SS_BOOLEAN:SS_UINT16);
+        ssSetInputPortWidth(S,i,i?1:4*count);
+        ssSetInputPortDataType(S,i,i?SS_BOOLEAN:SS_DOUBLE);
         ssSetInputPortRequiredContiguous(S,i,1);
         ssSetInputPortDirectFeedThrough(S,i,0);
     }
@@ -42,7 +42,7 @@ static void mdlStart(SimStruct* S){
     try{
         tony::require(file,"Bad flexible path");
         auto *loop=new Loop(file,mxGetScalar(ssGetSFcnParam(S,1)));
-        if(5*loop->a.count!=ssGetInputPortWidth(S,0)){
+        if(4*loop->a.count!=ssGetInputPortWidth(S,0)){
             delete loop; ssSetErrorStatus(S,"flexible case does not match aircraft count");
         }else ssSetPWorkValue(S,0,loop);
     }catch(const std::exception& e){
@@ -81,7 +81,7 @@ static void mdlUpdate(SimStruct* S,int_T){
     if(!*static_cast<const boolean_T*>(ssGetInputPortSignal(S,1)))return;
     Loop& ctx=*static_cast<Loop*>(ssGetPWorkValue(S,0));
     try{
-        ctx.advance(int(std::llround(ssGetT(S)/Loop::period)),static_cast<const uint16_T*>(ssGetInputPortSignal(S,0)));
+        ctx.advance(int(std::llround(ssGetT(S)/Loop::period)),ssGetInputPortRealSignal(S,0));
     }catch(const std::exception& e){
         mexPrintf("%s\n",e.what());ssSetErrorStatus(S,"flexible step failed");
     }

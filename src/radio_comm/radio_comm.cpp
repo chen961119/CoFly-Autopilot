@@ -3,6 +3,7 @@
 // 原始实现来自 Nicholas Rehm 的 dRehmFlight 项目，后续按本项目硬件接线调整。
 #include <Arduino.h>
 #include "radio_comm/radio_comm.h"
+#if !defined(COFLY_BUILD_SIL)
 #include <SBUS.h>  // SBUS 接收机驱动。
 // 以下引脚用于 PWM 接收机；SBUS 实际使用 SbusSerial。
 const int ch1Pin = 15; // 通道 1：滚转
@@ -86,6 +87,7 @@ void radioSetup() {
   #endif
 }
 
+#endif
 // Names retain the original PWM-equivalent values and existing filtering.
 int radio_channel1_raw, radio_channel2_raw, radio_channel3_raw, radio_channel4_raw;
 int radio_channel5_raw, radio_channel6_raw, radio_channel7_raw, radio_channel8_raw;
@@ -97,6 +99,7 @@ RadioChannelParameters radioChannelParameters[8] = {
     {1000, 2000, 1500, 1, 10}, {1000, 2000, 1500, 1, 10},
     {1000, 2000, 1500, 1, 10}, {1000, 2000, 1500, 1, 10}};
 
+#if !defined(COFLY_BUILD_SIL)
 static float normalizeRadioChannel(int raw, const RadioChannelParameters &p) {
   const float delta = raw - p.trim;
   float value = 0;
@@ -307,3 +310,4 @@ void getCh6() {
     channel_6_raw = micros() - rising_edge_start_6;
   }
 }
+#endif

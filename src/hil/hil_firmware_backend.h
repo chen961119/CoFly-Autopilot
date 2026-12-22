@@ -6,6 +6,8 @@
 class HilFirmwareBackend final:public Hil::Backend {
 public:
  void describe(uint8_t p[64])override;
+ uint16_t importChunk(const Hil::Decoded&)override;
+ bool importPending()const override;
  bool canStartSession()const override;
  void beginQuiescence()override;bool quiescent(uint32_t)override;
  void resetControl()override;bool prepare(const Hil::State&,uint32_t,bool)override;

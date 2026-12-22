@@ -9,7 +9,8 @@ if strcmp(action,'stop')
     return
 end
 assert(strcmp(action,'start'))
-assert(strcmp(evalin('base','CL_RT_EndpointMode'),'loopback'),'CoFly:Endpoint','仅 loopback 可自动启动模拟器。')
+endpoint=evalin('base','CL_RT_EndpointMode');
+assert(ismember(endpoint,{'loopback','sil'}),'CoFly:Endpoint','仅本机模式可自动启动模拟器。')
 plant=evalin('base','CL_RT_Plant');
 n=coflyAircraftCount(plant);
 assert(startsWith(model,sprintf('CoFly_%s_%d_RT',plant,n)) && evalin('base','CL_RT_Count')==n,...
@@ -24,17 +25,23 @@ if isempty(runs),runs=fullfile(root,'runs');end
 if ~isfolder(runs),mkdir(runs);end
 folder=tempname(runs);mkdir(folder)
 ready=fullfile(folder,'ready');
-script=fullfile(root,'host','mock','mock_boards.py');
-mode='preset';
-if strcmp(plant,'flexible'),mode='trim';end
 info=System.Diagnostics.ProcessStartInfo();
 info.FileName=coflyPython();
 info.WorkingDirectory=pwd;
 info.UseShellExecute=false;
 info.CreateNoWindow=true;
 info.RedirectStandardError=true;
-info.Arguments=sprintf('-B "%s" --ready-file "%s" --output "%s" --mode %s --max-sessions 1 --timeout 3600',...
-    script,ready,fullfile(folder,'mock_loopback.json'),mode);
+if strcmp(endpoint,'sil')
+    script=fullfile(root,'host','sil','sil_boards.py');
+    info.Arguments=sprintf('-B "%s" --ready-file "%s" --output "%s" --count %d',...
+        script,ready,fullfile(folder,'sil.json'),n);
+else
+    script=fullfile(root,'host','mock','mock_boards.py');
+    mode='preset';
+    if strcmp(plant,'flexible'),mode='trim';end
+    info.Arguments=sprintf('-B "%s" --ready-file "%s" --output "%s" --mode %s --max-sessions 1 --timeout 3600',...
+        script,ready,fullfile(folder,'mock_loopback.json'),mode);
+end
 p=System.Diagnostics.Process.Start(info);
 try
     start=tic;
@@ -50,7 +57,7 @@ catch ex
     rethrow(ex)
 end
 process=p;owner=model;
-fprintf('READY  %d 机 Python 回环  %s\n',n,folder)
+fprintf('READY  %d 机 %s  %s\n',n,endpoint,folder)
 end
 
 function stopOwned(p)

@@ -24,7 +24,7 @@ bool decode(const Frame&f,Decoded&d){
   const uint8_t*p=f.bytes;const uint16_t n=u16(p+7);
   if(p[0]!=0xa5||p[1]!=0x5a||p[2]!=ProtocolVersion||p[4]!=0||n>MaxPayload||
      f.length!=HeaderBytes+n+2||crc16(p+2,HeaderBytes-2+n)!=u16(p+HeaderBytes+n))return false;
-  if(p[3]<uint8_t(Message::Hello)||p[3]>uint8_t(Message::Committed))return false;
+  if(p[3]<uint8_t(Message::Hello)||p[3]>uint8_t(Message::ParamAck))return false;
   d.type=Message(p[3]);d.source=p[5];d.destination=p[6];d.length=n;
   d.session=u32(p+9);d.step=u32(p+13);d.payload=p+HeaderBytes;return true;
 }

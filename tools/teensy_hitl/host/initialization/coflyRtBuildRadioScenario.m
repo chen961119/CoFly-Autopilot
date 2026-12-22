@@ -4,7 +4,7 @@ function [scenarioWs, scenarioSpec] = coflyRtBuildRadioScenario(modeName, stopTi
 % 输入参数：
 %   modeName     - 工况名称：
 %                  'roll_step'  : 0~1 s 平飞，1~4 s 等效滚转 +5°，4~7 s -5°，之后回正
-%                  'pitch_step' : 0~1 s 俯仰 3°/油门 0.30，1~4 s 俯仰 5°/油门 0.35，之后回正
+%                  'pitch_step' : 默认 24 s，0~6 s 俯仰 3°/油门 0.30，6~15 s 俯仰 5°/油门 0.35，之后回到 3°/0.30
 %                  'yaw_step'   : 0~1 s 0°/s，1~4 s +5°/s，4~7 s -5°/s，之后回 0
 %                  'hold'       : 全程固定自稳名义指令（滚转 0°、俯仰 3°、油门 0.30、偏航 0）
 %                  'extended'   : 26 s 复合滚转与俯仰测试机动（与 Aircraft261118_1802 一致）
@@ -51,15 +51,20 @@ switch modeKey
         end
 
     case 'pitch_step'
-        assert(stopTime_s > 1.0, ...
-            'CoFlyRT:ShortStopTime', 'pitch_step 在 t=1.0 s 发生阶跃，StopTime_s 必须大于 1.0 s。');
+        assert(stopTime_s > 6.0, ...
+            'CoFlyRT:ShortStopTime', 'pitch_step 在第 6 秒抬头，StopTime_s 必须大于 6 秒。完整试验用 24 秒。');
         table = [ ...
             0.0, 0.0, 3.0, 0.30, 0.0; ...
-            1.0, 0.0, 5.0, 0.35, 0.0; ...
-            4.0, 0.0, 3.0, 0.30, 0.0; ...
-            stopTime_s, 0.0, 3.0, 0.30, 0.0 ...
+            6.0, 0.0, 5.0, 0.35, 0.0 ...
         ];
-        desc = 't=1 s 抬头 5°/油门 0.35，t=4 s 回到 3°/0.30';
+        desc = '第 6 秒抬头至 5°，油门指令 0.35';
+        if stopTime_s >= 15.0
+            table(end+1,:) = [15.0, 0.0, 3.0, 0.30, 0.0];
+            desc = [desc '，第 15 秒回到 3°，油门指令 0.30'];
+        end
+        if stopTime_s > table(end,1)
+            table(end+1,:) = [stopTime_s, table(end,2:end)];
+        end
 
     case 'yaw_step'
         assert(stopTime_s > 1.0, ...

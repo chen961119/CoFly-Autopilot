@@ -7,11 +7,14 @@
 #include "hil/hil_firmware_backend.h"
 #include "hil/hil_adapter.h"
 #include "hil/hil_profile.h"
+#include "hil/hil_virtual_params.h"
 #include "hil/hil_output.h"
 #include "parameters/parameter_service.h"
 #include "hil/hil_control_lifecycle.h"
 #include "hil/hil_serial_phase.h"
 void HilFirmwareBackend::describe(uint8_t*p){hilDescribeProfile(p);}
+uint16_t HilFirmwareBackend::importChunk(const Hil::Decoded&d){return Hil::receiveParameters(d);}
+bool HilFirmwareBackend::importPending()const{return Hil::parametersPending();}
 bool HilFirmwareBackend::canStartSession()const{return hilProfileReady()&&hilParameterStartReady();}
 void HilFirmwareBackend::beginQuiescence(){hilBeginQuiescence();}
 bool HilFirmwareBackend::quiescent(uint32_t n){return hilSerialQuiescent(n);}
@@ -24,5 +27,5 @@ bool HilFirmwareBackend::verifyReceive(Hil::Action a,uint8_t m,const uint32_t h[
 bool HilFirmwareBackend::run(uint16_t p[5]){return hilRunSharedControl(p);}
 uint16_t HilFirmwareBackend::resultStatus()const{return hilVirtualOutputLocked()?1u:0u;}
 uint16_t HilFirmwareBackend::fault()const{return uint16_t(Hil::serialLastFault());}
-void HilFirmwareBackend::stop(){hilStopSerial();hilSetVirtualOutputPermit(false);}
+void HilFirmwareBackend::stop(){hilStopSerial();hilSetVirtualOutputPermit(false);Hil::restoreParameters();}
 #endif

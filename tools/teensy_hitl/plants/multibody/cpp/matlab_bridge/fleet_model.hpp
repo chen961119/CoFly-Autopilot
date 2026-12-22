@@ -98,7 +98,7 @@ struct Model {
             wire[7*k+6]=velocity[k].norm();
         }
     }
-    void derivative(const Vec& x,const uint16_T* pwm,Vec& dx){
+    void derivative(const Vec& x,const double* inputs,Vec& dx){
         F=external;
         kinematics(x);
         for(int k=0;k<P.N;k++){
@@ -108,10 +108,8 @@ struct Model {
             const int first=6+2*(std::max(k-1,0)/2);
             Eigen::Vector2d eta=Eigen::Vector2d::Zero();
             for(int j=0;j<2&&first+j<P.n;j++)eta[j]=x[first+j];
-            constexpr double deg=3.14159265358979323846/180;
-            auto raw=pwm+5*k;
-            double l=-(raw[0]-1500)*(25./400)*deg,r=(raw[1]-1500)*(25./400)*deg;
-            double e=(raw[2]-1500)*.090909*deg,th=std::max(0.,std::min(1.,(raw[3]-1500)/500.));
+            // Shared model input: left/right/elevator radians and 0..1 throttle.
+            const double l=inputs[k], r=inputs[P.N+k], e=inputs[2*P.N+k], th=inputs[3*P.N+k];
             F[6*k]+=T0[i]+KTau[i]*(th-Tau0[i])+KU[i]*(v[0]-U0[i]);
             double speed=v.norm();
             if(speed<MinSpeed)continue;

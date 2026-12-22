@@ -25,7 +25,7 @@ for plant=plants
 end
 names{end+1}=generate(root,templates,stage,'multibody','rc_test',n);
 assert(n==coflyAircraftCount(),'构建过程中机数发生变化，请再次运行 buildHIL。')
-info=struct('count',n,'release',version('-release'),'models',{names},'plants',{plants});
+info=struct('count',n,'release',version('-release'),'models',{names},'plants',{plants},'surfaceInput',3,'flexibleElevator',1);
 save(fullfile(stage,'built.mat'),'info')
 % Publish only after every generated model passes compilation.
 if isfile(fullfile(folder,'built.mat'))
@@ -68,6 +68,15 @@ load_system(target)
 % Compile with temporary model-local values. No build variables are exported
 % to the user's base workspace or saved to the generated SLX.
 mw=get_param(mdl,'ModelWorkspace');
+if ~calibrate && n==3 && strcmp(plant,'multibody')
+    % Refresh the template's cached port count before wiring normalized controls.
+    codec=[mdl '/UDP_transaction_at_2ms/CoFly V2 encode and decode MEX'];
+    args=get_param(codec,'Parameters');
+    set_param(codec,'Parameters','0, 0, 0.002, 0')
+    addSurfaceModel(mdl,n,true,false);
+    set_param(codec,'Parameters',args)
+    save_system(mdl,target)
+end
 fields=fieldnames(v);
 for i=1:numel(fields)
     name=fields{i};

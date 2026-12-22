@@ -9,12 +9,12 @@ struct Fleet : Model {
     double ms=0;
     explicit Fleet(const mxArray* input):Model(input),x(mbmat::doubles(input,"X03",2*P.n)),
         k1(x.size()),k2(x.size()),k3(x.size()),k4(x.size()){}
-    void advance(const uint16_T* pwm){
+    void advance(const double* inputs){
         const auto t=std::chrono::steady_clock::now();
-        derivative(x,pwm,k1);
-        derivative(x+.001*k1,pwm,k2);
-        derivative(x+.001*k2,pwm,k3);
-        derivative(x+.002*k3,pwm,k4);
+        derivative(x,inputs,k1);
+        derivative(x+.001*k1,inputs,k2);
+        derivative(x+.001*k2,inputs,k3);
+        derivative(x+.002*k3,inputs,k4);
         x+=(.002/6)*(k1+2*k2+2*k3+k4);
         require(x.allFinite(),"Nonfinite multibody state");
         ++steps;
@@ -33,8 +33,8 @@ static void mdlInitializeSizes(SimStruct* S){
     if(!ssSetNumInputPorts(S,2)||!ssSetNumOutputPorts(S,3))return;
     for(int i=0;i<2;i++){
         ssSetSFcnParamTunable(S,i,SS_PRM_NOT_TUNABLE);
-        ssSetInputPortWidth(S,i,i?1:5*n);
-        ssSetInputPortDataType(S,i,i?SS_BOOLEAN:SS_UINT16);
+        ssSetInputPortWidth(S,i,i?1:4*n);
+        ssSetInputPortDataType(S,i,i?SS_BOOLEAN:SS_DOUBLE);
         ssSetInputPortRequiredContiguous(S,i,1);
         ssSetInputPortDirectFeedThrough(S,i,0);
     }
@@ -51,7 +51,7 @@ static void mdlInitializeSampleTimes(SimStruct* S){
 static void mdlStart(SimStruct* S){
     try{
         auto* f=new Fleet(ssGetSFcnParam(S,0));
-        if(5*f->P.N!=ssGetInputPortWidth(S,0)){
+        if(4*f->P.N!=ssGetInputPortWidth(S,0)){
             delete f;ssSetErrorStatus(S,"Multibody count mismatch");return;
         }
         ssSetPWorkValue(S,0,f);
@@ -72,7 +72,7 @@ static void mdlUpdate(SimStruct* S,int_T){
     Fleet& f=*static_cast<Fleet*>(ssGetPWorkValue(S,0));
     try{
         require(f.steps==int(std::llround(ssGetT(S)/.002)),"Step mismatch");
-        f.advance(static_cast<const uint16_T*>(ssGetInputPortSignal(S,0)));
+        f.advance(ssGetInputPortRealSignal(S,0));
     }catch(const std::exception& e){
         mexPrintf("%s\\n",e.what());ssSetErrorStatus(S,"Multibody step failed");
     }

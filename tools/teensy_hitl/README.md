@@ -1,6 +1,6 @@
 # CoFly HITL
 
-[buildHIL](buildHIL.m) 编译主机代码并按机数生成模型。[initHIL](initHIL.m) 设置仿真参数并打开模型。默认使用 `multibody` 和本机 Python 回环，机数由主代码的 `COFLY_AIRCRAFT_COUNT` 决定。
+[buildHIL](buildHIL.m) 编译主机代码并按机数生成模型。[initHIL](initHIL.m) 设置仿真参数并打开模型。默认使用 `flexible` 和 [本机 SIL 闭环](#本机-sil-闭环)，并导入[三机空速闭环参数副本](plants/flexible/params/)。机数由主代码的 `COFLY_AIRCRAFT_COUNT` 决定，改变机数时请同步检查 [虚拟参数导入](#虚拟参数导入)。
 
 | 用途 | 章节 |
 |---|---|
@@ -12,7 +12,7 @@
 
 ## 首次构建
 
-把 CoFly-Autopilot 源码复制到新电脑。保留 [飞机数量配置](../../src/config/aircraft_config.h) 和本目录的完整源码、模板及数值表。无需复制 `build/`、`_work/`、`runs/` 或外部 Tony 工程。
+把 CoFly-Autopilot 源码复制到新电脑。保留完整的 [src](../../src) 和本目录的源码、模板及数值表。无需复制 `build/`、`_work/`、`runs/` 或外部 Tony 工程。
 
 `buildHIL`、`initHIL`、Simulink 运行和自动 Python 回环均不依赖 `verification/`。命令行也可使用 `python scripts/run.py build` 完成构建，或在已有 MEX 时用 `python scripts/run.py models` 重新生成模型。
 
@@ -25,7 +25,7 @@ buildHIL
 initHIL
 ```
 
-点击打开的 Simulink 模型中的 **Run**。默认使用 `script` 指令，仿真 10 秒。无需另开终端。启动时 Python 模拟器会打印 READY，停止时会退出。运行结束检查 `CoFlyLockstepTrace.Completed` 和 `CoFlyLockstepTrace.PlantSteps`，两者应为 5000，`Failure` 为空。结果和模拟器日志在 `runs/`。
+点击打开的 Simulink 模型中的 **Run**。默认运行 24 秒的 `script / pitch_step` 俯仰阶跃。无需另开终端。运行结束检查 `CoFlyLockstepTrace.Completed` 和 `CoFlyLockstepTrace.PlantSteps`，两者应为 12000，`Failure` 为空。结果和本机服务日志在 `runs/`。
 
 |什么时候运行|入口|完成的工作|
 |---|---|---|
@@ -35,12 +35,28 @@ initHIL
 
 再次运行 `buildHIL` 前，先保存并关闭已打开的 HITL 模型。生成器在工作目录暂存模型，检查通过后发布到 `build/models/n<机数>/`。缺失模型、机数或 MATLAB 版本不匹配时，初始化会提示重新构建。请在 [host/templates](host/templates) 或 [生成脚本](scripts/buildFleetDiagram.m) 中维护结构改动。
 
+## 本机 SIL 闭环
+
+在 [initHIL.m](initHIL.m) 的 `[2]` 选择端点。三种方式共用同一套模型、场景、UDP 协议和日志。
+
+|TargetEndpoint|谁计算 PWM|适用范围|
+|---|---|---|
+|`'sil'`（默认）|本机编译的主工程 C++ 控制律|无飞控时验证控制响应、机间协同和参数影响|
+|`'loopback'`|[mock](host/mock/mock_boards.py) 按机号和拍号给出预设值或配平值|通信、故障注入和对象回归，不能判断闭环收敛|
+|`'bench'`|有线连接的实物飞控|核对实板执行和物理链路|
+
+[本机编译脚本](host/sil/build.py) 直接编译 [控制器](../../src/control)、[混控](../../src/allocation)、[机间通信](../../src/interaircraft_comm) 及 [HIL 会话](../../src/hil) 等源码。更新控制律、默认参数或机数后重新运行 `buildHIL`。主机编译使用 64 位 Python 和 MATLAB 的 C++17 编译器，不生成 Teensy 固件。
+
+每次 Run，[Python 服务](host/sil/sil_boards.py) 按机号加载独立的 [C++ 实例](host/sil/node.cpp)，连接左右相邻的内存串口。各机独立保存参数、积分器和滤波历史。每拍由 [hil_output.cpp](../../src/hil/hil_output.cpp) 调用主工程的 `runControlCycle()`，逻辑步长 2 ms。机间帧仍经原编解码、限频和校验。停止后进程退出。READY 行所示目录的 `sil.json` 记录每机实际计算次数 `cycles`、提交应答数、参数应答数及错误。
+
+SIL 不接触实板、SD 卡、EEPROM 或真实舵机，不能验证 Teensy 执行时间、串口电气特性或网线丢包。PC 和 Teensy 的浮点结果也可能有差异。判断跟踪效果请查看各机滚转、指令和 PWM。完成拍数只说明会话正常推进。
+
 ### 常见问题
 
 - **需要重新生成柔性模型基准吗？** 日常运行使用包内的数值表。要重建物理对照基准时，按照 [基准重建步骤](#从只读来源重建数值表) 准备输入。
 - **initHIL 报缺少本机模块或模型。** 关闭已打开的 HITL 模型，在本目录重新执行 `buildHIL`。若报同名 MEX 冲突，用 `which cofly_rt_lockstep_sfun -all` 检查是否同时加载其他副本。
-- **Python 回环启动失败。** 在 MATLAB 里用 `system('py -3 --version')` 或 `system('python --version')` 确认版本。若有手动启动的模拟器占用 UDP 端口，先停止自己启动的实例，或将 `AutoStartMock` 改为 `false` 并重新执行 `initHIL`。
-- **只想做很短的启动测试。** 默认 `roll_step` 在 1 秒才发生阶跃，仿真时间应大于 1 秒。更短的测试可以将 `ScenarioMode` 设为 `'hold'`。
+- **本机服务启动失败。** 确认 Python 为 64 位且版本至少为 3.10。SIL 和 mock 使用同一组回环端口，先停止自己启动的占用实例。仅当手动启动 mock 时才将 `AutoStartMock` 改为 `false` 并重新执行 `initHIL`。
+- **只想做很短的启动测试。** 将 `ScenarioMode` 设为 `'hold'`。默认 `pitch_step` 在第 6 秒抬头，仿真时间须大于 6 秒。只需测试滚转时可选 `'roll_step'`，第 1 秒开始阶跃。
 
 ## 切换对象和机数
 
@@ -49,8 +65,7 @@ initHIL
 ```matlab
 hilCfg.Plant = 'flexible';          % 'multibody' 或 'flexible'
 hilCfg.ControlSource = 'script';    % 'script'、'rc_joystick'、'rc_test'
-hilCfg.TargetEndpoint = 'loopback';
-hilCfg.AutoStartMock = true;
+hilCfg.TargetEndpoint = 'sil';      % 'sil'、'loopback'、'bench'
 ```
 
 以三机为例，`multibody` 对应 `CoFly_multibody_3_RT.slx`，`flexible` 对应 `CoFly_flexible_3_RT.slx`。遥控模型增加 `_RC` 后缀，标定模型名为 `Test_RC_Joystick.slx`。默认构建同时生成两种可用对象，切换时只需运行 `initHIL`。三机多体保留原 8DOF 模型和制导占位。柔性对象来自 Tony 的独立移植，见 [flexible 教程](#柔性模型)。
@@ -67,13 +82,73 @@ hilCfg.AutoStartMock = true;
 
 **多体模型的适用范围**　非三机用 [coflyFleetParameters.m](host/initialization/coflyFleetParameters.m) 从原配平模板建立 6 个基体自由度和每铰链一个滚转自由度，状态长度为 2 × (5 + 机数)。外侧节点沿用同侧机体、铰链、气动系数与推进参数，侧力耦合使用同一层的左右铰链角，缺侧按零处理。初值来自三机配平模板。尚未对每种机数独立配平或实测标定。仅三机多体有制导占位接口，其他模型保持 GuidanceMode=0。
 
+## 虚拟参数导入
+
+首次使用先关闭已打开的 HIL 模型，在 MATLAB 运行一次 `buildHIL`。仅 `bench` 需要每块飞控使用支持导入的 `teensy41_hil` 固件。后续换参数表只需重新执行 `initHIL`，无需 USB 串口、地面站或重新烧录。
+
+在 [initHIL.m](initHIL.m) 的 `[2]` 和 `[13]` 中选择以下设置。
+
+```matlab
+hilCfg.TargetEndpoint = 'sil';    % 实板改为 'bench'
+hilCfg.VirtualParamImport = true;
+```
+
+- 开启导入后，初始化程序按 `hilCfg.Plant` 自动读取 `plants/<Plant>/params/<机号>/params.cfg`，无需另选文件夹。当前 `flexible` 使用 [A 机](plants/flexible/params/A/params.cfg)、[B 机](plants/flexible/params/B/params.cfg) 和 [C 机](plants/flexible/params/C/params.cfg) 的空速闭环参数表。[“柔性1”原表](host/parameters/20261120_flex1/) 单独存档。所选模型缺表或机数不符时，初始化会报告具体文件和错误。
+- 增稳模式下，反馈有效且油门杆量大于 0.02 时，[主机空速控制器](../../src/control/throttle_controller.cpp) 根据杆量在 8 至 22 m/s 之间线性设置目标空速。杆量 0.30 对应 12.2 m/s，0.35 对应 12.9 m/s。此时脚本指定的杆量和最终输出的油门可以不同。
+- 设为 `false` 时，SIL 使用主代码编译时的默认值，实物板启动时读取 SD 参数，没有有效表时使用板载默认值，机号仍由板端配置决定。
+- 设为 `true` 后，[初始化程序](host/initialization/coflyReadFlightParams.m) 按机号读取指定目录下的 `A/params.cfg`、`B/params.cfg` 等，校验机数、编号、记录数、格式和 CRC32。每机文件上限 16 KiB。示例为白鹿原“柔性1”三机实飞表，与动力学对象的选择相互独立。可以查看 `hilVars.CL_RT_FlightParams.A.Kp_roll_angle`。此时尚未发送。
+- 每次点击 **Run**，主机先确认所有节点都支持导入，再经本机或台架 UDP 按机号分发。各节点在控制器复位前校验完整表和参数范围，只在 RAM 中生效。全部确认后才进入控制计算。错机号、缺项、非法参数、旧固件或传输失败均中止本次会话，不自动改用其他参数。三机全部确认时 `CoFlyLockstepTrace.VirtualParamMask` 为 7。
+- [板端导入程序](../../src/hil/hil_virtual_params.cpp) 不调用 `PARAM SET`、SD 或 EEPROM 保存，禁止导入机号、校准和需重启的字段。和 HIL 原有启动逻辑一致，机间调试输出 `usb_commandlink_debug` 和 `usb_sensorlink_debug` 固定关闭。正常退出、故障、检测到断线或超时后恢复原值。强制停止若没有送达 ABORT，板端空闲超时为 120 秒。断电清除临时参数，下次 Run 重新发送。原有 HIL 日志仍可单独写入 SD。
+- 运行记录的 `Endpoint` 和 `FlightParams` 保存端点和主机读取的参数。板端原始 PWM 见 `Trace.PwmUs`。主机按各机实际行程、方向和模式还原归一化控制量，模型计算舵面偏转角。使用 `loopback` 时关闭导入，`rc_test` 跳过导入。
+
+## 舵面角度与 PWM
+
+在 multibody 和 flexible 生成的脚本、遥控模型中，双击顶层 **Surface_angles** 可以查看行程。第二个参数在 multibody 中为 `[12 24 15 30]`，在 flexible 中为 `[12 24 20 20]`。四个数依次为副翼上偏、下偏、升降舵上偏、下偏的正幅值，单位为度。每个模型独立保存，重新生成时由 [addSurfaceModel.m](scripts/addSurfaceModel.m) 写入。`initHIL` 不覆盖这组参数。
+
+|舵面|上偏端点|中立|下偏端点|
+|---|---:|---:|---:|
+|左、右副翼|−12°|0°|+24°|
+|multibody 升降舵|−15°|0°|+30°|
+|flexible 升降舵|−20°|0°|+20°|
+
+HIL 和 SIL 共用 [PWM 逆换算和角度计算](plants/surface_mapping.h)。每架飞机单独取握手报告的通道参数，启用虚拟导入后使用导入完成时返回的参数。下偏为正，安装反向只在 PWM 逆换算中处理一次。
+
+- 三点模式按 PWM 所在区间取行程。高于中立时用 `max − trim`，低于中立时用 `trim − min`。计算 `u = rev × (PWM − trim) / 行程`，零行程返回 0。
+- 两点模式按 min/max 恢复 0 到 1 的指令，反向通道先取补数。双向舵面以区间中点为零，用 `2u − 1` 表示带符号的偏转。油门使用 0 到 1。
+- [Surface_angles](plants/surface_sfun.c) 将归一化舵面指令限制在 [−1,1]，负指令乘上偏行程，正指令乘下偏行程，输出弧度。方向舵只记录原始 PWM。计算过程中不重新生成整数 PWM。
+
+举例，副翼的 min/trim/max 为 1210/1450/1570 μs，rev 为 −1。1500 μs 时 `u = −50/120`，得到 −5°。1300 μs 时 `u = 150/240`，得到 +15°。
+
+`out.surfaceInputLog.Data` 每行依次为所有飞机的左副翼、所有飞机的右副翼、所有飞机的升降舵（rad），最后为所有飞机的归一化油门。每组内按 A、B、C… 排列。第 k 拍的输入对应 `CoFlyLockstepTrace.PwmUs(:,:,k)`。取前 `Completed` 行可排除仿真终点的保持采样。
+
+```matlab
+n = CL_RT_Count;
+k = 1:CoFlyLockstepTrace.Completed;
+% A 机左副翼、右副翼、升降舵的目标偏转量，相对中立，单位度
+anglesA = rad2deg(out.surfaceInputLog.Data(k, 1 + [0 n 2*n]));
+```
+
+## 舵机动态
+
+两种对象均采用 2 ms 固定步长。令 r[k] 和 y[k] 分别为相对中立的目标偏角和实际偏角，单位 rad。各机各舵面独立保存状态，初始偏角和延迟历史为零。每次成功推进动力学后才更新一次舵机。脚本、遥控器和 flexible 的离线回放使用相同的对象实现。
+
+- **flexible 升降舵** 使用 [ElevatorServo.h](plants/flexible/ElevatorServo.h)，按 flexible 分支 d6024ca 的 INDI 默认估计模型设置。纯延迟为 30 ms（15 拍），时间常数为 15 ms，采用与估计器相同的后向欧拉递推。y[k+1] = y[k] + (2/17) × (r[k−15] − y[k])。从 0 ms 开始的阶跃在 30 ms 时进入一阶环节，32 ms 时首次记录非零偏转。20° 为相对配平的单侧行程。模型参数独立于飞控参数导入，修改控制器不会自动改变对象。
+- **两种对象的副翼及 multibody 升降舵** 继续用 [servo_dynamics.h](plants/servo_dynamics.h)，无纯延迟，时间常数 20 ms。零阶保持离散化系数为 1 − exp(−2/20)，阶跃后 2 ms 达到 9.52%，20 ms 达到 63.21%。
+- 两种对象的油门均绕过舵机，flexible 推力仍单独使用原有 20 ms 一阶响应。
+
+- `out.surfaceInputLog.Data` 记录舵机前的目标偏角和归一化油门。
+- multibody 的 [Servo_dynamics](plants/multibody/cpp/simulink/servo_sfun.c) 输出到 `out.surfaceActualLog.Data`，列序和单位与目标相同。
+- flexible 在 [Actuator.h](plants/flexible/Actuator.h) 中分别更新副翼和升降舵。实际偏角加上公共配平角后得到绝对舵角，`out.actuatorLog.Data` 按每机左副翼、升降舵、右副翼记录，单位为度，最后各列为推力。用 `surfaceInputLog` 回放时无需另加延迟。
+
+舵机动态改动后须运行 `buildHIL` 更新 MEX 和模型。不同舵机设置下的闭环试验见[实施记录](#实施记录)。
+
 ## 有线台架
 
-在 [initHIL.m](initHIL.m) 中将 `hilCfg.TargetEndpoint` 设为 `'bench'`，再运行 `initHIL`。实板模式不会启动 Python 模拟器。返回无板回环时改回 `'loopback'`。
+在 [initHIL.m](initHIL.m) 中将 `hilCfg.TargetEndpoint` 设为 `'bench'`，再运行 `initHIL`。实板模式不会启动 Python 模拟器。返回无板闭环时改回 `'sil'`。
 
 | 模式 | 电脑 IPv4 与 UDP 端口 | 三机 A / B / C 的 IPv4 | 板端 UDP 端口 |
 |---|---|---|---|
-| `loopback` | `127.0.0.1:24550` | `127.0.0.2` / `.3` / `.4` | `24551` |
+| `sil` 或 `loopback` | `127.0.0.1:24550` | `127.0.0.2` / `.3` / `.4` | `24551` |
 | `bench` | `192.168.10.1:14550` | `192.168.10.10` / `.11` / `.12` | `14551` |
 
 主机设置见 [coflyRtConfig.m](host/interfaces/coflyRtConfig.m)，板端来源限制见 [hil_config.h](../../src/config/hil_config.h)。用独立的有线网络连接台架。若 Wi-Fi 与有线口共用网段，先核实发往各板的路由和源地址，特别要注意 Wi-Fi 网关也使用 `192.168.10.1` 的情况。
@@ -85,30 +160,36 @@ hilCfg.AutoStartMock = true;
 | `HELLO` 返回 `Contract=2` | 对照 [板端握手逻辑](../../src/hil/hil_session.cpp) 检查步号、载荷长度、步长、Schema、时基、机数和节点身份。此错误发生在返回 `HELLO_ACK` 之前。 |
 | 无法判断是否跑完 | 核对 `CoFlyLockstepTrace` 的 `Completed`、`PlantSteps`、`Failure` 和 `Aborted`。完整退出掩码见[机数表](#切换对象和机数)。 |
 
-板端在应答中报告固件版本，主机保留 Schema 校验，忽略固件版本号和旧参数指纹。最近一次实板测试停在握手阶段，见[验收总表](#验收总表)。
+板端在应答中报告固件版本，主机保留 Schema 校验，忽略固件版本号和旧参数指纹。虚拟参数导入通过应答中的能力位判断是否可用。
+
+**查看三机姿态**　在仓库根目录执行 `python tools/ground_station/main.py --hitl`，通过 USB 连接 A 板。台架会话运行并提交有效样本后，A 板报告本机注入姿态，以及通过机间链路收到的 B、C 滚转和俯仰。远端偏航未传输。会话未运行、结束或机间数据过期时，远端姿态会留空。Python 回环没有向实板地面站提供姿态。
 
 ## 构建输出和目录
 
 |位置|内容|
 |---|---|
 |[host](host)|输入、网络、协议、初始化、模型模板和模拟器|
+|[host/sil](host/sil) 和 [host/mock](host/mock)|本机飞控适配与 UDP 服务，以及独立的预设 PWM 测试服务|
 |[plants/multibody](plants/multibody)|多刚体求解器、配平、模型参数和 Eigen 头文件|
 |[plants/flexible](plants/flexible)|柔性对象、3/5 机数据表、MEX 和 S-Function 源码|
+|[plants/flexible/params](plants/flexible/params/)|flexible 的 SIL 和 HIL 参数表，每个机号目录各有一份 `params.cfg`|
 |[scripts](scripts)|主机构建和批处理脚本。固件构建脚本独立保留，仅用户手动执行|
 |`verification/`|历史验证源码，当前工程未包含。日常构建与仿真无需此目录|
 |[lib](lib)|仅供手动编译 HIL 固件使用的 QNEthernet|
-|`build/`|6 个主机 MEX，以及按机数分类的模型和构建记录|
+|`build/`|8 个主机 MEX、`sil/n<机数>/node_*.dll`、按机数分类的模型和构建记录|
 |`_work/`|编译对象文件、临时模型和 Simulink 缓存。关闭模型后可以重新生成|
 |`runs/`|运行结果、测试记录、可选的原始数值基准副本。日常构建不依赖旧记录|
 
 [buildHIL.m](buildHIL.m) 分四步执行。
 
 1. 检查运行环境与飞机数量。
-2. 编译 UDP 通信模块 `cofly_rt_lockstep_sfun`。
+2. 编译 UDP 通信模块 `cofly_rt_lockstep_sfun`、舵面换算 `surface_sfun`、多体舵机 `servo_sfun` 和 SIL 本机飞控动态库。
 3. 编译 [multibody](scripts/buildMultibody.m) 和 [flexible](scripts/buildFlexible.m) 动力学模型，生成 `multibody_mex`、`multibody_sfun`、`fleet_sfun`、`flexible_mex` 和 `flexible_sfun`。
 4. [生成并检查 Simulink 模型](scripts/buildHILModels.m)，核对[回环端点](host/interfaces/checkEndpoints.m)、模型编译和代数环。
 
-**回环边界**　模拟器只监听 127.0.0.0/8。仅在 loopback 且 AutoStartMock 为 true 时启动。按机号和拍号输出预设虚拟 PWM，多体使用 preset，柔性模型使用 trim。无板时只能验证通信、调度和动力学链路，不能据此推断实际控制效果。需要自己运行模拟器时把 AutoStartMock 设为 false。bench 模式不会启动 Python 或上传固件。
+第 2、3 步显示 MEX 进度。每编译一个源文件生成目标文件或构建一个最终 MEX，计为完成一项。SIL 单独报告源文件和实例数。第 3 步合并统计 multibody 和 flexible，切换模型时进度连续。
+
+**回环边界**　两个本机服务都只监听 127.0.0.0/8。`sil` 自动启停，`loopback` 由 `AutoStartMock` 控制自动启停。bench 模式不会启动 Python 或上传固件。
 
 ## 板端源码和专用库
 
@@ -153,10 +234,10 @@ sequenceDiagram
 
 ### 从初始化到动力学推进
 
-1. scripts/run.py 建立 runs 隔离目录，等待 host/mock/mock_boards.py 就绪。host/initialization/coflyRtInitWorkspace.m 配平并覆盖端点，host/interfaces/coflyRtConfig.m 保留 bench 配置。
+1. host/initialization/coflyRtInitWorkspace.m 配平并设置端点，host/interfaces/coflyRtConfig.m 保留 bench 配置。点击 Run，模型回调按所选本机模式启动 SIL 或 mock。独立 mock 回归由 scripts/run.py 管理。
 2. scripts/buildHILModels.m 连接模型。host/protocol/runtime/cofly_rt_lockstep_sfun.c 处理 V2 握手和锁步。主机与板端均检查 Schema `0x43460002`。HELLO_ACK 载荷仍为 64 字节，按零基偏移计，16..19 为保留位，20..23 为固件版本号。主机不比较这两个字段的值，整帧 CRC 仍覆盖它们。机数、机号、步长、就绪状态、PWM 范围、PREPARE 摘要和 UART 收发校验保持生效。
-3. [src/hil/hil_session.cpp](../../src/hil/hil_session.cpp) 管理会话。hil_adapter.cpp 注入状态，hil_output.cpp 调用共享控制周期和虚拟限幅。9 轮中机间收发在 Python 侧只有证据模拟。UART 角量以 rad 或 rad/s 乘 1000，控制量乘 4096。
-4. host/interfaces/aircraft3HilNominalPwm.m 把 15 路 PWM 转成舵角和油门。plants/multibody/plant/trim/aircraft3HilState.m 生成每机 7 个量。plants/multibody/cpp 是原 8DOF、16 状态的 ode4 动力学源码。`build/` 可重新构建。`runs/` 含历史测量记录，清理前请保存需要追溯的数据。
+3. [src/hil/hil_session.cpp](../../src/hil/hil_session.cpp) 管理 bench 和 SIL 会话。hil_adapter.cpp 注入状态，hil_output.cpp 调用共享控制周期和虚拟限幅。SIL 通过内存队列交换实际机间帧，mock 仅模拟收发证据。UART 角量以 rad 或 rad/s 乘 1000，控制量乘 4096。
+4. [Surface_angles](#舵面角度与-pwm) 按归一化指令生成舵角和油门。plants/multibody/plant/trim/aircraft3HilState.m 生成每机 7 个量。plants/multibody/cpp 是原 8DOF、16 状态的 ode4 动力学源码。aircraft3HilNominalPwm.m 仅用于三机 mock 默认行程离线回放。
 5. flexible 分支读 `build/models/n3/CoFly_flexible_3_RT.slx`、[Actuator.h](plants/flexible/Actuator.h) 和 [GeneralizedAlphaIterator.cpp](plants/flexible/Iterator/GeneralizedAlphaIterator.cpp)。三板中立值按柔性对象配平解释。切换对象时修改 `initHIL.m` 的 `hilCfg.Plant`。常规回环不依赖原 Tony 目录或旧交付包。
 
 新增对象时保留各自状态与求解器，提供配平、reset、observe、step、诊断。只在提交后消费一次保持输入，输出按机号顺序排列的每机 7 个量。先对齐开环参考，再验证独立实例、复位、故障前末状态和重放。对象专用监视量分开记录。
@@ -182,6 +263,23 @@ python scripts/run.py rc-check --plant flexible
 
 ## 柔性模型
 
+### 主翼实测刚度
+
+三机和五机共用[主翼截面定义](plants/flexible/cases/Geometry.cpp)。梁局部 x 轴沿翼展，y 轴沿弦向。主翼各梁均使用下列实测值，尾翼和机身沿用原有参数。
+
+| 主翼参数 | 刚度（N·m²） | 截面柔度矩阵 C 的对角项（从 1 计） |
+|---|---:|---|
+| 展向弯曲 EIy | 40 | C(5,5) = 1/40 |
+| 扭转 GJ | 70 | C(4,4) = 1/70 |
+| 弦向弯曲 EIz | 200 | C(6,6) = 1/200 |
+
+构型文件同时保存截面柔度、配平推力、公共舵角、初态和初始导数。改变主翼刚度时需同步更新截面柔度并用 [Trim::solve](plants/flexible/Initialization/Trim_Flight_Mode_Lnm.cpp) 重新求解 10 m/s 平飞配平。`buildHIL` 编译并使用已配平的构型文件。
+
+| 构型 | 每机配平推力（N） | 公共舵角（rad） | 文件 SHA-256 |
+|---|---:|---:|---|
+| [三机](plants/flexible/data/case3.bin) | 0.332577391593 | 0.043317096028 | `c58b78a0351bb6a69bcaee0363feadf80f62339a7e1643037367502240e04b78` |
+| [五机](plants/flexible/data/case5.bin) | 0.332576056500 | 0.044222302117 | `1abbc33e05c387cd71bbab8ff356142d71b686256e0bb7490c5573f86db3eb16` |
+
 ### 在 Simulink 中运行
 
 先在 `tools/teensy_hitl` 目录执行 [buildHIL](buildHIL.m)。在 [initHIL.m](initHIL.m) 内选择下面的配置，然后运行该脚本并在打开的模型中点击 Run。
@@ -189,13 +287,22 @@ python scripts/run.py rc-check --plant flexible
 ```matlab
 hilCfg.Plant = 'flexible';
 hilCfg.ControlSource = 'script';
-hilCfg.TargetEndpoint = 'loopback';
-hilCfg.AutoStartMock = true;
-hilCfg.StopTime_s = 5;
+hilCfg.TargetEndpoint = 'sil';
+hilCfg.VirtualParamImport = true;  % 在 [13] 处修改，仅三机示例表
+hilCfg.StopTime_s = 24;
+hilCfg.ScenarioMode = 'pitch_step';
 hilCfg.GuidanceMode = 0;
 ```
 
-脚本会初始化对应机数的 case 文件和推力斜率。点击 Run 后将自动启动本地 Python 模拟器，使用配平 PWM。改变机数后重新构建。仅调整推力斜率、场景或时长时重新运行 initHIL 即可。
+脚本会初始化对应机数的 case 文件和推力斜率。上例使用三机“柔性1”空速闭环副本。五机需提供对应五份参数表，或关闭导入使用主代码默认参数。只检查对象在配平 PWM 下的响应时，改用 `loopback` 并关闭导入。改变机数后重新构建。仅调整推力斜率、场景或时长时重新运行 initHIL 即可。
+
+默认的 [俯仰阶跃](host/initialization/coflyRtBuildRadioScenario.m) 在第 6 秒和第 15 秒切换指令。三机参数表开启空速控制时，油门杆量同时改变目标空速。对比参数时保持各段时长和杆量一致，分别观察抬头与回落。
+
+| 时间 | 俯仰指令 | 油门杆量 | 目标空速 |
+|---|---:|---:|---:|
+| 0 至 6 秒 | 3° | 0.30 | 12.2 m/s |
+| 6 至 15 秒 | 5° | 0.35 | 12.9 m/s |
+| 15 至 24 秒 | 3° | 0.30 | 12.2 m/s |
 
 #### 怎样看曲线
 
@@ -274,7 +381,7 @@ foreach ($n in 3,5) {
 }
 ```
 
-MATLAB 仍负责原始 CSV 解析、机翼片条系数选择、尾翼系数、海平面密度、螺旋桨包线和风网格导出，提供同起点比较用的原始配平快照。三机 case 的 SHA-256 为 `2c331137bea2ec033c25fcf0702882327e917671aebd4604542bf5e8563f63e6`，五机为 `00fbd81d80663269526c53003f3c05a24058b6550ab1287398eb2e3bed768632`。原始工况文件是 cases 下的主翼片条气动系数、正文尾翼系数和动态工况统计三个 CSV。用 Initialization/wind_grid.mat 的两个轴和全量风值做对照，不将大网格作为日常静风回环依赖。七机入口 TonyAircraft7(4,5) 在 reference 中专门检查缺片条错误，缺 28 片时拒绝运行。五机支持离线和锁步回环。运行时无 MATLAB 动力学回调。
+MATLAB 仍负责原始 CSV 解析、机翼片条系数选择、尾翼系数、海平面密度、螺旋桨包线和风网格导出，提供同起点比较用的原始配平快照。历史基准使用原始刚度，三机 case 的 SHA-256 为 `2c331137bea2ec033c25fcf0702882327e917671aebd4604542bf5e8563f63e6`，五机为 `00fbd81d80663269526c53003f3c05a24058b6550ab1287398eb2e3bed768632`。当前构型见[主翼实测刚度](#主翼实测刚度)。原始工况文件是 cases 下的主翼片条气动系数、正文尾翼系数和动态工况统计三个 CSV。用 Initialization/wind_grid.mat 的两个轴和全量风值做对照，不将大网格作为日常静风回环依赖。七机入口 TonyAircraft7(4,5) 在 reference 中专门检查缺片条错误，缺 28 片时拒绝运行。五机支持离线和锁步回环。运行时无 MATLAB 动力学回调。
 
 数值文件均为小端 float64、MATLAB 列主序。case 的前十项依次为机数、节点数、梁数、密度、ρ、容差、迭代上限、配平推力 N、配平舵角 rad、10 m/s 推力上限 N。随后是节点坐标 m、局部矩阵、集中质量 kg、各梁的端点、长度、片条参数与节点号、端点变换、截面 M/C/D 以及初态和初始导数。精确顺序见 verification/tonyReference.m 的 put 和 cases/TonyAircraft.cpp 的 read。没有任何时间轨迹写入 case。
 
@@ -294,7 +401,7 @@ MATLAB 仍负责原始 CSV 解析、机翼片条系数选择、尾翼系数、�
 |FollowerForce、StaticForce、Engine|Equation::calculate、node 的 loads，随动力在节点局部系，静力从 NED 转回局部系，推力沿节点局部第二轴正向|
 |WindInput、Wind、AeroPatilNode|Terms/WindInput.h 的 at、apply 和 Terms/AeroPatilNode.cpp 的 Strip。先减阵风，基本气动用两端平均，舵面增量用指定节点。保留库中雅可比计算时再次平移速度评估点的语义|
 |TonyRealStep → GeneralizedAlphaIterator|Iterator/GeneralizedAlphaIterator.cpp 的 Stepper::step 和 Solver/BlockLU.cpp 的 Blocks::solve。迭代失败不提交，不复用旧数值分解|
-|SimLib 离散一阶惯性、物理限幅和观测|Actuator.h 的 Loop::advance、observe，Equation::observe，mex/flexible_mex.cpp 和 simulink/flexible_sfun.cpp|
+|执行机构响应和观测|[共同舵机动态](plants/servo_dynamics.h)、Actuator.h 的 Loop::advance、observe，Equation::observe，mex/flexible_mex.cpp 和 simulink/flexible_sfun.cpp|
 
 排除 TonyFlight 中指令、FCS、制导、PID、跟踪微分器、滑模、控制增益、控制分配、主动减载、舵面补偿及线性化替代求解。Params/InitParams 仅采用物理限制和时间常数。未用压力比例再次缩放舵面偏差。没有运行含控制器的 TonyFlight 闭环。
 
@@ -308,21 +415,15 @@ MATLAB 仍负责原始 CSV 解析、机翼片条系数选择、尾翼系数、�
 |x、dx|各 552 / 912|外部依次排列上述四段，dx 同序、单位再除秒。内部只将同节点姿态和位置并排，pack/unpack 双向转换|
 |物理输入|9 / 15 舵角，3 / 5 推力，三组 6×节点数|依次为绝对舵角 rad、推力 N、随动力、静力、阵风。重力 9.8 m/s² 已含在静力第三行。风场测试给局部第三分量加风速和 0.01 m/s|
 
-直通数值接口 `[obs,xd,ms]=flexible_mex(file,U,h)` 用 double 输入，每列按表中物理输入顺序展平，处于执行机构之后。每列输出对应一次步末，观测每节点 7 项使用 rad、rad/s、m/s。输入矩阵行数为 4×机数+18×节点数。PWM 回放接口 `[wire,last,ms]=flexible_mex(file,uint16(pwm),slope)` 接受 (5×机数)×N，返回含初始拍在内的 (7×机数)×(N+1) 和最终 [x;dx]。S-Function 只在 mdlUpdate 收到提交脉冲时推进，mdlOutputs 读当前值。相同 tick 重入无效，跨拍报错。状态、导数和执行机构每会话重新创建。
+直通数值接口 `[obs,xd,ms]=flexible_mex(file,U,h)` 用 double 输入，每列按表中物理输入顺序展平，处于执行机构之后。每列输出对应一次步末，观测每节点 7 项使用 rad、rad/s、m/s。输入矩阵行数为 4×机数+18×节点数。
+
+回放 SIL 或 bench 时，将 `out.surfaceInputLog.Data(1:CoFlyLockstepTrace.Completed,:).'` 作为 double 输入传给 `[wire,last,ms]=flexible_mex(file,inputs,slope)`，行数为 4×机数。uint16 的 5×机数行 PWM 接口只适用 mock 的固定标定。回放返回含初始拍的 (7×机数)×(N+1) 观测及最终 [x;dx]。S-Function 只在 mdlUpdate 收到提交脉冲时推进，mdlOutputs 读当前值。相同 tick 重入无效，跨拍报错。
 
 三机从左到右对应 B、A、C，结构坐标横向位置分别是 −1.5、0、1.5 m。MATLAB 节点 3、7、11 对应 C++ 索引 2、6、10。线上按 A、B、C 取 7、3、11。结构坐标右、前、上到机体系前、右、下的映射为 (y,x,−z)。逐机输出姿态 deg、机体系角速率 deg/s、扣除同节点风速后的速度模 m/s。三机总计 21 项，五机为 35 项。
 
-令 d 为各路 PWM 微秒数减 1500。三机配平公共舵角约 0.0393568593 rad，每机推力约 0.332587366 N。各舵增量先从度转成弧度，加配平偏置，限于 ±30°。这套假设只用于仿真。
+[舵面模型](#舵面角度与-pwm) 输出相对中立的目标偏转量。经过[舵机动态](#舵机动态)后，multibody 用实际偏转量计算气动力。flexible 将每机舵角重排为左副翼、升降舵、右副翼，叠加[公共配平角](#主翼实测刚度)得到气动模型所需的绝对角。因此中立指令对应零偏转，三机 flexible 的初始绝对舵角约为 2.482°。
 
-|固件每机顺序|flexible 每机顺序|增量|
-|---|---|---|
-|1 左副翼|1|−25d/400 度|
-|2 右副翼|3|+25d/400 度|
-|3 升降舵|2|+0.090909d 度|
-|4 油门|沿轴推力|slope × d N，默认 0.01 N/μs，按需指定 --thrust-slope|
-|5 方向舵|无|校验范围后忽略|
-
-10 m/s 台架数据按各供电工况插值得转速，以 Ct 拟合求推力并取最小值作为上限 5.16931604 N。仿真允许正负该值，负推力是数学包线。没有 PWM 到转速的实测标定。multibody 油门使用 0 到 1 的归一化值。SimLib 的单位延迟输出使区间 [k,k+1) 用当前执行机构位置，区间末按 a=exp(−0.002/0.02) 更新为 a×当前值+(1−a)×限幅目标。无反馈控制。长跑维持配平，扰动场景只验证短时开环。
+multibody 直接使用归一化油门。flexible 保留原推力增益，目标推力为配平推力加 `500 × slope × 归一化油门`，默认 slope 为 0.01 N/μs，推力上限为 5.16931604 N。该增益是仿真假设。
 
 ### 怎样判断一致
 
@@ -623,6 +724,139 @@ Python 返回确定性虚拟 PWM，无控制反馈。未验证真实控制算法
 </details>
 
 ## 实施记录
+
+### 2026-12-22 flexible 升降舵对齐 INDI
+
+仅更新柔性对象的升降舵，采用相对配平上下各 20°、30 ms 纯延迟、15 ms 时间常数及后向欧拉递推。主工作树生成的脚本与遥控模型均为 [12 24 20 20]，multibody 仍为 [12 24 15 30]。3/5 机正反满行程下，mock PWM 回放与直接角度回放的观测误差为零。第 16 拍末首次更新舵偏，第 17 拍末首次改变动力学观测。三机从原始 PWM 逐拍复算的最大升降舵误差小于 1e−12°，HITL 默认 PID 的前 8 秒离线回放与 Simulink 观测完全一致。
+
+**当前三机默认工况不能稳定跑完。** 正式 HITL 工作树的 PID 在约 8.33 秒时求解中止。保持当前参数和 6/15 秒切换的俯仰指令，在临时副本加载 flexible 分支 d6024ca 的控制律，分别设置增稳 PID / INDI。原升降舵与仅取消纯延迟的对照组均完成 24 秒，对齐后的两组均在指令第一次切换前出现增幅振荡，随后求解中止。下表为 A 机结果，时刻为最后成功推进的步数乘 2 ms。失稳后的大角度不作物理解释。
+
+|柔性对象升降舵|PID|INDI|
+|---|---|---|
+|原上偏 15°、下偏 30°，0 ms 纯延迟，20 ms 时间常数|完成，最后 1 秒峰峰值 0.006°|完成，最后 1 秒峰峰值 0.011°|
+|上、下各 20°，30 ms 纯延迟，15 ms 时间常数|8.322 s|8.422 s|
+|仅本机对照，上、下各 20°，0 ms 纯延迟，15 ms 时间常数|完成，最后 1 秒峰峰值 0.013°|完成，最后 1 秒峰峰值 0.013°|
+
+另用上次“柔性1”参数、旧 PWM 换算链和 1/4 秒阶跃复测，三机 INDI 在 3.744 秒后求解中止，PID 虽完成 30 秒也已发散。详情、每拍数据和日志见本机 runs/flexible-indi-actuator/。正式模型保留 30 ms 纯延迟。未修改控制律、正式参数表或实物飞控。
+
+### 2026-12-21 flexible 三机 24 秒俯仰阶跃
+
+`initHIL.m` 默认执行 `pitch_step`，时长 24 秒。正式例程与上次延长试验的初始观测和 8 路遥控输入逐拍对照一致。旧记录中第 1 秒和第 4 秒切换的俯仰试验沿用当时的时间表，不与本次结果混算。
+
+A、B、C 的 `Kp_pitch_rate` 保持试飞值 0.31512678，`Kd_pitch_rate` 保持 0.018。外环 `Kp_pitch_angle` 从 8 调至 7.35，`B_loop_pitch` 从 0.075 调至 0.08。内环 `Ki_pitch_rate` 从 0.30 调至 0.315，`Kff_pitch_rate` 从 0.02 调至 0。保留空速、滚转、舵机和对象参数。
+
+本机 SIL 从 `initHIL` 完成 12000 拍。三机导入掩码为 7，全部机载观测和舵面指令与选中的试验逐拍相同。三机平均俯仰角的抬头峰值从 5.423° 降至 5.336°，回落最低点从 2.557° 提高至 2.639°。以三机全部进入指令 ±0.2° 并保持到下一次切换或结束为准，抬头用时从 1.296 秒增加到 1.468 秒，回落用时从 1.260 秒增加到 1.452 秒。全程平均俯仰角的平均绝对误差从 0.223° 增至 0.230°。本次选择优先减小超调，未验证实物尾翼振动。曲线、CSV 和仿真输出保存在本机 `runs/flexible_tuning_20261221_111727/pitch_24s/`。
+
+### 三机参数表目录调整
+
+三机空速闭环参数表位于 `plants/flexible/params/{A,B,C}/params.cfg`。`initHIL.m` 的 [13] 只控制是否导入，目录由模型名决定。原始试飞表保留在 `host/parameters/20261120_flex1/`。
+
+### 2026-12-21 flexible 三机启用空速控制
+
+最初复制白鹿原“柔性1”的 A、B、C 参数表时，仅修改空速控制开关和 CRC32。每机 136 项，保留俯仰角速度积分上限 0.8 和模型推力斜率 0.01 N/μs。下述对照数据来自后续空速参数整定之前。
+
+用 `initHIL.m` 默认滚转阶跃运行 5000 拍，另跑俯仰阶跃 25000 拍。两次 SIL 会话三机均确认导入，掩码为 7。俯仰阶跃保持与前次相同的杆量，最后 5 秒 A 机平均空速由 18.98 降至 13.12 m/s，三机平均俯仰由 2.32° 提高至 2.98°。目标空速为 12.2 m/s。按[空速控制器](../../src/control/throttle_controller.cpp) 复算，积分项约在 10.52 秒达到 −0.3 下限，末段 A 机油门约 16.26%。未调整控制增益。对照曲线及 CSV 保存在本机 `runs/flex1_airspeed/`。
+
+### 2026-12-21 flexible 三机俯仰跟踪误差排查
+
+仅在本机 SIL 运行 `pitch_step`，舵机时间常数 20 ms，无纯延迟。滚转指令全程为 0°，1 秒时俯仰从 3° 增至 5°、油门从 30% 增至 35%，4 秒时恢复。各运行 50 秒，下表统计 45 至 50 秒的三机平均值。对照仅用临时副本或本次仿真设置，未改飞控和正式参数表。
+
+|设置|会话号|空速 (m/s)|俯仰角 (°)|指令减实测 (°)|
+|---|---:|---:|---:|---:|
+|柔性1 原参数|89307106|18.98|2.322|0.678|
+|柔性1 仅将各机 `i_limit_pitch_rate` 从 0.8 调至 1.6|2853162334|18.35|2.970|0.030|
+|柔性1 仅将 `FlexibleThrustSlope` 从 0.01 调至 0.002 N/μs|1367069441|9.62|2.981|0.019|
+|主代码默认参数|2362240529|18.86|2.401|0.599|
+
+按 [俯仰 PID](../../src/control/pitch_pid_controller.cpp) 和角速度滤波器从姿态及角速度日志复算，柔性1 原参数的 A、B、C 机分别约在 18.97、8.14、8.12 秒达到角速度误差积分上限 0.8 rad。末段积分项最多提供约 3.44° 升降舵上偏，实际平均上偏约 3.78°、4.01°、4.00°。剩余控制量依赖非零角度误差产生的目标角速度。推力映射在 10 m/s 配平推力上额外叠加了 30% 油门的 1.50 N，改变了工作点。两组临时设置仅用于定位原因，推力斜率仍需实测标定。本机图表和逐拍数据见 `runs/lag20-20261221/pitch_evidence.png` 和同名 CSV。
+
+### 2026-12-21 两种模型统一采用 20 ms 一阶惯性
+
+按旧版 flexible 的 0.02 s 时间常数，移除两种模型左右副翼和升降舵的纯延迟及指令队列。每个舵面独立保存一个实际偏角。保留 PWM 标定、舵面行程、配平角和推力动态。未改飞控控制律、参数表或 `initHIL.m`。旧版构建标记失效，需重新执行 `buildHIL`。
+
+本机已执行 `buildHIL`，三机脚本、遥控模型和遥控校准模型共 5 个均通过编译与代数环检查。21 路正负阶跃与连续一阶解析解在 2 ms 采样点的最大归一化误差小于 3.34×10⁻¹⁶。
+
+用主代码默认参数和“柔性1”参数分别运行三机 SIL。滚转工况于 1、4、7 秒切换到 +5°、−5°、0°。俯仰工况于 1 秒由 3° 增至 5°，油门由 30% 增至 35%，4 秒恢复。共 8 组，每组运行 10 秒、5000 拍。三机全部舵角与独立卷积计算的最大差小于 5.84×10⁻¹⁶ rad，油门通道检查通过，flexible 离线回放的观测差为 0。下表每列取对应工况 10 秒时的姿态，单位为度。
+
+|对象|参数|滚转阶跃末端 A / B / C|俯仰阶跃末端 A / B / C|
+|---|---|---|---|
+|multibody|默认|1.78 / 1.63 / 1.73|2.81 / 2.81 / 2.81|
+|multibody|柔性1|4.41 / −2.93 / 11.34|2.78 / 2.78 / 2.78|
+|flexible|默认|0.11 / 0.02 / 0.21|2.44 / 2.43 / 2.43|
+|flexible|柔性1|0.12 / 0.17 / 0.08|1.93 / 2.03 / 2.03|
+
+三机 multibody 共用一个俯仰角。导入“柔性1”后，multibody 左右机滚转仍有明显偏差，flexible 的俯仰在 10 秒时比指令低约 1°。仿真记录及曲线保存在本机 `runs/lag20-20261221/`。未接入实物飞控。
+
+将 flexible 的 4 组仿真延长到 20 秒，前 10 秒滚转和俯仰与短测逐拍一致。10 至 20 秒内，滚转角绝对值均小于 0.22°，默认参数下左右机仍有小幅反向振荡。俯仰阶跃在 20 秒时的 A / B / C 分别为默认参数 2.40° / 2.49° / 2.49°、“柔性1”参数 2.32° / 2.35° / 2.35°，均低于 3° 指令。
+
+### 2026-12-21 历史试验，30 ms 纯延迟与 15 ms 一阶惯性
+
+按《舵机动态模型与高速摄影试验报告》及用户指定值，两套对象均使用 30 ms 纯延迟和 15 ms 时间常数，替换多体直接使用目标角、柔性仅用 20 ms 一阶惯性的旧实现。两套模型均保持原先的静态行程、配平及油门响应。未改控制律、固件和实验参数。
+
+执行 buildHIL。21 路正负阶跃的最大归一化误差为 3.34×10⁻¹⁶ 以内。三机两种模型分别使用默认参数和“柔性1”各运行 5000 拍，舵面记录与独立卷积计算的最大差小于 1.5×10⁻¹⁵ rad。flexible 离线回放观测差为 0。1、4、5、7 机 multibody 及 5 机 flexible 各运行 600 拍，舵角与油门检查通过。
+
+三机 loopback 另跑 600 拍，multibody 和 flexible 均完成。舵角与独立计算的最大差分别为 8.68×10⁻¹⁸ rad 以内和 0，油门检查通过。以下滚转结果来自 SIL，未接入实体飞控。
+
+|三机模型|参数|会话号|10 秒滚转阶跃观察|
+|---|---|---:|---|
+|multibody|默认|777330355|末拍 A/B/C 为 1.90°、1.73°、1.84°|
+|multibody|柔性1|2207579564|末拍 A/B/C 为 4.51°、−2.77°、11.33°|
+|flexible|默认|1320787272|7.032 s 首次出现滚转绝对值超过 10°|
+|flexible|柔性1|3973170372|6.704 s 首次出现滚转绝对值超过 10°|
+
+在独立测试模块中保持相同工况与参数。时间常数 15 ms、纯延迟 0 ms 时，三机 flexible 默认和“柔性1”两组最大滚转绝对值分别为 5.98°、5.99°。纯延迟 30 ms、时间常数 20 ms 时，两组仍出现大幅振荡。对照表明这组闭环对延迟敏感。大角度阶段已远离配平工况，不将峰值解释为实机预测。
+
+时间常数固定为 15 ms 时，三机 flexible 使用“柔性1”参数进行俯仰阶跃。只给升降舵加 30 ms 纯延迟，7.806 s 首次有飞机俯仰低于 −10°。副翼和升降舵均加延迟时为 6.698 s。只延迟副翼或两者均不延迟时，10 s 内均未出现上述发散，结束时俯仰仍比 3° 指令低约 1°。曲线、CSV、仿真记录在本机 `runs/servo-20261221/`。
+
+### 2026-12-21 舵面行程与模型输入
+
+主机按各机通道标定逆算舵面指令，模型内置副翼 −12° 至 +24° 和升降舵 −15° 至 +30° 行程。保留 flexible 的配平角和一阶响应。未修改飞控主代码、参数表、SD 或 initHIL 中的设置。检查双向安装的 722 个三点 PWM 样本和两点模式，示例 1500/1300 μs 对应 −5°/+15°。重新运行 buildHIL，所有支持机数的 14 个脚本及遥控模型都包含 Surface_angles。
+
+三机 `roll_step` 每组 5000 拍，按原始 PWM 和通道参数逐点复算的模型输入最大误差为 0。flexible 的舵机一阶递推最大误差为 3.56×10⁻¹⁵° 以内，用模型输入离线回放的观测差为 0。下表为 10 秒末各机滚转角，单位为度。仿真曲线、CSV 和记录保存在本机 `runs/angles-20261221/`。
+
+|对象|参数|会话号|A|B|C|
+|---|---|---:|---:|---:|---:|
+|multibody|默认|1835762145|1.687|1.545|1.647|
+|multibody|柔性1|3620833957|4.317|−3.110|11.371|
+|flexible|默认|3456722968|0.113|0.019|0.210|
+|flexible|柔性1|2469712206|0.121|0.166|0.077|
+
+两种对象三机 mock 及 1、4、5、7 机 multibody 和 5 机 flexible 的 SIL 短测均完成 600 拍，逐拍检查角度和油门通过。只验证了本机仿真。下方 12 月 17 日记录采用旧的标称 PWM 换算。
+
+### 2026-12-17 本机 SIL 闭环
+
+在 HITL 主工作树使用 MATLAB R2025b、MinGW64 和 Python 3.13 执行 `buildHIL`。编译 43 个 C++ 源文件（含桌面入口），生成三机独立 DLL。三机脚本、遥控和标定共 5 个模型通过构建检查。为隔离硬件驱动，在 radio_comm、sensor_processing 和 debug_print 中增加 SIL 条件编译。三个文件在 teensy41、teensy41_hil 两个环境下均通过 ARM 语法检查。未生成固件、连接实板、写 SD 或修改 Tony 原工程及依赖。
+
+实测 `script/roll_step`，10 秒，2 ms 一拍。四组均为 5000 拍，每机计算、提交各 5000 次，退出掩码 7，无协议错误。启用导入时每机返回 27 个分片应答，参数确认掩码 7。下表取模型 10 s 终态，单位为度。曲线和采样值见本机 `runs/sil-roll-20261217/roll.png` 和 `roll.csv`。
+
+|对象|参数|会话号|A|B|C|
+|---|---|---:|---:|---:|---:|
+|multibody|默认|3275668991|1.317|1.286|1.286|
+|multibody|柔性1|2045292786|−0.394|−9.480|9.037|
+|flexible|默认|2813305670|0.186|−3.854|4.202|
+|flexible|柔性1|919874861|0.052|−0.036|0.141|
+
+flexible 默认参数下外侧机出现持续振荡，最后 1 秒 B 机滚转在 −5.76° 至 6.51° 之间。改用柔性1后 B 机在 −0.044° 至 −0.021° 之间。multibody 导入同一组表时左右机存在明显滚转差异。上述数据只对应这次仿真工况。
+
+保持三机 flexible 模型打开，依次开启和关闭参数导入，分别再运行 5000 拍。两次的全部 PWM 和观测值与各自独立运行的记录逐点相同。
+
+保留主宏为 3，在临时源码副本和 `runs/sil-count-<机数>-20261217/` 头文件快照上验证其他机数。multibody 1、4、5、7 机及 flexible 5 机均运行 600 拍，每机计算次数和对象推进步数一致，全机确认结束。三机 mock 另测 600 拍通过。
+
+### 2026-12-17 flexible 主翼实测刚度与重新配平
+
+将三机 12 个、五机 20 个主翼梁单元的 EIy、GJ、EIz 从 10、5、50 更新为 40、70、200 N·m²。仅离线配平将迭代容差收紧到 1e-12，运行时仍为 1e-9。三机和五机分别迭代 4 和 5 次，完整方程残差无穷范数分别为 1.40e-15 和 1.35e-15。已重新编译 flexible_mex 和 flexible_sfun。两种构型均通过 flexible_mex 的 2500 步中立 PWM 平飞检查和 100 步首舵微扰检查。未接入实板，未修改 Tony 原工程或依赖库。
+
+### 2026-12-16 虚拟参数经有线 UDP 按会话导入
+
+有线网卡 192.168.10.1 上三板均回复 HELLO 并确认 ABORT，固件 0x26102804 的标志值均为 7，未报告载入 SD 表或支持网口导入。未向旧固件发送参数或启动控制。主机通信 MEX 在临时目录编译，Simulink 三机回环逐字节核对 3333、3336、3335 字节，10 拍提交与推进，参数确认与退出掩码均为 7。ARM 语法检查通过。使用参数注册表的模拟存储运行板端代码，三机均通过重复分片、正常退出、断线、超时、CRC 错误、不完整传输、冲突分片和关闭导入检查。B 表中的机间命令调试开关按 HIL 约定在 RAM 中关闭。尚未在更新固件后的实板上验证导入、闭环和 SD 文件不变性。
+
+### 2026-12-16 滚转曲线排查与试验参数导入
+
+旧版脚本默认使用 bench，当时默认使用 loopback。会话 812653273 的 5000 拍共 75000 个 PWM 值与 Python preset 全部一致。A、B、C 末次送入协议的滚转角为 66.16°、51.93°、79.96°。这一运行只能反映预设输入下的多体响应。初始化增加回环提示和 `[13]` 参数表入口。MATLAB 读取“柔性1”三份表，每份 136 项，CRC32 均通过。未重新编译或运行实板。
+
+### 2026-12-16 主机编译进度
+
+使用 [compileHILMex.m](scripts/compileHILMex.m) 汇总编译任务并显示百分比、已完成数、总数和当前模块。通过 `mex -silent` 隐藏重复的编译器与成功提示，保留警告和错误。本次未重新编译或测试。
 
 ### 2026-12-16 精简主机构建
 

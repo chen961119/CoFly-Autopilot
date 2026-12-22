@@ -63,23 +63,24 @@ else
     logs={'wireLog','diagLog','xLog'};
 end
 add_block('built-in/S-Function',[m '/' block],'FunctionName',sfun,...
-    'Parameters',param,'Position',[715 100 835 260],...
+    'Parameters',param,'Position',[851 100 973 224],...
     'BackgroundColor','[0.780, 0.930, 0.840]','AttributesFormatString',sprintf('%d states',dim));
 from(m,ids,235,116,'feedback');
 connect(m,'feedback/1',[copy '/1']);
 connect(m,'Radio_at_2ms/1',[copy '/2']);
-connect(m,[copy '/1'],[block '/1'],'PWM');
+plantInput=addSurfaceModel(m,n,false,flexible);
+connect(m,plantInput,[block '/1'],'Surface_rad_and_throttle');
 connect(m,[copy '/2'],[block '/2']);
 tag(m,[copy '/3'],'UDP',495,253);
 tag(m,'Radio_at_2ms/1','RC',260,253);
 tag(m,[copy '/1'],'PWM',595,294);
 for k=1:numel(tags)
-    tag(m,[block '/' num2str(k)],tags{k},900,116+32*(k-1))
+    tag(m,[block '/' num2str(k)],tags{k},982,110+25*(k-1))
 end
 logs=[logs {'transportLog','radioLog','pwmLog'}];
 tags=[tags {'UDP','RC','PWM'}];
 for k=1:numel(logs)
-    x=1015+205*floor((k-1)/4); y=121+45*mod(k-1,4);
+    x=1070+205*floor((k-1)/4); y=121+45*mod(k-1,4);
     name=logs{k};
     f=['log_' name];from(m,tags{k},x,y,f);
     add_block('built-in/ToWorkspace',[m '/' name],'VariableName',name,...

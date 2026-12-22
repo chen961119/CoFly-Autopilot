@@ -9,6 +9,8 @@ class Backend {
 public:
   virtual ~Backend()=default;
   virtual void describe(uint8_t helloAck[64])=0;
+  virtual uint16_t importChunk(const Decoded&){return 1;}
+  virtual bool importPending()const{return false;}
   virtual bool canStartSession()const{return true;} // 配置保存屏障；主机纯协议后端默认不受硬件配置影响。
   virtual void beginQuiescence()=0; virtual bool quiescent(uint32_t nowMs)=0;
   virtual void resetControl()=0;

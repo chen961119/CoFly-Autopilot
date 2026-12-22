@@ -9,6 +9,7 @@
 #include "hil/hil_output.h"
 #include "parameters/control_parameters.h"
 #include "hil/hil_protocol.h"
+#include "hil/hil_virtual_params.h"
 #include "parameters/parameter_registry.h"
 #include "config/aircraft_config.h"
 #include "interaircraft_comm/interaircraft_comm.h"
@@ -32,7 +33,14 @@ void hilDescribeProfile(uint8_t p[64]){
   Hil::put32(p+12,aircraftCount());/* reserved at +16, zeroed above */Hil::put32(p+20,HilConfig::Firmware);
   uint32_t flags=(hilProfileReady()?1u:0u)|2u|(report.loadedEEPROM?4u:0u)|(report.loadedSD?8u:0u)|
     (report.needsMigration?16u:0u)|(explicitIdentity?32u:0u);
-  Hil::put32(p+24,flags);
+  // 高位描述通道方向与映射模式，供主机将实机 PWM 换算为模型的标称输入。
+  const int rev[]={pwm_channel1_rev,pwm_channel2_rev,pwm_channel3_rev,pwm_channel4_rev,pwm_channel5_rev};
+  const int mode[]={pwm_channel1_mode,pwm_channel2_mode,pwm_channel3_mode,pwm_channel4_mode,pwm_channel5_mode};
+  for(unsigned i=0;i<5;++i){
+    if(rev[i]<0)flags|=1u<<(8+i);
+    if(mode[i])flags|=1u<<(16+i);
+  }
+  Hil::put32(p+24,flags|Hil::VirtualSupported|(Hil::parametersActive()?Hil::VirtualActive:0u));
   Hil::put32(p+28,uint32_t(aircraftId()));uint16_t low[5]{},high[5]{},locked[5]{};hilPwmContract(low,high,locked);
   for(unsigned i=0;i<5;++i){Hil::put16(p+32+2*i,low[i]);Hil::put16(p+42+2*i,high[i]);Hil::put16(p+52+2*i,locked[i]);}
 }

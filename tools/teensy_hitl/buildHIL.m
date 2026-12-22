@@ -21,7 +21,8 @@ for lang={'C','C++'}
     assert(~isempty(cc),'CoFly:Compiler','缺少 %s 编译器，请安装支持的编译器并运行 mex -setup %s。',lang{1},lang{1})
     fprintf('  %s  %s\n',lang{1},cc(1).Name)
 end
-coflyPython();
+python=coflyPython();
+compiler=cc(1).Details.CompilerExecutable;
 out=fullfile(root,'build');
 if ~isfolder(out), mkdir(out); end
 work=fullfile(root,'_work');
@@ -31,14 +32,20 @@ active=find_system('SearchDepth',0,'Type','block_diagram');
 assert(~any(startsWith(active,{'CoFly_multibody_','CoFly_flexible_'})|strcmp(active,'Test_RC_Joystick')),...
     'CoFly:ModelOpen','请先保存并关闭打开的 HITL 模型再构建。')
 % 编译只使用本次新建的对象文件。不要清空其他工程的 MEX 或关闭用户窗口。
-clear cofly_rt_lockstep_sfun multibody_mex multibody_sfun fleet_sfun flexible_mex flexible_sfun
+clear cofly_rt_lockstep_sfun surface_sfun servo_sfun multibody_mex multibody_sfun fleet_sfun flexible_mex flexible_sfun
 cd(obj)
-fprintf('[2/4] 编译 UDP 通信模块\n')
-mex('-R2018a','-O',['-I' fullfile(matlabroot,'simulink','include')],'-outdir',out,...
-    fullfile(root,'host','protocol','runtime','cofly_rt_lockstep_sfun.c'));
+fprintf('[2/4] 编译 UDP 通信、舵面换算模块和 SIL 本机飞控\n')
+udp.name='UDP/舵面';
+udp.args={'-R2018a','-O',['-I' fullfile(matlabroot,'simulink','include')]};
+udp.sources=[];
+udp.targets={fullfile(root,'host','protocol','runtime','cofly_rt_lockstep_sfun.c'),...
+    fullfile(root,'plants','surface_sfun.c'),...
+    fullfile(root,'plants','multibody','cpp','simulink','servo_sfun.c')};
+compileHILMex(out,udp)
+status=system(sprintf('"%s" -B "%s" "%s"',python,fullfile(root,'host','sil','build.py'),compiler),'-echo');
+assert(status==0,'CoFly:SILBuild','本机 SIL 编译失败，请检查上方 C++ 编译器输出。')
 fprintf('[3/4] 编译 multibody 和 flexible 动力学模型\n')
-buildMultibody()
-buildFlexible()
+compileHILMex(out,buildMultibody(),buildFlexible())
 cd(original)
 rehash
 assert(count==coflyAircraftCount(),'CoFly:CountChanged','构建过程中机数已改变，请重新运行 buildHIL。')

@@ -11,7 +11,9 @@ constexpr size_t HeaderBytes=17, MaxPayload=128, MaxFrame=HeaderBytes+MaxPayload
 constexpr uint32_t NoStep=0xffffffffu;
 enum class Message:uint8_t { Hello=1, HelloAck=2, Prepare=3, Prepared=4,
   Phase=5, PhaseAck=6, Run=7, Result=8, Error=9, Abort=10, Aborted=11,
-  Quiesce=12, Quiesced=13, Commit=14, Committed=15 };
+  Quiesce=12, Quiesced=13, Commit=14, Committed=15, ParamChunk=16, ParamAck=17 };
+constexpr uint32_t VirtualSupported=64, VirtualActive=128;
+constexpr size_t ParamChunkBytes=124, MaxParamBytes=16384;
 enum class Action:uint8_t { ArmUp=1, TxUp=2, VerifyUp=3, ArmDown=4, TxDown=5, VerifyDown=6 };
 enum class Error:uint16_t { None=0, Header=1, Contract=2, Session=3, Order=4,
   Conflict=5, Input=6, Serial=7, Control=8, Timeout=9, Busy=10, CacheFull=11, Profile=12 };

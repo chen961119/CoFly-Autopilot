@@ -68,6 +68,15 @@ bool Session::receive(const Frame&request,uint32_t stamp,Frame&out){
   if(d.session!=session||stage==Stage::Idle)return errorFrame(out,nodeId,d.session,d.step,Error::Session,0,stage);
   lastActivity=stamp;
   if(stage==Stage::Failed)return errorFrame(out,nodeId,session,d.step,Error::Order,0,stage);
+  // 分片用文件偏移作序号，不占用控制拍缓存。进入静默阶段后忽略迟到的分片。
+  if(d.type==Message::ParamChunk){
+    if(stage!=Stage::NeedQuiet||pending)return false;
+    if(d.length!=MaxPayload)return fail(Error::Contract,d.length,d.step,out);
+    const uint16_t reason=io.importChunk(d);
+    if(reason)return fail(Error::Profile,reason,d.step,out);
+    uint8_t ack[64]{};io.describe(ack);
+    return encode(out,Message::ParamAck,nodeId,0,session,d.step,ack,sizeof(ack));
+  }
   if(pending)return fail(Error::Order,action,d.step,out);
   if(d.type==Message::Prepare&&stage==Stage::Ready&&d.step==expected&&current!=expected){
     for(unsigned i=0;i<StepCacheSize;++i){previous[i]=now[i];now[i]=Cache{};}current=expected;
@@ -75,7 +84,7 @@ bool Session::receive(const Frame&request,uint32_t stamp,Frame&out){
   Cache*c=reserve(d,request);if(!c)return fail(Error::CacheFull,0,d.step,out);
   auto deny=[&](Error e,uint16_t detail=0){bool ready=fail(e,detail,d.step,out);c->reply=out;c->ready=true;return ready;};
   if(d.type==Message::Quiesce){
-    if(d.length||d.step!=NoStep||stage!=Stage::NeedQuiet)return deny(Error::Order);
+    if(d.length||d.step!=NoStep||stage!=Stage::NeedQuiet||io.importPending())return deny(Error::Order);
     pending=c;pendingQuiet=true;pendingStarted=stamp;io.beginQuiescence();return false;
   }
   if(d.step!=expected||d.step==NoStep)return deny(Error::Order);

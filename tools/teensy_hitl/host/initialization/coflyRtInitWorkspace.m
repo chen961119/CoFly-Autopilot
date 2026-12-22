@@ -6,7 +6,7 @@ function [vars, modelName, scenarioSpec] = coflyRtInitWorkspace(cfg, prepareOnly
 %     1. 校验 MATLAB、Windows x64 平台与本包 build/ 下的相关 MEX；
 %     2. 添加本包搜索路径并检查是否有旧版同名模型处于打开状态；
 %     3. 按对象准备多体配平变量或 Flexible 对应构型和配平点附近的油门增益；
-%     4. 配置目标网络端点（'bench' Teensy 台架，或 'loopback' 本机回环测试）；
+%     4. 配置目标网络端点（'bench' 实物、'sil' 本机飞控或 'loopback' 通信测试）；
 %     5. 生成基础工作区控制变量 CL_RT_* 与遥控校准变量 CL_RC_*；
 %     6. 将变量写入模型工作区与基础工作区，并可选自动打开对应 Simulink 模型。
 
@@ -42,9 +42,13 @@ defaults = struct( ...
     'OpenModel',                   false, ...
     'Verbose',                     true, ...
     'CustomScenario',              [], ...
+    'VirtualParamImport',          false, ...
     'RC',                          rtCfg.RC ...
 );
 
+if isfield(cfg,'ScenarioMode') && strcmpi(strtrim(cfg.ScenarioMode),'pitch_step')
+    defaults.StopTime_s = 24.0;
+end
 defaultNames = fieldnames(defaults);
 for k = 1:numel(defaultNames)
     fn = defaultNames{k};
@@ -69,9 +73,9 @@ assert(ismember(controlSource, {'script', 'rc_joystick', 'rc_test'}), ...
     'ControlSource 仅支持 ''script'' | ''rc_joystick'' | ''rc_test''。');
 
 endpointMode = lower(strtrim(char(cfg.TargetEndpoint)));
-assert(ismember(endpointMode, {'bench', 'loopback'}), ...
+assert(ismember(endpointMode, {'bench', 'sil', 'loopback'}), ...
     'CoFlyRT:InvalidEndpoint', ...
-    'TargetEndpoint 仅支持 ''bench''（实物板端）或 ''loopback''（本机模拟板端）。');
+    'TargetEndpoint 仅支持 ''bench''、''sil'' 或 ''loopback''。');
 
 validateattributes(cfg.StopTime_s, {'double'}, {'real', 'finite', 'scalar', 'positive'});
 dt = rtCfg.HilStep_s;
@@ -124,6 +128,12 @@ Simulink.fileGenControl('set', ...
 buildDir = fullfile(pkgRoot, 'build');
 plantDir = fullfile(pkgRoot, 'plants','multibody','plant');
 assert(isfolder(buildDir),'CoFlyRT:BuildRequired','尚未构建主机模块，请先运行 buildHIL。')
+if strcmp(endpointMode,'sil') && ~strcmp(controlSource,'rc_test')
+    for board=1:n
+        assert(isfile(fullfile(buildDir,'sil',sprintf('n%d',n),sprintf('node_%d.dll',board))),...
+            'CoFlyRT:BuildRequired','缺少 %d 机 SIL 模块，请先运行 buildHIL。',n)
+    end
+end
 addpath(plantDir, buildDir, fullfile(pkgRoot, 'host','interfaces'), fullfile(pkgRoot, 'host','initialization'), pkgRoot, '-begin');
 
 flexible=strcmp(plant,'flexible') && ~strcmp(controlSource,'rc_test');
@@ -141,6 +151,8 @@ else
         requiredMex={'cofly_rt_lockstep_sfun','fleet_sfun'};
     end
 end
+if ~strcmp(controlSource,'rc_test'),requiredMex{end+1}='surface_sfun';end
+if ~strcmp(controlSource,'rc_test') && ~flexible,requiredMex{end+1}='servo_sfun';end
 for k = 1:numel(requiredMex)
     mName = requiredMex{k};
     expectedPath = fullfile(buildDir, [mName '.' mexext]);
@@ -159,8 +171,10 @@ if ~prepareOnly
     assert(isfile(stamp) && isfile(modelPath),'CoFlyRT:BuildRequired',...
         '缺少 %d 机 %s 的构建产物，请先运行 buildHIL。',n,plant)
     data=load(stamp,'info');
-    assert(data.info.count==n && strcmp(data.info.release,version('-release')) && ...
-        ismember(modelName,data.info.models),'CoFlyRT:BuildRequired','机数或 MATLAB 版本不匹配，请重新运行 buildHIL。')
+    assert(isfield(data.info,'surfaceInput') && data.info.surfaceInput==3 && ...
+        (~flexible || (isfield(data.info,'flexibleElevator') && data.info.flexibleElevator==1)) && ...
+        data.info.count==n && strcmp(data.info.release,version('-release')) && ...
+        ismember(modelName,data.info.models),'CoFlyRT:BuildRequired','舵面接口、机数或 MATLAB 版本不匹配，请重新运行 buildHIL。')
     if bdIsLoaded(modelName)
         assert(strcmpi(get_param(modelName,'FileName'),modelPath),'CoFlyRT:ModelConflict',...
             '已有另一份同名模型，请先保存并关闭 %s。',modelName)
@@ -186,6 +200,15 @@ vars.CL_RT_GuidanceMode    = double(cfg.GuidanceMode);
 vars.CL_RT_AutoSaveLog     = logical(cfg.AutoSaveLog);
 vars.CL_RT_PkgRoot         = pkgRoot;
 vars.CL_RT_EndpointMode    = endpointMode;
+vars.CL_RT_FlightParams    = struct();
+vars.CL_RT_VirtualFiles    = uint8([]);
+validateattributes(cfg.VirtualParamImport,{'logical'},{'scalar'})
+if cfg.VirtualParamImport && ~strcmp(controlSource,'rc_test')
+    assert(~strcmp(endpointMode,'loopback'),'CoFlyRT:VirtualEndpoint',...
+        '虚拟参数导入需要 sil 或 bench。loopback 仅返回预设 PWM。')
+    paramsDir=fullfile(pkgRoot,'plants',plant,'params');
+    [vars.CL_RT_FlightParams,vars.CL_RT_VirtualFiles]=coflyReadFlightParams(paramsDir,n);
+end
 
 % 与 Test_RC_Joystick.slx 完全兼容的遥控器校准变量
 vars.CL_RC_AxisMap     = reshape(double(cfg.RC.AxisMap), 8, 1);
@@ -247,7 +270,18 @@ if ~strcmp(controlSource, 'rc_test')
         net = rtCfg.Loopback;
     end
     updateUdpEndpoints(modelName, net);
-    if cfg.AutoStartMock && strcmp(endpointMode,'loopback')
+    % 每次初始化显式设置，避免上次临时参数在关闭开关后继续生效。
+    codec=[modelName '/UDP_transaction_at_2ms/CoFly V2 encode and decode MEX'];
+    args='CL_RT_SessionId, CL_RT_TickCount, CL_RT_Step_s, CL_RT_RecordRawPackets';
+    if cfg.VirtualParamImport
+        args=sprintf('%s, %d, CL_RT_Count, CL_RT_VirtualFiles',args,flexible || n~=3);
+    elseif n~=3
+        args=sprintf('%s, 1, %d',args,n);
+    elseif flexible
+        args=[args ', 1'];
+    end
+    setIfDifferent(codec,'Parameters',args)
+    if strcmp(endpointMode,'sil') || (cfg.AutoStartMock && strcmp(endpointMode,'loopback'))
         setIfDifferent(modelName,'StartFcn','coflyLoopback(''start'',bdroot);')
         setIfDifferent(modelName,'StopFcn','coflyLoopback(''stop'',bdroot);coflyRtHilStopSummary(bdroot);')
     else
@@ -309,7 +343,19 @@ if cfg.Verbose
             vars.CL_RT_RecordRawPackets);
         fprintf('网络端点 (%s): PC=%s:%d <-> Boards=%s:%d\n', ...
             endpointMode, net.PC, net.PwmPort, strjoin(net.Boards,'/'), net.BoardPort);
-        if cfg.AutoStartMock && strcmp(endpointMode,'loopback')
+        if ~isempty(fieldnames(vars.CL_RT_FlightParams))
+            fprintf('虚拟参数导入 : 开，Run 时向 %d 块飞控分发，仅本次 RAM 有效。%s\n',n,paramsDir)
+            fprintf('HIL 固件始终关闭 usb_commandlink_debug 和 usb_sensorlink_debug。\n')
+        elseif strcmp(endpointMode,'bench')
+            fprintf('虚拟参数导入 : 关，使用各板自身的参数。\n')
+        end
+        if strcmp(endpointMode,'sil')
+            if ~cfg.VirtualParamImport
+                fprintf('虚拟参数导入 : 关，使用主代码编译时默认参数。\n')
+            end
+            fprintf('下一步操作   : 点击绿色 Run，自动启动和停止 %d 个本机 C++ 飞控实例。\n',n)
+        elseif cfg.AutoStartMock && strcmp(endpointMode,'loopback')
+            fprintf('注意：Python 回环使用预设 PWM，不运行飞控控制律。判断滚转跟踪请使用 sil 或 bench。\n')
             fprintf('下一步操作   : 点击绿色 Run，将自动启动和停止 Python 模拟器。\n')
         else
             fprintf('下一步操作   : 确认对端就绪后点击绿色 Run。\n')

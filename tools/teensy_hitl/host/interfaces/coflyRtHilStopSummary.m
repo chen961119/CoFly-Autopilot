@@ -29,6 +29,14 @@ try
 
     fprintf('\n=================== CoFly 实时 HIL 运行结果摘要 ===================\n');
     fprintf('模型名称     : %s\n', char(modelName));
+    endpoint='unknown';
+    if evalin('base','exist(''CL_RT_EndpointMode'',''var'')')
+        endpoint=evalin('base','CL_RT_EndpointMode');
+    end
+    fprintf('网络端点     : %s\n',endpoint)
+    if isfield(tr,'VirtualParamMask') && tr.VirtualParamMask
+        fprintf('虚拟参数确认 : %d（%d 表示全部飞控确认）\n',tr.VirtualParamMask,2^count-1)
+    end
     fprintf('协议会话号   : %u (0x%08X)\n', uint32(tr.Session), uint32(tr.Session));
     fprintf('完成拍数     : %d / %d（Plant推进 %d 步）\n', nDone, nTarget, nPlant);
     fprintf('退出 / 异常  : ABORT掩码=%d (%d=全确认) | 丢弃=%d | 重复=%d\n', ...
@@ -99,6 +107,10 @@ try
         savePath = fullfile(runsDir, sprintf('rt_run_%s_sid%u.mat', stamp, uint32(tr.Session)));
         saveStruct = struct();
         saveStruct.ModelName = char(modelName);
+        saveStruct.Endpoint = endpoint;
+        if evalin('base','exist(''CL_RT_FlightParams'',''var'')')
+            saveStruct.FlightParams = evalin('base','CL_RT_FlightParams');
+        end
         saveStruct.Trace = tr;
         if flexible
             saveStruct.FinalWire = wireLast;
