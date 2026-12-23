@@ -16,7 +16,7 @@ bool queueDiagnosticOutput(const char *text, size_t length);
 // EEPROM edits require lock; SD edits and saves are allowed locked or unlocked.
 bool saveParameterValue(const char *name, double value);
 // Force queued writes before explicit reboot; false blocks reset.
-// Both media can be flushed regardless of flight lock state.
+// Disabled SD persistence skips the SD flush and leaves EEPROM independent.
 bool flushParameterWrites();
 bool parameterWritesPending();
 // Latched immediately after changing any reboot-effective parameter in RAM.
@@ -27,6 +27,8 @@ bool saveImuCalibrationParameters(const float *offsets);
 // Parse/validate all CH1-4 MIN/MAX/TRIM/REV values; persist one SD snapshot
 // before applying to RAM. Failure leaves the live radio parameters unchanged.
 bool saveRadioCalibrationParameters(const char *const *values);
+// Returns a protocol error code or nullptr on success (RAM only when SD saving is disabled).
+const char *saveRadioTuning(char *const *fields, char *const *levels = nullptr);
 
 struct HilParameterInitReport {
   bool registryValid = false, ready = false;

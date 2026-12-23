@@ -14,6 +14,7 @@ from station_protocol import MODES, decode_fields
 from wing_geometry import ORDERS, configuration_ready, aircraft_attitudes, wing_surfaces, project_wing
 from auto_connect import FlightControllerDetector
 from radio_calibration import RadioCalibrationDialog
+from radio_tuning import RadioTuningPanel
 from terminal_filter import AutomaticQueryFilter
 from sd_files import SdFileDialog
 
@@ -63,6 +64,7 @@ class GroundStation(ParameterConsole):
         self.last_configuration = 0
         self.config_supported = True
         self.auto_probe = True
+        self.parameter_read_connection = None
         self.page = "飞行"
         self.metric_vars = {}
         self.action_buttons = []
@@ -266,17 +268,28 @@ class GroundStation(ParameterConsole):
         self.calibration_radio_button.pack(anchor="w", pady=8)
 
     def _build_radio(self):
-        page = self.pages["遥控器"]
-        self._heading(page, "遥控器", "八路输入统一归一化至 [-1,1]，油门最低为 -1；CH5–8 为辅助1–4。")
+        outer = self.pages["遥控器"]
+        self.radio_scroll = tk.Canvas(outer, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(outer, orient="vertical", command=self.radio_scroll.yview)
+        scrollbar.pack(side="right", fill="y")
+        self.radio_scroll.pack(side="left", fill="both", expand=True)
+        self.radio_scroll.configure(yscrollcommand=scrollbar.set)
+        page = ttk.Frame(self.radio_scroll)
+        window = self.radio_scroll.create_window(0, 0, window=page, anchor="nw")
+        self.radio_scroll.bind("<Configure>", lambda e: self.radio_scroll.itemconfigure(window, width=e.width))
+        page.bind("<Configure>", lambda _: self.radio_scroll.configure(scrollregion=self.radio_scroll.bbox("all")))
+        self._heading(page, "遥控器", "CH5–8 可自由映射。主机飞行模式由 flight_mode 决定，0 手动，1 增稳。")
+        head = ttk.Frame(page)
+        head.pack(fill="x", pady=(0, 6))
         self.radio_label = tk.StringVar(value="接收机：未识别")
-        ttk.Label(page, textvariable=self.radio_label).pack(anchor="w", pady=8)
-        self.radio_calibrate_button = ttk.Button(page, text="校准遥控器", command=self._calibrate_radio, state="disabled")
-        self.radio_calibrate_button.pack(anchor="w", pady=8)
+        ttk.Label(head, textvariable=self.radio_label).pack(side="left")
+        self.radio_calibrate_button = ttk.Button(head, text="校准遥控器", command=self._calibrate_radio, state="disabled")
+        self.radio_calibrate_button.pack(side="right")
         self.rc_bars = []
         self.rc_normalized = []
         for index, name in enumerate(("滚转", "俯仰", "油门", "偏航", "辅助1", "辅助2", "辅助3", "辅助4"), 1):
             row = ttk.Frame(page)
-            row.pack(fill="x", pady=5)
+            row.pack(fill="x", pady=2)
             ttk.Label(row, text=f"CH{index}  {name}", width=16).pack(side="left")
             bar = ttk.Progressbar(row, maximum=1000)
             bar.pack(side="left", fill="x", expand=True, padx=16)
@@ -286,6 +299,8 @@ class GroundStation(ParameterConsole):
             ttk.Label(row, textvariable=normalized, width=9).pack(side="right")
             self.rc_normalized.append(normalized)
             self.rc_bars.append(bar)
+        self.radio_tuning = RadioTuningPanel(page, self)
+
     def _build_settings(self):
         page = self.pages["应用设置"]
         self._heading(page, "应用设置", "配色、字体大小与自动连接选项，设置自动保存到本机。")
@@ -398,6 +413,7 @@ class GroundStation(ParameterConsole):
         self.terminal.configure(background=panel, foreground=fg, insertbackground=fg, font=("Consolas", size))
         self.root.configure(background=bg)
         self.flight_scroll.configure(background=bg)
+        self.radio_scroll.configure(background=bg)
         self.attitude_columns = 0
         self._layout_attitude_cards(self.flight_scroll.winfo_width())
         self._draw_horizon()
@@ -420,6 +436,8 @@ class GroundStation(ParameterConsole):
         if hasattr(self, "parameter_read"):
             polling = self.gcs_pending is not None and self.gcs_pending["verb"] in ("DATA", "CONFIG")
             idle = self.connected and self.pending is None and (self.gcs_pending is None or polling) and self.file_import is None and self.radio_calibration is None and self.sensor_calibration is None and self.deferred_action is None and self.sd_browser is None and not self.reset_confirmation
+            mapping = self.gcs_pending is not None and self.gcs_pending["verb"] == "RC_MAP"
+            self.radio_tuning.refresh(idle or mapping)
             self.radio_calibrate_button.configure(state="normal" if idle and self.caps.get("radio_calibration") == "SUPPORTED" and self.caps.get("radio") != "DISABLED" else "disabled")
             self.calibration_radio_button.configure(state=self.radio_calibrate_button.cget("state"))
             self.read_button.configure(state="normal" if idle else "disabled")
@@ -456,6 +474,9 @@ class GroundStation(ParameterConsole):
             return
         if (not self.connected or self.pending or self.gcs_pending or self.file_import is not None
                 or self.radio_calibration or self.sensor_calibration or self.sd_browser):
+            return
+        if self.data.get("sd_param_save") == 0:
+            self.status.set("SD 参数保存已关闭，请先将 sd_param_save_enabled 设为 1 再恢复默认值")
             return
         if self.caps.get("param_reset_sd") != "1":
             self.status.set("当前固件不支持恢复 SD 默认参数，请更新飞控固件后重新识别")
@@ -498,6 +519,8 @@ class GroundStation(ParameterConsole):
             self.status.set("正在接收串口数据，请稍后再试")
             return
         super()._start_request(*args)
+        if self.pending and self.pending["kind"] == "READ":
+            self.parameter_read_connection = self.connection_id
 
     def _defer_for_poll(self, callback, *args):
         if self.deferred_action is not None:
@@ -522,6 +545,9 @@ class GroundStation(ParameterConsole):
         if self._defer_for_poll(self._calibrate_radio):
             return
         if self.sd_browser or self.radio_calibration or not self.connected or self.pending or self.gcs_pending or self.file_import:
+            return
+        if self.data.get("sd_param_save") == 0:
+            self.status.set("遥控器校准需要写入 SD 卡，请先将 sd_param_save_enabled 设为 1")
             return
         if time.monotonic() - self.last_data > 0.5 or self.data.get("locked") != 1 or self.data.get("radio_valid") != 1:
             self.status.set("请先锁定飞机并打开遥控器，等待有效实时数据后再校准")
@@ -570,7 +596,7 @@ class GroundStation(ParameterConsole):
             return
         self.request_id = (self.request_id + 1) & 0xffffffff
         self.gcs_pending = {"id": self.request_id, "verb": verb, "automatic": automatic,
-                            "deadline": time.monotonic() + (10 if verb == "RC_SAVE" else 3)}
+                            "deadline": time.monotonic() + (10 if verb in ("RC_SAVE", "RC_MAP") else 3)}
         if automatic:
             self.terminal_filter.register(self.request_id, verb)
         self.worker.send((f"GCS {verb} {self.request_id}" + (" " + " ".join(args) if args else "") + "\n").encode("ascii"))
@@ -641,13 +667,17 @@ class GroundStation(ParameterConsole):
                 code = fields[0] if fields else "UNKNOWN"
                 if pending["verb"] == "RC_SAVE":
                     messagebox.showerror("遥控器校准保存失败", f"飞控拒绝保存校准参数（{code}）。", parent=self.root)
-                self.status.set(f"遥控校准保存失败：{code}；原遥控参数保持不变" if pending["verb"] == "RC_SAVE" else
+                self.status.set("SD 参数保存已关闭，请先将 sd_param_save_enabled 设为 1" if code == "SD_DISABLED" else
+                                f"遥控映射未保存，请检查锁定状态、参数范围和 SD 卡（{code}）" if pending["verb"] == "RC_MAP" else
+                                f"遥控校准保存失败：{code}；原遥控参数保持不变" if pending["verb"] == "RC_SAVE" else
                                 "该接口暂未实现，待下一版本开放；飞控状态未修改。" if code == "NOT_IMPLEMENTED" else
                                 "请先锁定飞机，再执行此操作" if code == "LOCK_REQUIRED" else
                                 "校准正在进行，请等待完成" if code == "BUSY" else
                                 "该传感器不支持校准" if code == "UNSUPPORTED_SENSOR" else
                                 "请先重启飞控使配置生效，再校准" if code == "REBOOT_REQUIRED" else
                                 "待保存参数写入失败，已取消重启；请检查存储介质" if code == "SAVE_FAILED" else f"固件拒绝地面站请求：{code}")
+                if pending["verb"] == "RC_MAP":
+                    self.radio_tuning.cancel_changes()
                 if pending["verb"] == "CAPS":
                     self.device_label.set("固件不支持地面站协议；参数页仍可使用。请更新固件后重试识别。")
                 elif pending["verb"] == "CONFIG":
@@ -660,11 +690,15 @@ class GroundStation(ParameterConsole):
                 self.next_link_check = time.monotonic() + 3
                 if kind in ("CALIBRATE", "CAL_STATUS"):
                     self._calibration_result(values)
+                if kind == "RC_MAP":
+                    self.status.set("映射已保存到飞控 SD 卡" if values["status"] == "SAVED"
+                                    else "映射仅在内存生效，SD 参数保存已关闭")
+                    self._request("DATA", automatic=True)
                 if kind == "RC_SAVE":
                     self.parameters.clear()
                     self.parameter_file_version = None
                     self._render_table()
-                    self.status.set("遥控器校准参数已写入 SD 卡并生效；请重新读取参数")
+                    self.read_parameters()
                     messagebox.showinfo("遥控器校准", "新参数已写入 SD 卡并生效。", parent=self.root)
                 if kind == "REBOOT":
                     self.disconnect()
@@ -676,6 +710,7 @@ class GroundStation(ParameterConsole):
                     self.radio_label.set(f"接收机：{values['radio']} · 原始 PWM 输入与归一化指令")
                     self.status.set("固件已识别，数据面板已启用")
                 elif kind == "DATA":
+                    self.radio_tuning.sync_values(values)
                     self.data = values
                     self.last_data = time.monotonic()
                     self._render_data()
@@ -693,9 +728,15 @@ class GroundStation(ParameterConsole):
                     self._draw_horizon()
                     self._draw_configuration()
         except (ValueError, IndexError, KeyError) as exc:
+            if pending["verb"] == "RC_MAP":
+                self.radio_tuning.cancel_changes()
+                self.data.clear()
+                self._render_data()
             self.status.set(f"地面站响应错误：{exc}")
         self._update_controls()
-        if self._run_deferred_action():
+        if kind == "DATA":
+            self.radio_tuning.sent.clear()
+        if self._run_deferred_action() or self.radio_tuning.submit():
             return
         if kind == "DATA" and self.page == "飞行" and self.config_supported:
             self._request("CONFIG", automatic=True)
@@ -831,9 +872,14 @@ class GroundStation(ParameterConsole):
         if self.gcs_pending and now > self.gcs_pending["deadline"]:
             verb = self.gcs_pending["verb"]
             self.gcs_pending = None
+            if verb == "RC_MAP":
+                self.radio_tuning.cancel_changes()
+                self.data.clear()  # Reconcile with telemetry, never repeat an unconfirmed write.
+                self._render_data()
             self.status.set("地面站请求超时；请检查固件或重试识别" if verb == "CAPS" else "串口请求超时，结果未确认")
             self._update_controls()
         self._run_deferred_action()
+        self.radio_tuning.submit()
         if self.sensor_calibration and now >= self.sensor_calibration["deadline"]:
             self.sensor_calibration = None
             self.sensor_note.set("校准结果未确认，请检查连接；飞控不会自动重复校准，可通过 GCS CAL_STATUS 查询结果。")
@@ -849,7 +895,10 @@ class GroundStation(ParameterConsole):
             elif self.auto_probe:
                 self.auto_probe = False
                 self._request("CAPS", automatic=True)
+            elif not self.hitl and self.parameter_read_connection != self.connection_id and not self.radio_calibration:
+                self.read_parameters()
             elif self.caps and (self.page in ("飞行", "遥控器", "校准")
+                               or (self.page == "参数" and self.caps.get("rc_map") in ("1", "2", "3"))
                                or (self.page == "串口助手" and self.link_type.get() == "USB" and self.caps.get("sd_files") == "USB_V1")
                                or self.radio_calibration):
                 self._request("DATA", automatic=True)

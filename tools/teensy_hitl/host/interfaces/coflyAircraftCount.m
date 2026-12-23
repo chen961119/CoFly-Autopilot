@@ -13,5 +13,5 @@ assert(numel(m)==1,'CoFlyRT:Count','%s 应有一个十进制整数定义 COFLY_A
 n=str2double(m{1}{1});
 assert(~strcmpi(plant,'flexible') || ismember(n,[3 5]),'CoFlyRT:FlexibleCount',...
     'flexible 不支持 %d 机。仅 3、5 机有完整数据。',n)
-assert(ismember(n,[1 3 4 5 7]),'CoFlyRT:Count','主代码不支持 %d 机。仅支持 1、3、4、5、7 机。',n)
+assert(ismember(n,[1 3 5 7]),'CoFlyRT:Count','主代码不支持 %d 机。仅支持 1、3、5、7 机。',n)
 end

@@ -4,9 +4,9 @@
 // 内部用物理PWM计算；模式0的indiOutput为抬头正归一化控制量，mixer取负后作为elevator。
 class PitchIndiController {
 public:
-  // theta_ref_rad 单位 rad、抬头为正；记录目标差分起点，下一次有效更新重建舵机状态。
-  void reset(float theta_ref_rad);
-  // enabled=false 只清空发布结果，不推进内部状态；切换时的历史重置由 reset 负责。
+  // 模式切换时以当前目标（rad）作为差分起点，下一次有效更新重建舵机状态。
+  void prepare(float theta_ref_rad, bool controlModeChanged);
+  // enabled=false 只清空发布结果，不推进内部状态。
   void update(float theta_ref_rad, bool enabled);
 private:
   // 延迟队列保存浮点物理 PWM，初始化为映射零点（模式 0 为 trim，模式 1 为端点中点）。

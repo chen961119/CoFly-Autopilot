@@ -97,7 +97,8 @@ void printControlMode(int enabled) {
       static_cast<unsigned long>(frame + 1), static_cast<int>(currentFlightMode),
       static_cast<int>(previousFlightMode), static_cast<int>(activePitchController),
       static_cast<int>(previousPitchController), mixerStrategyCommand, ControlParameters::configurationControlScale,
-      configurationAngle, static_cast<int>(brakeEnabled), static_cast<int>(controlModeChanged),
+      Units::toRadians(ControlParameters::configurationAngle), static_cast<int>(brakeEnabled),
+      static_cast<int>(controlModeChanged),
       static_cast<int>(ControlParameters::integralControlEnabled));
   if (length <= 0 || static_cast<size_t>(length) >= sizeof(text)) return;
   if (!queueDiagnosticOutput(text, length)) return;
@@ -186,7 +187,7 @@ void printConfigurationData(int enabled) {
     output.print(F("phieg:"));
     output.print(att_G[0] - att_E[0]);
     output.print(F("phieq:"));
-    output.print(rollControlOutput.equivalentRollAngle);
+    output.print(equivalentRollControlOutput.equivalentRollAngle);
     output.print(F("Pb:"));
     output.print(ang_vel_B[0]);
     output.print(F("Pc:"));
@@ -211,7 +212,7 @@ void printPIDoutput(int enabled) {
   if (static_cast<uint32_t>(micros() - print_counter) >= 100000UL) {
     print_counter = micros();
     output.print(F("roll_PID:"));
-    output.print(rollControlOutput.pidOutput);
+    output.print(equivalentRollControlOutput.pidOutput);
     output.print(F(" pitch_PID:"));
     output.print(pitchPidControlOutput.pidOutput);
     output.print(F(" yawRate_PID:"));

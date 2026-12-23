@@ -16,7 +16,7 @@ class CrcMismatchError(ValueError):
 
 
 def _validate_aircraft_metadata(total, identity):
-    if total not in (1, 3, 4, 5, 7) or not 0 <= identity <= total or identity != int(identity):
+    if total not in (1, 3, 5, 7) or not 0 <= identity <= total or identity != int(identity):
         raise ValueError("飞机总数或编号无效（编号 0 表示未配置）")
 
 
@@ -100,6 +100,12 @@ def decode_sd_file(data, parameters, *, allow_crc_mismatch=False):
         if p.read_only and format_value(value, dtype) != format_value(p.value, dtype):
             raise ValueError(f"不能导入不同的只读参数：{name}")
         values[name] = value
-    if set(values) != sd_names:
+    # Accept complete older schemas without changing new fields or mappings.
+    mapping_names = {name for name in sd_names if parameters[name].group == "RC tuning"}
+    missing = sd_names - set(values)
+    ch5 = {name for name in mapping_names if name.startswith("RC5_")} | ({"flight_mode"} & sd_names)
+    legacy_missing = mapping_names | ({"brake_enabled", "flight_mode"} & sd_names)
+    level_names = {name for name in mapping_names if name.endswith("_LEVELS")}
+    if missing and (not mapping_names or missing not in (legacy_missing, ch5, ch5 | level_names, level_names)):
         raise ValueError("文件与当前 SD 参数表不完整匹配；请读取当前飞控参数后重试")
     return values

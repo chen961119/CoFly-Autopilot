@@ -4,6 +4,7 @@
 #include "control/control_pipeline.h"
 #include "parameters/control_parameters.h"
 #include "logging/logger.h"
+#include "math/units.h"
 #include "ground_station_service/sd_file_service.h"
 #include "actuators/actuator_output.h"
 #include "config/serial_config.h"
@@ -214,7 +215,7 @@ namespace
     LOG_FIELD(previousPitchController);
     LOG_FIELD(mixerStrategyCommand);
     LOG_FIELD(configurationControlScale);
-    LOG_FIELD(configurationAngle);
+    writer.field("configurationAngle", Units::toRadians(ControlParameters::configurationAngle));
     LOG_FIELD(brakeEnabled);
     LOG_FIELD(controlModeChanged);
 
@@ -228,12 +229,12 @@ namespace
     LOG_ARRAY(targets.configuration);
 
     // 7. 各控制器输出，顺序与 control_output.h 的声明一致。
-    LOG_FIELD(rollControlOutput.pidOutput);
-    LOG_FIELD(rollControlOutput.filteredPidOutput);
-    LOG_FIELD(rollControlOutput.filteredPidOutputDerivative);
-    LOG_FIELD(rollControlOutput.equivalentRollAngle);
-    LOG_FIELD(rollControlOutput.rateTarget);
-    LOG_FIELD(rollControlOutput.equivalentRollRate);
+    LOG_FIELD(equivalentRollControlOutput.pidOutput);
+    LOG_FIELD(equivalentRollControlOutput.filteredPidOutput);
+    LOG_FIELD(equivalentRollControlOutput.filteredPidOutputDerivative);
+    LOG_FIELD(equivalentRollControlOutput.equivalentRollAngle);
+    LOG_FIELD(equivalentRollControlOutput.rateTarget);
+    LOG_FIELD(equivalentRollControlOutput.equivalentRollRate);
     LOG_FIELD(segmentedRollControlOutput.selected);
     LOG_FIELD(segmentedRollControlOutput.valid);
     LOG_ARRAY(segmentedRollControlOutput.angleTarget);

@@ -82,7 +82,7 @@ delta_e_cmd      = delta_e_hat + delta_delta_e
 
 ## 状态与延迟模型
 
-`reset(当前目标)` 设置目标差分起点并标记重新初始化。下一次有效 update 将 64 个 PWM 历史填为零舵角脉宽，命令与估计置零。传感器层在所有模式下持续更新角速度反馈，INDI 启用后直接读取当期的 q 和 r。`enabled=false` 时清空本周期发布结果。
+`prepare(当前目标, controlModeChanged)` 在模式切换时设置目标差分起点并标记重新初始化。下一次有效 update 将 64 个 PWM 历史填为零舵角脉宽，命令与估计置零。传感器层在所有模式下持续更新角速度反馈，INDI 启用后直接读取当期的 q 和 r。`enabled=false` 时清空本周期发布结果。
 
 延迟步数为 `round(indi_pitch_servo_delay_s/dt)`，限制到 0～63；0 读取本周期命令，其他值读取此前命令。默认 30 ms 延迟在 dt=2 ms 时为 15 周期。延迟舵角经过时间常数 `indi_pitch_servo_tau_s` 的一阶响应；默认 15 ms。队列存储当时的物理 PWM。读取时按当前标定换算，在线收窄行程后，旧脉宽按当前端点限幅。
 

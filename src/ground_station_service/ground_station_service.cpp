@@ -10,6 +10,8 @@
 #include "interaircraft_comm/interaircraft_comm.h"
 #include "radio_comm/radio_comm.h"
 #include "parameters/parameter_service.h"
+#include "parameters/radio_tuning.h"
+#include "parameters/parameter_sd.h"
 #include <Arduino.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,9 +91,22 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
   const char *code = "SYNTAX", *message = "Invalid GCS arguments";
 #if !COFLY_BUILD_HIL
   // [HIL OBS 2026-10-28 v1.0] HIL不链接参数保存/重启分支，不能通过共享formatter绕过只读边界。
+  constexpr size_t mappingFields = 3 + 3 * RadioTuning::Count;
+  // Require four level fields: a shorter frame would collide with three-channel v2.
+  if (!strcmp(tokens[1], "RC_MAP") && count == mappingFields + RadioTuning::Count) {
+    code = saveRadioTuning(tokens + 3, tokens + mappingFields);
+    if (code)
+      snprintf(response, capacity, "@COFLY\t%lu\tERROR\t%s\tRC mapping rejected\n",
+               static_cast<unsigned long>(id), code);
+    else
+      snprintf(response, capacity, "@COFLY\t%lu\tRC_MAP\tstatus=%s\n", static_cast<unsigned long>(id),
+               ParameterSD::saveEnabled ? "SAVED" : "RAM_ONLY");
+    return;
+  }
   if (!strcmp(tokens[1], "RC_SAVE") && count == 19) {
     if (sensorCalibrationBusy()) { code = "BUSY"; message = "Sensor calibration in progress"; }
     else if (!isFlightLocked()) { code = "LOCK_REQUIRED"; message = "Lock aircraft before radio calibration"; }
+    else if (!ParameterSD::saveEnabled) { code = "SD_DISABLED"; message = "SD parameter writes disabled"; }
     else if (!saveRadioCalibrationParameters(const_cast<const char *const *>(tokens + 3))) {
       code = "SAVE_FAILED"; message = "Invalid calibration or SD write failed; live parameters unchanged";
     } else {
@@ -145,7 +160,7 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
     const char *radio = "DISABLED";
 #endif
     snprintf(response, capacity,
-      "@COFLY\t%lu\tCAPS\tversion=1\timu=%s\texternal=%s\tairspeed=MS4525\trotate=MT6701\tbarometer=%s\tradio=%s\tcalibration=SUPPORTED\tsensor_setting=STUB\tflight_modes=REMOVED\treboot=SUPPORTED\tradio_calibration=SUPPORTED\tparam_reset_sd=1\tsd_files=USB_V1\tsd_block=4096\n",
+      "@COFLY\t%lu\tCAPS\tversion=1\timu=%s\texternal=%s\tairspeed=MS4525\trotate=MT6701\tbarometer=%s\tradio=%s\tcalibration=SUPPORTED\tsensor_setting=STUB\tflight_modes=REMOVED\treboot=SUPPORTED\tradio_calibration=SUPPORTED\trc_map=3\tparam_reset_sd=1\tsd_files=USB_V1\tsd_block=4096\n",
       static_cast<unsigned long>(id), imu, external, barometer, radio);
     return;
   }
@@ -153,15 +168,20 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
     const char *mode = currentFlightMode == MANUAL_MODE ? "MANUAL" : "STABILIZE";
     // Snapshot existing measurements only. No invented ground speed/altitude.
     const bool relativeValid = rotateSensorValid();
+    char tuning[RadioTuning::Count][MAX_PARAMETER_NAME + 64];
+    for (unsigned slot = 0; slot < RadioTuning::Count; ++slot)
+      RadioTuning::describe(slot, tuning[slot], sizeof(tuning[slot]));
     const int written = snprintf(response, capacity,
-      "@COFLY\t%lu\tDATA\tms=%lu\troll=%.3f\tpitch=%.3f\tyaw=%.3f\tgx=%.3f\tgy=%.3f\tgz=%.3f\tax=%.3f\tay=%.3f\taz=%.3f\tairspeed=%.3f\tangle=%.3f\tangle_valid=%d\trc1=%d\trc2=%d\trc3=%d\trc4=%d\trc5=%d\trc6=%d\trc7=%d\trc8=%d\tn1=%.3f\tn2=%.3f\tn3=%.3f\tn4=%.3f\tn5=%.3f\tn6=%.3f\tn7=%.3f\tn8=%.3f\tmode=%s\tlocked=%d\tradio_valid=%d\n",
+      "@COFLY\t%lu\tDATA\tms=%lu\troll=%.3f\tpitch=%.3f\tyaw=%.3f\tgx=%.3f\tgy=%.3f\tgz=%.3f\tax=%.3f\tay=%.3f\taz=%.3f\tairspeed=%.3f\tangle=%.3f\tangle_valid=%d\trc1=%d\trc2=%d\trc3=%d\trc4=%d\trc5=%d\trc6=%d\trc7=%d\trc8=%d\tn1=%.3f\tn2=%.3f\tn3=%.3f\tn4=%.3f\tn5=%.3f\tn6=%.3f\tn7=%.3f\tn8=%.3f\tmode=%s\tlocked=%d\tradio_valid=%d\tsd_param_save=%d\ttune5=%s\ttune6=%s\ttune7=%s\ttune8=%s\tlevels5=%d\tlevels6=%d\tlevels7=%d\tlevels8=%d\n",
       static_cast<unsigned long>(id), millis(), Units::toDegrees(att[0]), Units::toDegrees(att[1]), Units::toDegrees(att[2]),
       Units::toDegrees(ang_vel[0]), Units::toDegrees(ang_vel[1]), Units::toDegrees(ang_vel[2]), groundAcceleration(acc[0]), groundAcceleration(acc[1]), groundAcceleration(acc[2]),
       airspeed, Units::toDegrees(relativeAngle_ready), relativeValid, radio_channel1_raw,
       radio_channel2_raw, radio_channel3_raw, radio_channel4_raw, radio_channel5_raw, radio_channel6_raw, radio_channel7_raw, radio_channel8_raw,
       radio_channel1_normalized, radio_channel2_normalized, radio_channel3_normalized, radio_channel4_normalized,
       radio_channel5_normalized, radio_channel6_normalized, radio_channel7_normalized, radio_channel8_normalized,
-      mode, isFlightLocked(), radioInputValid());
+      mode, isFlightLocked(), radioInputValid(), static_cast<int>(ParameterSD::saveEnabled), tuning[0], tuning[1], tuning[2], tuning[3],
+      int(RadioTuning::bindings[0].levels), int(RadioTuning::bindings[1].levels),
+      int(RadioTuning::bindings[2].levels), int(RadioTuning::bindings[3].levels));
     if (written < 0 || static_cast<size_t>(written) >= capacity)
       snprintf(response, capacity, "@COFLY\t%lu\tERROR\tDATA_TOO_LONG\tMeasurement exceeds frame capacity\n",
                static_cast<unsigned long>(id));

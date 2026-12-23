@@ -74,7 +74,6 @@ hilCfg.TargetEndpoint = 'sil';      % 'sil'、'loopback'、'bench'
 |---|---|---|---|---|---|
 |1|A|支持|缺单机构型|3|1|
 |3|A 接 B、C|支持|支持|9|7|
-|4|B 再接 D|支持|直接报错|14|15|
 |5|C 再接 E|支持|支持|14|31|
 |7|D 接 F，E 接 G|支持|直接报错|19|127|
 
@@ -93,7 +92,7 @@ hilCfg.TargetEndpoint = 'sil';    % 实板改为 'bench'
 hilCfg.VirtualParamImport = true;
 ```
 
-- 开启导入后，初始化程序按 `hilCfg.Plant` 自动读取 `plants/<Plant>/params/<机号>/params.cfg`，无需另选文件夹。当前 `flexible` 使用 [A 机](plants/flexible/params/A/params.cfg)、[B 机](plants/flexible/params/B/params.cfg) 和 [C 机](plants/flexible/params/C/params.cfg) 的空速闭环参数表。所选模型缺表或机数不符时，初始化会报告具体文件和错误。
+- 开启导入后，初始化程序按 `hilCfg.Plant` 自动读取 `plants/<Plant>/params/<机号>/params.cfg`，无需另选文件夹。当前 `flexible` 使用 [A 机](plants/flexible/params/A/params.cfg)、[B 机](plants/flexible/params/B/params.cfg) 和 [C 机](plants/flexible/params/C/params.cfg) 的空速闭环参数表。示例使用增稳模式、零构型偏角，刹车关闭。当前仿真通过主机的 `flight_mode`、`configurationAngle` 和 `brake_enabled` 参数设置这三项。所选模型缺表或机数不符时，初始化会报告具体文件和错误。
 - 每机参数表现有 139 项。相较于旧版 136 项表，新增 `roll_controller`（默认 0，整机等效滚转 PID）、`indi_pitch_up_rad` 和 `indi_pitch_down_rad`（默认各 20°，以弧度存储）。旧表缺项时飞控会拒绝导入。升级时请同步更新参数表和 SIL 模块或台架固件。
 - 增稳模式下，反馈有效且油门杆量大于 0.02 时，[主机空速控制器](../../src/control/throttle_controller.cpp) 根据杆量在 8 至 22 m/s 之间线性设置目标空速。杆量 0.30 对应 12.2 m/s，0.35 对应 12.9 m/s。此时脚本指定的杆量和最终输出的油门可以不同。
 - 设为 `false` 时，SIL 使用主代码编译时的默认值，实物板启动时读取 SD 参数，没有有效表时使用板载默认值，机号仍由板端配置决定。

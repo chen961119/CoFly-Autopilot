@@ -28,3 +28,4 @@ extern float radio_channel5_normalized, radio_channel6_normalized, radio_channel
 void updateRadioNormalized();
 // Four primary channels have recent, plausible receiver measurements.
 bool radioInputValid();
+bool readTuningChannel(unsigned channel, float &normalized);

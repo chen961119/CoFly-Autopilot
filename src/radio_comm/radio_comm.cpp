@@ -21,8 +21,8 @@ static int radio_channel1_raw_prev, radio_channel2_raw_prev, radio_channel3_raw_
 
 static int ppm_counter = 0;
 static unsigned long time_ms = 0;
-static volatile uint32_t radioReceivedAt[4];
-static volatile bool radioReceived[4];
+static volatile uint32_t radioReceivedAt[6];
+static volatile bool radioReceived[6];
 
 static void markRadioReceived(unsigned channel) {
   radioReceivedAt[channel] = micros();
@@ -111,6 +111,23 @@ static float normalizeRadioChannel(int raw, const RadioChannelParameters &p) {
     if (span > 0) value = (delta + p.deadzone) / span;
   }
   return constrain(value * p.reverse, -1.0f, 1.0f);
+}
+
+bool readTuningChannel(unsigned channel, float &normalized) {
+  if (channel < 5 || channel > 8 || !radioInputValid()) return false;
+#if !defined USE_SBUS_RX
+  if (channel > 6 || !radioReceived[channel - 1] ||
+      micros() - radioReceivedAt[channel - 1] > 250000u) return false;
+#endif
+  const int values[] = {radio_channel5_raw, radio_channel6_raw, radio_channel7_raw, radio_channel8_raw};
+  const int raw = values[channel - 5];
+  const auto &p = radioChannelParameters[channel - 1];
+  if (raw < 800 || raw > 2200 || p.trim - p.deadzone <= p.minimum ||
+      p.trim + p.deadzone >= p.maximum) return false;
+  const float inputs[] = {radio_channel5_normalized, radio_channel6_normalized,
+                          radio_channel7_normalized, radio_channel8_normalized};
+  normalized = inputs[channel - 5];
+  return true;
 }
 
 void updateRadioNormalized() {
@@ -231,10 +248,12 @@ void getPPM() {
   
     if (ppm_counter == 5) { // 第 5 通道。
       channel_5_raw = dt_ppm;
+      markRadioReceived(4);
     }
   
     if (ppm_counter == 6) { // 第 6 通道。
       channel_6_raw = dt_ppm;
+      markRadioReceived(5);
     }
     
     ppm_counter = ppm_counter + 1;
@@ -297,6 +316,7 @@ void getCh5() {
   }
   else if(trigger == 0) {
     channel_5_raw = micros() - rising_edge_start_5;
+    markRadioReceived(4);
   }
 }
 
@@ -308,6 +328,7 @@ void getCh6() {
   }
   else if(trigger == 0) {
     channel_6_raw = micros() - rising_edge_start_6;
+    markRadioReceived(5);
   }
 }
 #endif

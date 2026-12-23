@@ -42,7 +42,8 @@ float elevatorTravelRad(float measured_rad, float span_us) {
 }
 }
 
-void PitchIndiController::reset(float theta_ref_rad) {
+void PitchIndiController::prepare(float theta_ref_rad, bool controlModeChanged) {
+  if (!controlModeChanged) return;
   // 下次有效 update 重填延迟队列并重置舵机估计。
   initialized = false;
   pwm_delay_write_index = 0;
@@ -53,8 +54,7 @@ void PitchIndiController::reset(float theta_ref_rad) {
   theta_ref_dot_f_rad_s = 0;
 }
 void PitchIndiController::update(float theta_ref_rad, bool enabled) {
-  // 1. 每周期先清空发布结果。未启用时不推进滤波/队列，也不清除对象历史；
-  //    正常切换流程会另外调用 reset()，不能把 enabled=false 当成一次 reset。
+  // 1. 未启用时只清空发布结果。模式切换的历史重置由 prepare() 处理。
   pitchIndiControlOutput = {};
   if (!enabled) return;
   // 2. 两侧分别使用实测角行程。某侧未标定时按该侧的 PWM 行程和旧斜率换算。

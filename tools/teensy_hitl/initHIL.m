@@ -2,7 +2,7 @@
 % 首次使用、主宏变化或更新源码后，先在本目录运行 buildHIL。
 % 无板闭环使用 sil，直接点击 Run。启动和停止时自动管理本机飞控实例。
 clear hilCfg;
-hilCfg.Plant = 'flexible';    % 柔性 3/5 机，或 'multibody' 多体 1/3/4/5/7 机
+hilCfg.Plant = 'flexible';    % 柔性 3/5 机，或 'multibody' 多体 1/3/5/7 机
 hilCfg.FlexibleThrustSlope = .01; % Flexible 配平点附近的仿真假设，单位 N/μs
 
 % [1] 指令源。script 打开脚本模型，rc_joystick 打开同对象的 _RC 模型。
@@ -62,7 +62,7 @@ hilCfg.OpenModel = true;
 
 % [11] USB 实物遥控器映射参数（已按实测校准：单极性油门 [0.024, 0.968]、第5轴开关 [0, 1]、
 %      CH1滚转<->轴4、CH4偏航<->轴1 互换、CH2俯仰反向）
-%      若实测发现任一通道方向相反（如 CH5 开关或 CH1/CH4），只需把对应 AxisSign 改为 -1 并重跑 initHIL 即可。
+%      若实测发现通道方向相反，调整对应的 AxisSign 后重跑 initHIL。飞行模式由主机 flight_mode 参数设定。
 hilCfg.RC.AxisMap     = [4,  2,  3,     1,  5,  0,  0,  0];
 hilCfg.RC.AxisSign    = [1, -1,  1,     1,  1,  1,  1,  1];
 hilCfg.RC.AxisRawMin  = [-1, -1, 0.024, -1, 0, -1, -1, -1];

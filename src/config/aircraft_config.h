@@ -5,10 +5,11 @@
 #ifndef COFLY_AIRCRAFT_COUNT
 #define COFLY_AIRCRAFT_COUNT 3
 #endif
-static_assert(COFLY_AIRCRAFT_COUNT == 1 || COFLY_AIRCRAFT_COUNT == 3 ||
-                  COFLY_AIRCRAFT_COUNT == 4 || COFLY_AIRCRAFT_COUNT == 5 ||
-                  COFLY_AIRCRAFT_COUNT == 7,
-              "COFLY_AIRCRAFT_COUNT must be 1, 3, 4, 5 or 7");
+constexpr bool supportedAircraftCount(uint32_t count) {
+  return count == 1 || count == 3 || count == 5 || count == 7;
+}
+static_assert(supportedAircraftCount(COFLY_AIRCRAFT_COUNT),
+              "COFLY_AIRCRAFT_COUNT must be 1, 3, 5 or 7");
 
 // Identity is an EEPROM boot parameter; active identity is latched.
 extern int32_t aircraftIdParameter;

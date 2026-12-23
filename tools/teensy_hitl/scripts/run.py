@@ -1,7 +1,7 @@
 """Isolated local CoFly batch sessions. No hardware discovery."""
 from pathlib import Path
 import os, time, socket, subprocess, sys, argparse, shutil, json
-from aircraft_count import aircraft_count, HEADER, DEFINE
+from aircraft_count import aircraft_count, HEADER, DEFINE, SUPPORTED_COUNTS
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_ACTIONS = ('build', 'models')
 
@@ -115,7 +115,7 @@ if __name__=='__main__':
             header=Path(folder)/'aircraft_config.h'
             for n in range(1,10):
                 header.write_text(f'#define COFLY_AIRCRAFT_COUNT {n} // verification\n',encoding='utf8')
-                for name,supported in [('multibody',(1,3,4,5,7)),('flexible',(3,5))]:
+                for name,supported in [('multibody',SUPPORTED_COUNTS),('flexible',(3,5))]:
                     try:
                         assert aircraft_count(name,header)==n
                     except ValueError:
@@ -131,7 +131,7 @@ if __name__=='__main__':
         parser.error(str(error))
     if plant=='flexible' and count not in (3,5):
         parser.error(f'flexible 不支持 {count} 机。仅 3、5 机有完整数据。')
-    if count not in (1,3,4,5,7):
+    if count not in SUPPORTED_COUNTS:
         parser.error('unsupported aircraft count')
     if not (0<args.thrust_slope<float('inf')): parser.error('invalid thrust slope')
     os.environ['COFLY_THRUST_SLOPE']=str(args.thrust_slope)

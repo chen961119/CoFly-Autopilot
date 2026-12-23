@@ -1,6 +1,7 @@
 #pragma once
 
 #include "parameters/parameter_registry.h"
+#include "parameters/radio_tuning.h"
 #include "parameters/imu_calibration_integrity.h"
 #include <stdio.h>
 
@@ -16,6 +17,7 @@ struct ParameterIndices {
   size_t imuValid, imuModel, imuChecksum;
   // Calibration protocol order is MIN/MAX/TRIM/REV, independent of display order.
   size_t radioCalibration[4][4];
+  size_t radioTuning[RadioTuning::Count][4];
 
   bool initialize(const FlightParameter *table, size_t count) {
     aircraftId = findParameterIndex(table, count, "aircraft_id");
@@ -45,6 +47,13 @@ struct ParameterIndices {
       if (a.minimum == count || a.trim == count || a.maximum == count || a.mode == count)
         return false;
     }
+    const char *const tuning[] = {"KEY", "LOW", "HIGH", "LEVELS"};
+    for (unsigned slot = 0; slot < RadioTuning::Count; ++slot)
+      for (unsigned field = 0; field < 4; ++field) {
+        snprintf(name, sizeof(name), "RC%u_TUNE_%s", slot + RadioTuning::FirstChannel, tuning[field]);
+        radioTuning[slot][field] = findParameterIndex(table, count, name);
+        if (radioTuning[slot][field] == count) return false;
+      }
     const char *const fields[] = {"MIN", "MAX", "TRIM", "REV"};
     for (unsigned channel = 0; channel < 4; ++channel)
       for (unsigned field = 0; field < 4; ++field) {

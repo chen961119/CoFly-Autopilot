@@ -1,7 +1,7 @@
 """Equal-span, tip-connected wings in a rear view; positive roll lowers right tip."""
 import math
 
-ORDERS = {1: ("A",), 3: ("B", "A", "C"), 4: ("D", "B", "A", "C"),
+ORDERS = {1: ("A",), 3: ("B", "A", "C"),
           5: ("D", "B", "A", "C", "E"), 7: ("F", "D", "B", "A", "C", "E", "G")}
 
 

@@ -14,7 +14,6 @@ PitchController previousPitchController = PitchController::PID;
 SlaveCommand slaveCommand{MANUAL_MODE, {}, {0, 0, 0, 0, 0}};
 
 float mixerStrategyCommand = 1.0f;
-float configurationAngle = 0.0f;
 bool brakeEnabled = false;
 bool controlModeChanged = false;
 float manual_input[4]{};
@@ -30,7 +29,6 @@ void initializeInitialControlMode() {
   activePitchController = PitchController::PID;
   previousPitchController = PitchController::PID;
   mixerStrategyCommand = 1.0f;
-  configurationAngle = 0.0f;
   brakeEnabled = false;
   controlModeChanged = false;
   for (float &input : manual_input) input = 0.0f;
@@ -41,14 +39,9 @@ void prepareControlMode() {
   previousPitchController = activePitchController;
   if (aircraftId() == 1) {
     // 主机：由本机遥控输入准备模式及混控配置。
-    currentFlightMode = radio_channel5_normalized > 0.0f ? MANUAL_MODE : STABILIZE_MODE;
-    mixerStrategyCommand = 1.0f; // radio_channel6_normalized;
-    configurationAngle = Units::toRadians(radio_channel7_normalized > 0.2f ? 5.0f :
-        (radio_channel7_normalized < -0.2f ? -5.0f : 0.0f));
-    // 子机减父机的滚转差：上反时左侧为正、右侧为负，相邻飞机相差 5 度。
-    for (unsigned i = 0; i < 6; ++i)
-      targets.configuration[i] = i % 2 == 0 ? configurationAngle : -configurationAngle;
-    brakeEnabled = radio_channel8_normalized <= 0.2f;
+    currentFlightMode = ControlParameters::flight_mode == 1 ? STABILIZE_MODE : MANUAL_MODE;
+    mixerStrategyCommand = 1.0f;
+    brakeEnabled = ControlParameters::brake_enabled != 0;
 
     // 遥控直通量与物理目标分开保存，切换模式不改变各字段的尺度。
     manual_input[0] = constrain(radio_channel1_normalized, -1.0f, 1.0f);
@@ -61,6 +54,14 @@ void prepareControlMode() {
     targets.pitch = Units::toRadians(manual_input[1] * ControlParameters::maxPitch + ControlParameters::Trim_pitch_angle);
     targets.yawRate = manual_input[3] * Units::toRadians(ControlParameters::maxYawRate);
     targets.throttle = manual_input[2];
+
+    // 正值上反，左段加、右段减。各段相对整机指令偏转同一幅度，不逐段累加。
+    const float angle = Units::toRadians(ControlParameters::configurationAngle);
+    for (int s = 0; s < aircraftCount() - 1; ++s) {
+      const float offset = s % 2 == 0 ? angle : -angle;
+      targets.segmentedRoll[s] = targets.roll + offset;
+      targets.configuration[s] = offset; // 独立构型 PID 跟踪子机减父机的角差。
+    }
   } else {
     // 从机：由所在侧命令链发布模式、俯仰目标和上级作动器贡献。
     receiveCommandData();

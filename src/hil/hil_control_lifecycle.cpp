@@ -19,7 +19,7 @@
 // [CoFly HIL 2026-10-27 v1.0] 对照新控制实例/滤波状态；旧手动控制器已移除，不能恢复。
 void hilResetSharedControl(){
   controlControllers()=ControllerInstances{};
-  rollControlOutput={};segmentedRollControlOutput={};pitchPidControlOutput={};pitchIndiControlOutput={};
+  equivalentRollControlOutput={};segmentedRollControlOutput={};pitchPidControlOutput={};pitchIndiControlOutput={};
   rollDampingControlOutput={};yawRateControlOutput={};throttleControlOutput={};configurationControlOutput={};
   targets={};commands={};for(auto&t:slaveTargets)t={};for(auto&c:slaveCommands)c={};
   slaveCommand=SlaveCommand{MANUAL_MODE,{}, {0,0,0,0,0}};

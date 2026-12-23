@@ -18,10 +18,10 @@ void generateSlaveCommand() {
     slaveCommands[i] = {};
   }
 
-  // 4/5/7 机旧策略用滚转杆改变各机俯仰。仅在主动选用分段滚转时，
+  // 5/7 机旧策略用滚转杆改变各机俯仰。仅在主动选用分段滚转时，
   // 去掉这项额外的滚转输入，保留各机已收到的 targets.pitch。
   const float roll = segmentedRollControlOutput.selected ? 0.0f : targets.roll;
-  const float rollCommand = rollControlOutput.pidOutput;
+  const float rollCommand = equivalentRollControlOutput.pidOutput;
   const bool strategy1 = mixerStrategyCommand > 0.2f;
   const bool strategy2 = mixerStrategyCommand < 0.2f && mixerStrategyCommand > -0.2f;
   if (aircraftCount() == 3) {
@@ -29,8 +29,8 @@ void generateSlaveCommand() {
       // slaveTargets[0].pitch = targets.pitch;
       // slaveTargets[1].pitch =  targets.pitch;
     } else if (strategy2) {
-      slaveTargets[0].pitch += Units::toRadians(10.0f) * rollControlOutput.filteredPidOutput;
-      slaveTargets[1].pitch += -Units::toRadians(10.0f) * rollControlOutput.filteredPidOutput;
+      slaveTargets[0].pitch += Units::toRadians(10.0f) * equivalentRollControlOutput.filteredPidOutput;
+      slaveTargets[1].pitch += -Units::toRadians(10.0f) * equivalentRollControlOutput.filteredPidOutput;
     } else {
       const float coeab = fabsf(configurationControlOutput.angleErrors[0]) > Units::toRadians(20.0f)
           ? fabsf(configurationControlOutput.angleErrors[0]) / Units::toRadians(20.0f) : 0.8f;
@@ -42,23 +42,8 @@ void generateSlaveCommand() {
       const float b2 = 0.593 * coeroll * rollCommand - coeab * 0.27 * ab - coeac * 0.08 * ac;
       const float c1 = -0.593 * coeroll * rollCommand + coeab * 0.08 * ab + coeac * 0.27 * ac;
       const float c2 = -1.016 * coeroll * rollCommand + coeab * 0.62 * ab - coeac * 0.864 * ac;
-      slaveTargets[0].pitch += Units::toRadians(15.0f) * rollControlOutput.filteredPidOutput + Units::toRadians(3.0f) * (b1 + b2);
-      slaveTargets[1].pitch += -Units::toRadians(15.0f) * rollControlOutput.filteredPidOutput + Units::toRadians(3.0f) * (c1 + c2);
-    }
-  } else if (aircraftCount() == 4) {
-    if (strategy1) {
-      slaveTargets[2].pitch += 0.13 * 1.5 * roll;
-      slaveTargets[0].pitch += 0.07 * 1.5 * roll;
-      slaveTargets[1].pitch += -0.13 * 1.5 * roll;
-    } else if (strategy2) {
-      slaveTargets[2].pitch += Units::toRadians(35.0f) * rollCommand;
-      slaveTargets[0].pitch += Units::toRadians(15.0f) * rollCommand;
-      slaveTargets[1].pitch += -Units::toRadians(35.0f) * rollCommand;
-    } else {
-      const float ab = configurationControlOutput.pidOutputs[0], ac = configurationControlOutput.pidOutputs[1], bd = configurationControlOutput.pidOutputs[2];
-      slaveTargets[2].pitch += Units::toRadians(35.0f) * rollCommand + Units::toRadians(17.5f) * ab - Units::toRadians(10.0f) * ac + Units::toRadians(10.0f) * bd;
-      slaveTargets[0].pitch += Units::toRadians(15.0f) * rollCommand - Units::toRadians(20.0f) * ab + Units::toRadians(7.5f) * ac - Units::toRadians(22.5f) * bd;
-      slaveTargets[1].pitch += -Units::toRadians(35.0f) * rollCommand + Units::toRadians(17.5f) * ab - Units::toRadians(10.0f) * ac + Units::toRadians(10.0f) * bd;
+      slaveTargets[0].pitch += Units::toRadians(15.0f) * equivalentRollControlOutput.filteredPidOutput + Units::toRadians(3.0f) * (b1 + b2);
+      slaveTargets[1].pitch += -Units::toRadians(15.0f) * equivalentRollControlOutput.filteredPidOutput + Units::toRadians(3.0f) * (c1 + c2);
     }
   } else if (aircraftCount() == 5) {
     slaveTargets[2].pitch += 0.3 * 1.2 * roll;

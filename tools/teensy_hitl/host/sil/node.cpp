@@ -6,6 +6,8 @@
 #include "config/aircraft_config.h"
 #include "interface/human_interface.h"
 #include "parameters/parameter_registry.h"
+#include "parameters/parameter_sd.h"
+#include "radio_comm/radio_comm.h"
 #include <optional>
 
 namespace {
@@ -15,6 +17,10 @@ std::optional<Hil::Session> session;
 
 void displayFlightModeIndicators(FlightMode){}
 bool queueDiagnosticOutput(const char*,size_t){return false;}
+// SIL takes input from simulated frames and uses only session-local parameters.
+bool readTuningChannel(unsigned, float&){return false;}
+bool saveParameterValue(const char*, double){return false;}
+int32_t ParameterSD::saveEnabled = 0;
 bool hilParameterStartReady(){return hilProfileReady();}
 bool initializeHilParameterProfile(bool, HilParameterInitReport& report){
     // No persistent medium. Use the executable's initialized values; [13] goes

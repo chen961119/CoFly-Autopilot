@@ -1,6 +1,7 @@
 """Build only. Never run upload, monitor or device discovery."""
 import os, subprocess, time, shutil, sys
 from pathlib import Path
+from aircraft_count import SUPPORTED_COUNTS
 root=Path(__file__).resolve().parents[1]
 repo=root.parents[1]
 pio=shutil.which('pio') or shutil.which('platformio') or Path.home()/'.platformio/penv/Scripts/pio.exe'
@@ -16,7 +17,7 @@ failed=[]
 # The explicit matrix only changes compiler flags inside these child processes.
 # Finish with a normal build so the shared firmware.elf follows aircraft_config.h.
 matrix=sys.argv[1:]==['--matrix']
-jobs=[('teensy41_hil',n) for n in (1,3,4,5,7)] if matrix else []
+jobs=[('teensy41_hil',n) for n in SUPPORTED_COUNTS] if matrix else []
 jobs.extend((key,None) for key in (names if matrix else (sys.argv[1:] or names)))
 for name,count in jobs:
     assert name in names
