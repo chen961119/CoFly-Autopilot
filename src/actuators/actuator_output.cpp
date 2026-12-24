@@ -9,14 +9,14 @@
 #include "actuators/actuator_pwm_mapping.h"
 #include "interaircraft_comm/interaircraft_comm.h"
 #if !COFLY_BUILD_HIL
-#include <Servo.h>
+#include "actuators/actuator_flexpwm.h"
 #endif
 #include <control/control_pipeline.h>
 
 // 最终物理 PWM（μs），顺序为副翼1、副翼2、升降舵、油门、方向舵。
 float ActuatorOutput[5] = {};
 
-// 本机 SD 保存的软件输出范围；驱动 attach 范围仍由 flight_config.h 定义。
+// 本机 SD 保存的软件输出范围；独立驱动范围由 flight_config.h 定义。
 int32_t pwm_servo1_min_us = 1000;
 int32_t pwm_servo1_max_us = 2000;
 int32_t pwm_servo2_min_us = 1000;
@@ -51,56 +51,21 @@ float pwm_channel4_trim = 1500;
 float pwm_channel5_trim = 1500;
 
 #if !COFLY_BUILD_HIL
-const int servo1Pin = 2; // 左副翼
-const int servo2Pin = 3; // 右副翼
-const int servo3Pin = 4; // 升降
-const int servo4Pin = 5; // 油门
-const int servo5Pin = 6; // 方向
-// const int servo6Pin = 9;
-// const int servo7Pin = 9;
-
-// 舵机或电调 PWM 输出对象。
-Servo servo1;
-Servo servo2;
-Servo servo3;
-Servo servo4;
-Servo servo5;
-// Servo servo6;
-// Servo servo7;
-
-
-// 绑定各舵机和电调引脚，配置独立于各通道软件限幅的驱动脉宽范围。
-void attachActuators()
+bool attachActuators()
 {
-  // 指定各路执行器的有效脉宽范围，单位 μs。
-  servo1.attach(servo1Pin, PWM_SERVO_ATTACH_MIN_US, PWM_SERVO_ATTACH_MAX_US); // 左副翼
-  servo2.attach(servo2Pin, PWM_SERVO_ATTACH_MIN_US, PWM_SERVO_ATTACH_MAX_US); // 右副翼
-  servo3.attach(servo3Pin, PWM_SERVO_ATTACH_MIN_US, PWM_SERVO_ATTACH_MAX_US); // 升降
-  servo4.attach(servo4Pin, PWM_SERVO_ATTACH_MIN_US, PWM_SERVO_ATTACH_MAX_US); // 油门
-  servo5.attach(servo5Pin, PWM_SERVO_ATTACH_MIN_US, PWM_SERVO_ATTACH_MAX_US); // 方向
-  // servo6.attach(servo6Pin, 1000, 2000);
-  // servo7.attach(servo7Pin, 1000, 2000);
-
-  commandSafeActuatorPositions();
+  finalizeActuatorPwm(true);
+  return ActuatorFlexPwm::begin(ActuatorOutput);
 }
 
 // 上电和锁定时的固定物理位置，不应用 rev 或控制量。
 void commandSafeActuatorPositions()
 {
-  ActuatorOutput[0] = static_cast<int>(pwm_channel1_trim);
-  servo1.writeMicroseconds(ActuatorOutput[0]);
-  ActuatorOutput[1] = static_cast<int>(pwm_channel2_trim);
-  servo2.writeMicroseconds(ActuatorOutput[1]);
-  ActuatorOutput[2] = static_cast<int>(pwm_channel3_trim);
-  servo3.writeMicroseconds(ActuatorOutput[2]);
-  ActuatorOutput[3] = static_cast<int>(pwm_channel4_trim);
-  servo4.writeMicroseconds(ActuatorOutput[3]);
-  ActuatorOutput[4] = static_cast<int>(pwm_channel5_trim);
-  servo5.writeMicroseconds(ActuatorOutput[4]);
+  finalizeActuatorPwm(true);
+  ActuatorFlexPwm::write(ActuatorOutput);
 }
+#endif
 
 // 只将融合后的归一化指令转换到本机物理 PWM；舵面均下偏为正，rev 仅适配安装方向。
-#endif
 void convertControlCommandsToPWM()
 {
   // 每周期使用当前参数计算行程，SD 加载和在线修改后无需刷新缓存。
@@ -158,11 +123,7 @@ void finalizeActuatorPwm(bool locked) {
 void applyAndTransmitActuatorCommands()
 {
   finalizeActuatorPwm(isFlightLocked());
-  servo1.writeMicroseconds(ActuatorOutput[0]);
-  servo2.writeMicroseconds(ActuatorOutput[1]);
-  servo3.writeMicroseconds(ActuatorOutput[2]);
-  servo4.writeMicroseconds(ActuatorOutput[3]);
-  servo5.writeMicroseconds(ActuatorOutput[4]);
+  ActuatorFlexPwm::write(ActuatorOutput);
 
   // if (aircraftIsSingle())
   //   return;

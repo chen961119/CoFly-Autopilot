@@ -4,7 +4,7 @@
 // 最终写给舵机的物理 PWM，单位 μs：副翼1/副翼2/升降舵/油门/方向舵。
 extern float ActuatorOutput[5];
 
-void attachActuators();
+bool attachActuators();
 void commandSafeActuatorPositions();
 // 本机最终逻辑指令转物理 PWM。
 void convertControlCommandsToPWM();

@@ -2,6 +2,7 @@
 #include "hil/hil_entry.h"
 #endif
 #include "config/aircraft_config.h"
+#include "config/serial_config.h"
 #include "system/flight_lock.h"
 // 飞控入口：仅编排初始化与每周期任务；各模块的状态和实现留在对应模块中。
 
@@ -52,7 +53,10 @@ void setup() {
   loadImuCalibration();
   // prepareActuatorPower();
   displayAircraftIdentity();
-  attachActuators();
+  while (!attachActuators()) {
+    USBSerial.println("FlexPWM initialization failed, outputs held low. Retrying.");
+    delay(1000);
+  }
 
   delay(5);
   radioSetup();
