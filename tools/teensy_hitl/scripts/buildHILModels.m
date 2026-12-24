@@ -25,7 +25,7 @@ for plant=plants
 end
 names{end+1}=generate(root,templates,stage,'multibody','rc_test',n);
 assert(n==coflyAircraftCount(),'构建过程中机数发生变化，请再次运行 buildHIL。')
-info=struct('count',n,'release',version('-release'),'models',{names},'plants',{plants},'surfaceInput',3,'flexibleElevator',1);
+info=struct('count',n,'release',version('-release'),'models',{names},'plants',{plants},'surfaceInput',3,'flexibleSurfaceServo',1);
 save(fullfile(stage,'built.mat'),'info')
 % Publish only after every generated model passes compilation.
 if isfile(fullfile(folder,'built.mat'))

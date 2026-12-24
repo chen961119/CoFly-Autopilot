@@ -132,8 +132,8 @@ anglesA = rad2deg(out.surfaceInputLog.Data(k, 1 + [0 n 2*n]));
 
 两种对象均采用 2 ms 固定步长。令 r[k] 和 y[k] 分别为相对中立的目标偏角和实际偏角，单位 rad。各机各舵面独立保存状态，初始偏角和延迟历史为零。每次成功推进动力学后才更新一次舵机。脚本、遥控器和 flexible 的离线回放使用相同的对象实现。
 
-- **flexible 升降舵** 使用 [ElevatorServo.h](plants/flexible/ElevatorServo.h)，按 flexible 分支 d6024ca 的 INDI 默认估计模型设置。纯延迟为 30 ms（15 拍），时间常数为 15 ms，采用与估计器相同的后向欧拉递推。y[k+1] = y[k] + (2/17) × (r[k−15] − y[k])。从 0 ms 开始的阶跃在 30 ms 时进入一阶环节，32 ms 时首次记录非零偏转。20° 为相对配平的单侧行程。模型参数独立于飞控参数导入，修改控制器不会自动改变对象。
-- **两种对象的副翼及 multibody 升降舵** 继续用 [servo_dynamics.h](plants/servo_dynamics.h)，无纯延迟，时间常数 20 ms。零阶保持离散化系数为 1 − exp(−2/20)，阶跃后 2 ms 达到 9.52%，20 ms 达到 63.21%。
+- **flexible 左右副翼和升降舵** 共用 [SurfaceServo.h](plants/flexible/SurfaceServo.h)，按升降舵 INDI 默认估计模型设置。纯延迟为 30 ms（15 拍），时间常数为 15 ms，采用后向欧拉递推。y[k+1] = y[k] + (2/17) × (r[k−15] − y[k])。从 0 ms 开始的阶跃在 30 ms 时进入一阶环节，32 ms 时首次记录非零偏转。副翼仍为上偏 12°、下偏 24°，升降舵仍为双向 20°。模型参数独立于飞控参数导入。
+- **multibody 左右副翼和升降舵** 继续用 [servo_dynamics.h](plants/servo_dynamics.h)，无纯延迟，时间常数 20 ms。零阶保持离散化系数为 1 − exp(−2/20)，阶跃后 2 ms 达到 9.52%，20 ms 达到 63.21%。
 - 两种对象的油门均绕过舵机，flexible 推力仍单独使用原有 20 ms 一阶响应。
 
 - `out.surfaceInputLog.Data` 记录舵机前的目标偏角和归一化油门。
