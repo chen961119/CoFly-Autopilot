@@ -12,9 +12,9 @@
 #include "system/flight_clock.h"
 #include "sensors/sensor_processing.h"
 #include <SD.h>
+#include <string.h>
 #if COFLY_BUILD_HIL
 #include "hil/hil_clock.h"
-#include <string.h>
 #endif
 
 using ControlParameters::integralControlEnabled;
@@ -25,19 +25,21 @@ namespace
 
   // SD 卡日志状态。
   char filename_sd[20];
-  File dataFile;
-  bool sdReady = false;
+  // 直接使用 SD 同一卷上的 FsFile，获取 File::flush() 丢弃的同步结果。
+  FsFile dataFile;
+  LoggerStatus status = LoggerStatus::NoCard;
   unsigned int fileNumber = 0;
   unsigned int logfreq = 50; // 记录频率Hz 注意要是2000的因数。
   unsigned long lastLogTime = 0;
   unsigned long fileCycle = 0;
   String dataString = "";
-  bool headerWritten = false;
 
   // 扫描 SD 卡中 datalogNNN.csv 文件，选择下一个 1～999 的日志编号。
-  void findMaxFileNumber()
+  bool findNextFileNumber()
   {
     File root = SD.open("/");
+    if (!root || !root.isDirectory()) return false;
+    fileNumber = 0;
     while (true)
     {
       File entry = root.openNextFile();
@@ -45,7 +47,8 @@ namespace
         break;
 
       String name = entry.name();
-      if (name.startsWith("datalog") && name.endsWith(".csv"))
+      name.toLowerCase();
+      if (name.length() == 14 && name.startsWith("datalog") && name.endsWith(".csv"))
       {
         // 提取编号部分
         String numStr = name.substring(7, 10); // 从第8个字符开始取3位
@@ -74,16 +77,17 @@ namespace
     }
     root.close();
 
-    fileNumber++;                               // 新文件编号递增
-    fileNumber = constrain(fileNumber, 1, 999); // 限制在1-999之间
+    if (fileNumber >= 999) return false;
+    ++fileNumber;
+    return true;
   }
 
 } // namespace
 
-// 初始化 SD 卡，并创建带表头的新日志文件。
+// 日志表头在首个有效控制周期中写入并校验。
 void initializeLogger()
 {
-  headerWritten = false;
+  status = LoggerStatus::NoCard;
   // Some cards need time to return to their startup state after a warm reset.
   // Retry only during setup; never stall the flight loop trying to remount SD.
   for (unsigned attempt = 0; attempt < 3; ++attempt)
@@ -93,35 +97,44 @@ void initializeLogger()
       SD.sdfs.end();
       delay(100);
     }
-    sdReady = SD.begin(BUILTIN_SDCARD);
-    if (sdReady)
+    if (SD.begin(BUILTIN_SDCARD)) {
+      status = LoggerStatus::Checking;
       break;
+    }
   }
-  if (!sdReady)
+  if (!loggerSdReady())
   {
     USBSerial.println("Card failed, or not present");
     return;
   }
-  else
-  {
-    USBSerial.println("card initialized.");
+  if (!findNextFileNumber()) {
+    status = LoggerStatus::Error;
+    USBSerial.println("Cannot select a new log file");
+    return;
   }
-  findMaxFileNumber();
-  sprintf(filename_sd, "datalog%03d.csv", fileNumber);
-  dataFile = SD.open(filename_sd, FILE_WRITE);
-  if (!dataFile)
+  snprintf(filename_sd, sizeof(filename_sd), "datalog%03u.csv", fileNumber);
+  if (!dataFile.open(&SD.sdfs, filename_sd, O_RDWR | O_CREAT | O_EXCL))
   {
-    USBSerial.println("Error opening datalog.csv");
+    status = LoggerStatus::Error;
+    USBSerial.println("Error creating log file");
+    return;
   }
   delay(10);
   USBSerial.print("新建日志文件：");
   USBSerial.println(filename_sd);
 }
 
-bool loggerSdReady() { return sdReady; }
+bool loggerSdReady() { return status != LoggerStatus::NoCard; }
+
+LoggerStatus loggerStatus() {
+  if ((status == LoggerStatus::Checking || status == LoggerStatus::Recording) &&
+      sdFileSessionActive()) return LoggerStatus::Paused;
+  return status;
+}
+
 void flushLogger()
 {
-  if (dataFile)
+  if (dataFile && status != LoggerStatus::Error)
     dataFile.flush();
 }
 
@@ -283,23 +296,45 @@ namespace
 #undef LOG_FIELD
   }
 
-  void writeLoggerHeader() {
-    if (headerWritten || !dataFile) return;
+  // 只检查一次真实 CSV 表头。按文件名重新打开，核对目录项和完整内容。
+  bool writeAndVerifyHeader() {
     buildLoggerRecord(true);
-    dataFile.println(dataString);
-    dataFile.flush();
-    headerWritten = true;
+    const size_t length = dataString.length();
+    dataString += "\r\n";
+    if (!length || dataString.length() != length + 2) return false;
+    if (dataFile.write(dataString.c_str(), dataString.length()) != dataString.length() ||
+        dataFile.getWriteError() || !dataFile.sync() || !dataFile.close()) return false;
+    if (!dataFile.open(&SD.sdfs, filename_sd, O_RDWR) ||
+        dataFile.fileSize() != dataString.length()) return false;
+
+    // 读完时文件指针正好在表头末尾，后续直接顺序写数据行。
+    alignas(4) char buffer[512];
+    size_t offset = 0;
+    while (offset < dataString.length()) {
+      const size_t remaining = dataString.length() - offset;
+      const size_t count = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+      if (dataFile.read(buffer, count) != static_cast<int>(count) ||
+          memcmp(buffer, dataString.c_str() + offset, count) != 0) return false;
+      offset += count;
+    }
+    return dataFile.curPosition() == dataFile.fileSize();
   }
 } // namespace
 
 // 单机、编队和主从角色使用同一日志格式。
 void logFlightData() {
   if (sdFileSessionActive()) return;
-  if (!sdReady || !dataFile) return;
+  if (!dataFile || status == LoggerStatus::Error) return;
   const unsigned long now = micros();
   if (now - lastLogTime < 1000000UL / logfreq) return;
   lastLogTime = now;
-  writeLoggerHeader();
+  if (status == LoggerStatus::Checking) {
+    if (!writeAndVerifyHeader()) {
+      status = LoggerStatus::Error;
+      return;
+    }
+    status = LoggerStatus::Recording;
+  }
   buildLoggerRecord(false);
   dataFile.println(dataString);
   if (millis() - fileCycle > 2000) {

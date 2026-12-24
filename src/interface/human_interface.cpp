@@ -183,29 +183,25 @@ void displayID(char *ss) {
   display.display();
 }
 
-// 把 SD 卡状态文字绘制到 OLED 指定位置并立即刷新。
-void displaySD(char *ss) {
-  if (parameterRebootRequired()) { displayRebootRequired(); return; }
-  // display.clearDisplay();
-  display.setTextSize(1);              // 使用默认字体大小。
-  display.setTextColor(SSD1306_WHITE); // 白色文字。
-  display.setCursor(100, 0);           // 指定文本起点。
-  display.println(ss);                 // 直接用指针的形式。
-  // display.println(F("sdsds")); //用字符串
-  display.display();
+// 表头通过读回校验后才显示编号。右侧下方留给机号。
+static void drawLoggerStatus(LoggerStatus status) {
+  display.fillRect(100, 0, 28, 8, SSD1306_BLACK);
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(100, 0);
+  switch (status) {
+    case LoggerStatus::NoCard:    display.print("MISS"); break;
+    case LoggerStatus::Checking:  display.print("CHK"); break;
+    case LoggerStatus::Paused:    display.print("PAUS"); break;
+    case LoggerStatus::Error:     display.print("ERR"); break;
+    case LoggerStatus::Recording: display.print(loggerFileNumber()); break;
+  }
 }
 
-// 将当前日志编号写入 OLED 显示缓冲区。
 void displayfilenum() {
   if (parameterRebootRequired()) { displayRebootRequired(); return; }
-  if (!loggerSdReady()) {
-    displaySD("MISS");
-  }
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE); // 白色文字。
-  display.setCursor(100, 0);
-  display.print(loggerFileNumber());
-  display.print((char)247); // 度符号°
+  drawLoggerStatus(loggerStatus());
+  display.display();
 }
 
 // 按显示频率刷新相对转角及姿态角；关闭显示时直接返回。
@@ -226,7 +222,14 @@ void displayRebootRequired() {
 void displayAttitude() {
   if (parameterRebootRequired()) { displayRebootRequired(); return; }
 
+  static LoggerStatus lastStatus = LoggerStatus::NoCard;
+  const LoggerStatus status = loggerStatus();
   if (!isFlightLocked()) {
+    // 解锁后仅在状态变化时刷新一次。
+    if (status != lastStatus) {
+      displayfilenum();
+      lastStatus = status;
+    }
     return;
   }
   float invFreq = 1.0 / displayfreq * 1000000.0;
@@ -236,7 +239,8 @@ void displayAttitude() {
     return;
   lastdispTime = checker;
 
-  // 提醒占用左侧传感器区域，右侧日志编号与机体编号保持可见。
+  drawLoggerStatus(status);
+  lastStatus = status;
   display.fillRect(0, 0, 96, 32, SSD1306_BLACK);
   if (!aircraftConfigurationValid()) {
     display.setTextSize(1);

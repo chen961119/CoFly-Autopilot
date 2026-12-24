@@ -133,6 +133,12 @@ OLED 的 `Relat` 和地面站 `DATA.angle` 显示 MT6701 的 `relativeAngle_read
 
 ## 通信与日志
 
+OLED 右上角显示日志状态。`CHK` 表示等待首个有效控制周期或正在检查表头。固件写入 CSV 表头并同步，重新打开文件，核对长度并逐字节读回比对。通过后显示文件编号。编号只代表本次启动的表头校验通过，后续数据行按原频率写入并定期刷新。
+
+- `MISS` 表示 SD 卡挂载失败。
+- `PAUS` 表示地面站正在浏览或下载 SD 文件，结束会话后恢复记录。
+- `ERR` 表示无法新建文件、编号已用尽，或表头写入、同步、读回校验失败。本次启动停止写日志，故障标记保留到重启。
+
 SD 日志末尾记录 `commands.local.aileron1`、`commands.local.aileron2`、`commands.local.elevator`、`commands.local.throttle`、`commands.local.rudder` 五路本机逻辑指令。这些是本周期混控/融合后、PWM 映射前的归一化量，按原值保留六位小数；混控贡献可能超出标准范围。实际锁定/限幅后的 PWM 仍由 `ActuatorOutput[0..4]` 记录。
 
 | 协议 | 帧头 | 当前内容 |

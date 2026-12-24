@@ -16,7 +16,6 @@ void loopBlink();
 void setupBlink(int numBlinks, int upTime, int downTime);
 void displaythumbsup();
 void displayID(char *ss);
-void displaySD(char *ss);
 void displayfilenum();
 void displayAttitude();
 void displayRebootRequired();
