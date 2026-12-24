@@ -168,6 +168,23 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
       static_cast<unsigned long>(id), imu, external, barometer, radio);
     return;
   }
+  if (!strcmp(tokens[1], "TIMES") && count == 3) {
+    // Read diagnostics on demand. Keep the periodic DATA and CONFIG frames unchanged.
+    const auto aux = lastAuxiliarySampleTimes();
+    const auto links = lastLinkReceiveTimes();
+    const int written = snprintf(response, capacity,
+      "@COFLY\t%lu\tTIMES\tms=%lu\tairspeed_ms=%lu\trotate_ms=%lu\tstrain_ms=%lu\tbarometer_ms=%lu"
+      "\tleft_ms=%lu\tright_ms=%lu\tparent_ms=%lu\tsbus_lost_frames=%lu\n",
+      static_cast<unsigned long>(id), static_cast<unsigned long>(millis()),
+      static_cast<unsigned long>(aux.airspeedMs), static_cast<unsigned long>(aux.rotateMs),
+      static_cast<unsigned long>(aux.strainMs), static_cast<unsigned long>(aux.barometerMs),
+      static_cast<unsigned long>(links.leftMs), static_cast<unsigned long>(links.rightMs),
+      static_cast<unsigned long>(links.parentMs), static_cast<unsigned long>(sbusLostFrameCount()));
+    if (written < 0 || static_cast<size_t>(written) >= capacity)
+      snprintf(response, capacity, "@COFLY\t%lu\tERROR\tDATA_TOO_LONG\tTimestamps exceed frame capacity\n",
+               static_cast<unsigned long>(id));
+    return;
+  }
   if (!strcmp(tokens[1], "DATA") && count == 3) {
     FlightServiceSample sample;
     copyFlightServiceSample(sample);

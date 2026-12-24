@@ -66,6 +66,11 @@ struct AirspeedDiagnostics {
   float pressurePa, zeroPa, differentialPa, temperatureC;
 };
 AirspeedDiagnostics airspeedDiagnostics();
+// Local millis() of the last successful measurement. Diagnostic data only.
+struct AuxiliarySampleTimes {
+  uint32_t airspeedMs = 0, rotateMs = 0, strainMs = 0, barometerMs = 0;
+};
+AuxiliarySampleTimes lastAuxiliarySampleTimes();
 // 统一测量接口：三轴顺序 X/Y/Z；角速度 rad/s、角加速度 rad/s²、加速度 m/s²。
 // X 轴方向与原控制/日志使用方向一致；型号选择、安装轴映射在传感器层完成。
 extern float ang_vel[3];

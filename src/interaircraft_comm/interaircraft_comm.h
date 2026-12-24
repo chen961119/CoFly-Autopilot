@@ -13,10 +13,18 @@ public:
   // 输入为 PWM 缩放前的逻辑控制输出；目标角为 rad，线上步长为 0.001 rad。
   bool setCommandLink(unsigned int index, const SlaveCommand &command);
   const SlaveCommand &getCommandLink();
+#if COFLY_BUILD_HIL
+  void sendPreparedChildCommands();
+  void receiveCommandData();
+  void forwardReceivedChildCommands();
+#else
   void sendPreparedChildCommands(uint32_t generation);
   void receiveCommandData(int debug);
   void forwardReceivedChildCommands(uint32_t generation);
+#endif
+
   bool hasReceivedData() const { return dataReceived; }
+  uint32_t lastValidCommandMs() const { return lastCommandMs; }
 
 private:
   static constexpr unsigned int CHILD_COUNT = 3;
@@ -54,9 +62,11 @@ private:
   uint8_t receiveBuffer[FRAME_SIZE] = {};
   size_t receivePosition = 0;
   uint32_t lastTransmitTimeUs = 0;
+  uint32_t lastCommandMs = 0;
   uint32_t lastTransmitGeneration = 0;
   uint32_t receivedFrameCount = 0;
 
+  bool canDecodeCommand() const;
   void printReceivedData(int enabled);
 };
 
@@ -79,9 +89,16 @@ struct LocalLinkState {
 class AircraftSensorLink {
 public:
   void configure(Stream *output, Stream *input, bool isLeft);
+#if COFLY_BUILD_HIL
+  void receiveSensorData();
+  void forwardReceivedChildSensors();
+  bool isDataFresh() const;
+#else
   void receiveSensorData(AircraftPeerState &peers, int debug);
   void forwardReceivedChildSensors(const LocalLinkState &local, const AircraftPeerState &peers,
                                    uint32_t generation);
+#endif
+
   bool hasReceivedData() const { return dataReceived; }
   uint32_t lastReceivedAtMs() const { return lastReceiveTimeMs; }
   static constexpr uint32_t FRESH_INTERVAL_MS = 1000;
@@ -119,18 +136,40 @@ private:
   uint32_t lastTransmitGeneration = 0;
   uint32_t receivedFrameCount = 0;
 
+#if COFLY_BUILD_HIL
+  void getSensorLink();
+  void setSensorLink();
+#else
   void getSensorLink(AircraftPeerState &peers);
   void setSensorLink(const LocalLinkState &local, const AircraftPeerState &peers);
+#endif
+
   void printReceivedData(int enabled);
 };
 
 int32_t &sensorLinkDebugSetting();
 void initializeSensorLinks();
+#if COFLY_BUILD_HIL
+namespace CommandLinks { extern AircraftCommandLink *left, *right; }
+namespace SensorLinks { extern AircraftSensorLink *left, *right; }
+void receiveCommandData();
+void receiveSensorData();
+void forwardReceivedChildCommands();
+void forwardReceivedChildSensors();
+bool hasReceivedCommandData();
+#else
 // 1 ms 链路任务入口。控制任务仅在周期边界交接数据。
 void pollFlightLinks();
 void latchInteraircraftInputs();
 void publishInteraircraftOutputs(bool enabled);
+#endif
+
 bool isSensorDataFresh(bool left);
+// Reception on this board. A relayed frame cannot date an individual remote IMU sample.
+struct LinkReceiveTimes {
+  uint32_t leftMs, rightMs, parentMs;
+};
+LinkReceiveTimes lastLinkReceiveTimes();
 
 // 从相邻机体接收的三轴姿态，供控制器、显示和日志读取。
 // 各机姿态角，单位 rad，顺序滚转/俯仰/偏航。

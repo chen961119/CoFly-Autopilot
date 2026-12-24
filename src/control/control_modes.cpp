@@ -2,6 +2,7 @@
 #include "radio_comm/radio_comm.h"
 #include "control/command_generation.h"
 #include "config/aircraft_config.h"
+#include "interaircraft_comm/interaircraft_comm.h"
 #include "control/control_modes.h"
 #include "parameters/control_parameters.h"
 #include "interface/human_interface.h"
@@ -63,6 +64,10 @@ void prepareControlMode() {
     }
   } else {
     // 从机：由所在侧命令链发布模式、俯仰目标和上级作动器贡献。
+#if COFLY_BUILD_HIL
+    AircraftCommandLink *link = aircraftIsLeft() ? CommandLinks::left : CommandLinks::right;
+    if (link) slaveCommand = link->getCommandLink();
+#endif
     currentFlightMode = slaveCommand.mode;
     targets.pitch = slaveCommand.target.pitch;
     if (aircraftId() >= 2 && aircraftId() <= 7)

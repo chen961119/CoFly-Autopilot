@@ -5,21 +5,19 @@
 #include "system/device_reboot.h"
 #include "system/rtos_sync.h"
 #include <Arduino.h>
-#include <math.h>
 #include <string.h>
 
 namespace {
 SensorCalibrationSnapshot job{"NONE", "IDLE", "NONE", "NONE", 0};
-enum class Job { Idle, Imu, ButtonImu, Airspeed, Rotate, SaveImu, SaveRotate };
+enum class Job { Idle, Imu, Airspeed, Rotate, SaveImu, SaveRotate };
 Job phase = Job::Idle;
 bool safeOutputApplied = false;
 bool buttonJob = false;
 uint32_t startedAt = 0, sampledAt = 0;
 unsigned samples = 0;
-double sums[6]{}, squares[6]{};
+double sums[6]{}, pressureSquares = 0;
 float result[6]{};
-constexpr unsigned IMU_SAMPLES = 2000, AIRSPEED_SAMPLES = 100;
-constexpr unsigned BUTTON_IMU_SAMPLES = 12000;
+constexpr unsigned IMU_SAMPLES = 12000, AIRSPEED_SAMPLES = 100;
 bool finiteValue(float value) {
   uint32_t bits;
   memcpy(&bits, &value, sizeof(bits));
@@ -37,7 +35,7 @@ void finish(const char *error, const char *storage = "NONE") {
   }
   phase = Job::Idle;
 }
-const char *beginJob(Job kind) {
+const char *beginJob(Job kind, bool fromButton = false) {
   TaskCriticalSection guard;
   if (phase != Job::Idle || parameterMaintenanceBusy()) return "BUSY";
   if (!isFlightLocked()) return "LOCK_REQUIRED";
@@ -45,11 +43,11 @@ const char *beginJob(Job kind) {
   const char *name = kind == Job::Airspeed ? "AIRSPEED" : kind == Job::Rotate ? "ROTATE" : "IMU";
   job = {name, "RUNNING", "NONE", "NONE", 0};
   phase = kind;
-  buttonJob = kind == Job::ButtonImu;
+  buttonJob = fromButton;
   safeOutputApplied = false;
   samples = 0;
   memset(sums, 0, sizeof(sums));
-  memset(squares, 0, sizeof(squares));
+  pressureSquares = 0;
   startedAt = sampledAt = millis();
   return nullptr;
 }
@@ -79,7 +77,7 @@ void requestButtonImuCalibration() {
   TaskCriticalSection guard;
   setFlightLocked(true);
 #if defined(INTIMU) && defined(USE_MPU6050_I2C)
-  if (!beginJob(Job::ButtonImu)) {
+  if (!beginJob(Job::Imu, true)) {
     constexpr char notice[] = "BMI088 calibration started; keep level and still\n";
     queueUsbDiagnosticOutput(notice, sizeof(notice) - 1);
   }
@@ -99,7 +97,7 @@ void pollSensorCalibration(bool imuOwner) {
     kind = phase;
     if (!safeOutputApplied || kind == Job::Idle || kind == Job::SaveRotate || kind == Job::SaveImu)
       return;
-    if (imuOwner != (kind == Job::Imu || kind == Job::ButtonImu)) return;
+    if (imuOwner != (kind == Job::Imu)) return;
   }
   const uint32_t now = millis();
   if (!isFlightLocked() || parameterRebootRequired() || deviceRebootPending()) {
@@ -113,74 +111,41 @@ void pollSensorCalibration(bool imuOwner) {
     phase = Job::SaveRotate;
     return;
   }
-  float values[6]{};
-  if (kind == Job::ButtonImu) {
-    // Retain the 12000 raw readings and 100 us settling interval. Bound each burst
-    // to eight readings so the locked 2 ms PWM/service cycle keeps running.
-    for (unsigned n = 0; n < 8 && samples < BUTTON_IMU_SAMPLES; ++n) {
+  if (kind == Job::Imu) {
+    // Button and GCS share one raw average. The operator keeps the aircraft level and still.
+    float values[6]{};
+    for (unsigned n = 0; n < 8 && samples < IMU_SAMPLES; ++n) {
       if (!readBmi088CalibrationSample(values)) { finish("SENSOR_INVALID"); return; }
       for (unsigned i = 0; i < 6; ++i) sums[i] += values[i];
       ++samples;
       if (n < 7) delayMicroseconds(100);
     }
     TaskCriticalSection guard;
-    job.progress = samples * 100u / BUTTON_IMU_SAMPLES;
-    if (samples == BUTTON_IMU_SAMPLES) {
+    job.progress = samples * 100u / IMU_SAMPLES;
+    if (samples == IMU_SAMPLES) {
       for (unsigned i = 0; i < 6; ++i) result[i] = sums[i] / samples;
       result[2] -= 1.0f;
       phase = Job::SaveImu;
     }
     return;
   }
-  const bool airspeedJob = kind == Job::Airspeed;
-  if (now - sampledAt < (airspeedJob ? 20u : 2u)) return;
+  if (now - sampledAt < 20u) return;
   sampledAt = now;
-  if (airspeedJob) {
-    if (!readAirspeedCalibrationSample(values[0])) return;
-  } else {
-    if (!readBmi088CalibrationSample(values)) { finish("SENSOR_INVALID"); return; }
-    // Reject disconnected sensors, tilted installation and motion before changing RAM.
-    const float norm = values[0]*values[0] + values[1]*values[1] + values[2]*values[2];
-    if (!finiteValue(norm) || norm < 0.64f || norm > 1.44f ||
-        fabsf(values[0]) > 0.2f || fabsf(values[1]) > 0.2f || values[2] < 0.8f) {
-      finish("KEEP_LEVEL");
-      return;
-    }
-    for (unsigned i = 3; i < 6; ++i) {
-      if (!finiteValue(values[i]) || fabsf(values[i]) > 20.0f) {
-        finish("KEEP_STILL");
-        return;
-      }
-    }
-  }
-  for (unsigned i = 0; i < (airspeedJob ? 1u : 6u); ++i) {
-    sums[i] += values[i];
-    squares[i] += static_cast<double>(values[i]) * values[i];
-  }
+  float pressure;
+  if (!readAirspeedCalibrationSample(pressure)) return;
+  sums[0] += pressure;
+  pressureSquares += static_cast<double>(pressure) * pressure;
   ++samples;
-  const unsigned target = airspeedJob ? AIRSPEED_SAMPLES : IMU_SAMPLES;
-  { TaskCriticalSection guard; job.progress = samples * 100u / target; }
-  if (samples < target) return;
-  float offsets[6]{};
-  for (unsigned i = 0; i < (airspeedJob ? 1u : 6u); ++i) {
-    offsets[i] = sums[i] / samples;
-    const double variance = squares[i] / samples - (sums[i] / samples) * (sums[i] / samples);
-    // Pressure is PSI; allow 10 Pa standard deviation during no-wind zeroing.
-    const double limit = airspeedJob ? 0.0000021 : i < 3 ? 0.0004 : 0.25;
-    if (!finiteValue(offsets[i]) || variance > limit) {
-      finish(airspeedJob ? "KEEP_NO_WIND" : "KEEP_STILL");
-      return;
-    }
+  { TaskCriticalSection guard; job.progress = samples * 100u / AIRSPEED_SAMPLES; }
+  if (samples < AIRSPEED_SAMPLES) return;
+  const double mean = sums[0] / samples;
+  // Pressure is PSI; allow 10 Pa standard deviation during no-wind zeroing.
+  if (!finiteValue(static_cast<float>(mean)) || pressureSquares / samples - mean * mean > 0.0000021) {
+    finish("KEEP_NO_WIND");
+    return;
   }
-  if (airspeedJob) {
-    applyAirspeedCalibration(offsets[0]);
-    finish(nullptr, "VOLATILE"); // Same lifetime as the existing startup zero.
-  } else {
-    offsets[2] -= 1.0f;
-    TaskCriticalSection guard;
-    memcpy(result, offsets, sizeof(result));
-    phase = Job::SaveImu;
-  }
+  applyAirspeedCalibration(static_cast<float>(mean));
+  finish(nullptr, "VOLATILE");
 }
 
 void serviceCalibrationParameters() {

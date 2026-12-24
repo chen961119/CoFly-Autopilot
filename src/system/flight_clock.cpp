@@ -1,4 +1,19 @@
 #include "system/flight_clock.h"
+#if COFLY_BUILD_HIL
+#include <Arduino.h>
+
+float dt = 0.0f;
+unsigned long current_time = 0;
+static unsigned long prev_time = 0;
+
+// 记录本周期起始时间，并计算相邻两周期的时间差 dt（秒）。
+void updateFlightClock() {
+  // micros() 的无符号减法可跨计数器回绕计算间隔，dt 单位为秒。
+  prev_time = current_time;
+  current_time = micros();
+  dt = (current_time - prev_time) / 1000000.0f;
+}
+#else
 #include "system/rtos_sync.h"
 #include <Arduino.h>
 
@@ -47,6 +62,7 @@ FlightTimingStats flightTimingStats() {
   TaskCriticalSection guard;
   return timing;
 }
+#endif
 
 // 从飞行时钟 current_time 起忙等到目标周期时长；freq 单位为 Hz。
 // 若处理已超时则立即返回，不会补偿遗漏的周期。

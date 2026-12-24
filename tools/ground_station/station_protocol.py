@@ -19,6 +19,16 @@ def decode_fields(kind, fields):
                     "calibration", "sensor_setting", "flight_modes")
         if any(key not in result for key in required) or result["version"] != "1":
             raise ValueError("不支持的地面站协议版本")
+    elif kind == "TIMES":
+        keys = ("ms", "airspeed_ms", "rotate_ms", "strain_ms", "barometer_ms",
+                "left_ms", "right_ms", "parent_ms")
+        if "sbus_lost_frames" in result:
+            keys += ("sbus_lost_frames",)
+        for key in keys:
+            value = result.get(key, "")
+            if not value.isascii() or not value.isdecimal() or int(value) > 0xffffffff:
+                raise ValueError("传感器时间或链路统计无效")
+            result[key] = int(value)
     elif kind == "DATA":
         if any(key not in result for key in (*NUMERIC, "mode")) or result["mode"] not in MODES:
             raise ValueError("数据帧不完整或模式无效")

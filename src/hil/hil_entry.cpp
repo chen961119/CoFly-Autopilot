@@ -48,7 +48,7 @@ FLASHMEM void pollUsb(){if(hilParameterServiceBusy()||hilObservationBusy())retur
 }}
 }
 FLASHMEM void hilSetup(){
-  beginHumanInterfaceLinks();pinMode(32,OUTPUT);pinMode(33,OUTPUT);
+  USBSerial.begin(500000);pinMode(32,OUTPUT);pinMode(33,OUTPUT);
   hilLoadReadOnlyProfile();
   USBSerial.printf("[CoFly HIL fw26102804] count=%d UDP lockstep; physical Servo disabled.\n", aircraftCount());
   if(!hilProfileRegistryValid())USBSerial.println("[HIL] invalid parameter registry/profile; startup blocked.");

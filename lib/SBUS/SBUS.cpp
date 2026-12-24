@@ -327,6 +327,7 @@ bool SBUS::parse()
 			// check the end byte
 			if ((_parserState-1) == _payloadSize) {
 				if ((_curByte == _sbusFooter) || ((_curByte & _sbus2Mask) == _sbus2Footer)) {
+					_prevByte = _curByte; // Sync the next header against the footer, not the flags byte.
 					_parserState = 0;
 					return true;
 				} else {

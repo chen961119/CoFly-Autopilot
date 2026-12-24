@@ -35,7 +35,9 @@ PARAM SET 5 usb_loop_rate_debug 1
 
 | 项目 | 操作和判据 |
 | --- | --- |
-| 调试版启动顺序 | 使用 VS Code 的 TeensyDebug 启动项和匹配的 ELF。首停 `initializeFirmwareDebug()` 后，在 `startupTask()` 的 `initializeCommandLinks()` 行核对已加载的身份与 trim。在 `xTaskResumeAll()` 行确认五个业务句柄均非空。在 `controlTask()` 首轮确认参数仍为保存值，并在 `Startup` 的 `vTaskDelete(nullptr)` 行确认执行到退出点。恢复调度后 `Control` 可以先于 `Startup` 自删运行，这是优先级调度的正常结果。移除断点、继续运行，确认普通 USB 口地面站可用。切回发布固件并冷启动后再测时序。[启动入口](../src/main.cpp) · [双串口调试](../tools/teensy_debug/README.md) |
+| 调试版启动顺序 | 使用 VS Code 的 TeensyDebug 启动项和匹配的 ELF。首停 `initializeFirmwareDebug()` 后，在 `startupTask()` 的 `initializeCommandLinks()` 行核对已加载的身份与 trim。在 `Startup` 的 `vTaskDelete(nullptr)` 行确认五个业务句柄均非空，此前业务任务尚未运行。继续到 `controlTask()` 首轮确认参数仍为保存值。移除断点、继续运行，确认普通 USB 口地面站可用。切回发布固件并冷启动后再测时序。[启动入口](../src/main.cpp) · [双串口调试](../tools/teensy_debug/README.md) |
+| 测量与链路时间 | 连续查询 `GCS TIMES 10`，对照板上毫秒数。分别停发应变和机间状态，确认对应时间保持、其他正常来源继续更新。恢复后时间应继续更新。单独核对从机的 `parent_ms`。 |
+| SBUS 丢帧标志 | 保持锁定，先送正常帧并记录 `GCS TIMES 10` 的 `sbus_lost_frames`。在通道范围正常的情况下，依次送入标志为 `0x04`、`0x04`、`0x08`、`0x0C`、`0x00` 的完整帧。逐帧锁存后 `radio_valid` 应依次为 1、1、0、0、1，计数累计增加 3。前两帧改变摇杆值时通道应跟随。重复查询和停帧均不增加计数。 |
 | 无 SD 卡冷启动 | 断电后取出测试卡，再上电。预期参数服务报告 `NO_SD`，地面站可连、系统保持锁定，且能提供实时数据和诊断。此时来自 SD 的 trim 可能回退，保持动力断开。断电装回原测试卡，验证保存的参数和日志恢复。 |
 | 接收机停帧与恢复 | 保持飞控锁定，让接收机停止向飞控发送有效帧，保留飞控供电。用 `GCS DATA` 观察 `radio_valid` 是否在数据过期后转为 0、恢复收帧后回到 1，核对遥控通道重新跟随摇杆、锁定 PWM 保持。若接收机在遥控器关机后仍发送有效保持帧，应另测真正的输入停帧。 |
 | 有 X6 / 第二块板 | X6 与 USB 使用不同请求 ID 同时读取状态，核对两端收到各自的事务回复。两块板另核对各自身份与相邻节点状态，断开再恢复机间数据线，观察对应有效性标志变化和本机周期计数。单板和仅 USB 的台架将缺少的项目记为「未测」。 |

@@ -3,9 +3,13 @@
 #include "config/serial_config.h"
 #include "interaircraft_comm/interaircraft_comm.h"
 #include "sensors/sensor_processing.h"
+#if COFLY_BUILD_HIL
+#include <cstring>
+#else
 #include "radio_comm/radio_comm.h"
 #include "control/command_generation.h"
 #include "control/control_modes.h"
+#include "system/rtos_sync.h"
 #include <FreeRTOS.h>
 #include <task.h>
 #include <cstring>
@@ -15,6 +19,7 @@ struct LinkReception {
   AircraftPeerState peers;
   SlaveCommand parent;
   uint32_t receivedAtMs[2]{};
+  uint32_t parentMs = 0;
   bool received[2]{};
 };
 struct LinkTransmission {
@@ -27,6 +32,8 @@ struct LinkTransmission {
 };
 LinkReception publishedReception, controlReception;
 LinkTransmission publishedTransmission;
+#endif
+
 namespace CommandLinks {
 AircraftCommandLink *left = nullptr;
 AircraftCommandLink *right = nullptr;
@@ -35,7 +42,9 @@ namespace SensorLinks {
 AircraftSensorLink *left = nullptr;
 AircraftSensorLink *right = nullptr;
 }
+#if !COFLY_BUILD_HIL
 } // namespace
+#endif
 
 // 身份参数加载后，仅构造并配置该机使用的命令链。
 void initializeCommandLinks() {
@@ -80,6 +89,60 @@ void initializeSensorLinks() {
   }
 }
 
+#if COFLY_BUILD_HIL
+LinkReceiveTimes lastLinkReceiveTimes() {
+  auto *parent = aircraftIsLeft() ? CommandLinks::left : CommandLinks::right;
+  return {SensorLinks::left ? SensorLinks::left->lastReceivedAtMs() : 0,
+          SensorLinks::right ? SensorLinks::right->lastReceivedAtMs() : 0,
+          parent ? parent->lastValidCommandMs() : 0};
+}
+
+void receiveCommandData() {
+  if (aircraftIsSingle() || !aircraftConfigurationValid() || aircraftId() == 1)
+    return;
+  AircraftCommandLink *link = aircraftIsLeft() ? CommandLinks::left : CommandLinks::right;
+  if (link)
+    link->receiveCommandData();
+}
+
+void forwardReceivedChildCommands() {
+  if (aircraftIsSingle() || !aircraftConfigurationValid() || aircraftId() == 1)
+    return;
+  AircraftCommandLink *link = aircraftIsLeft() ? CommandLinks::left : CommandLinks::right;
+  if (link)
+    link->forwardReceivedChildCommands();
+}
+
+bool hasReceivedCommandData() {
+  if (aircraftIsSingle() || !aircraftConfigurationValid() || aircraftId() == 1)
+    return false;
+  const AircraftCommandLink *link = aircraftIsLeft() ? CommandLinks::left : CommandLinks::right;
+  return link && link->hasReceivedData();
+}
+
+void receiveSensorData() {
+  // 保留原 A 节点先右后左的接收顺序。
+  if (SensorLinks::right)
+    SensorLinks::right->receiveSensorData();
+  if (SensorLinks::left)
+    SensorLinks::left->receiveSensorData();
+}
+
+void forwardReceivedChildSensors() {
+  if (aircraftIsSingle() || !aircraftConfigurationValid() || aircraftId() == 1)
+    return;
+  AircraftSensorLink *link = aircraftIsLeft() ? SensorLinks::left : SensorLinks::right;
+  if (link)
+    link->forwardReceivedChildSensors();
+}
+
+bool isSensorDataFresh(bool left) {
+  if (aircraftIsSingle() || !aircraftConfigurationValid())
+    return false;
+  const AircraftSensorLink *link = left ? SensorLinks::left : SensorLinks::right;
+  return link && link->isDataFresh();
+}
+#else
 void latchInteraircraftInputs() {
   taskENTER_CRITICAL();
   controlReception = publishedReception;
@@ -97,6 +160,12 @@ bool isSensorDataFresh(bool left) {
   const unsigned side = left ? 0 : 1;
   return controlReception.received[side] &&
          millis() - controlReception.receivedAtMs[side] <= AircraftSensorLink::FRESH_INTERVAL_MS;
+}
+
+LinkReceiveTimes lastLinkReceiveTimes() {
+  TaskCriticalSection guard;
+  return {publishedReception.receivedAtMs[0], publishedReception.receivedAtMs[1],
+          publishedReception.parentMs};
 }
 
 void publishInteraircraftOutputs(bool enabled) {
@@ -141,6 +210,7 @@ void pollFlightLinks() {
   if (aircraftId() != 1 && commands[ownSide]) {
     commands[ownSide]->receiveCommandData(tx.commandDebug);
     rx.parent = commands[ownSide]->getCommandLink();
+    rx.parentMs = commands[ownSide]->lastValidCommandMs();
   }
   taskENTER_CRITICAL();
   publishedReception = rx;
@@ -162,6 +232,7 @@ void pollFlightLinks() {
     if (commands[ownSide]) commands[ownSide]->forwardReceivedChildCommands(tx.generation);
   }
 }
+#endif
 
 // 用于地面站和屏幕显示
 bool localWingRelativeAngle(float &angle) {
@@ -190,6 +261,12 @@ bool localWingRelativeAngle(float &angle) {
   }
 }
 // 固定初始化两个物理端口；翼尖也保留下级端口绑定，沿用原收发判断。
+#if COFLY_BUILD_HIL
+void beginInteraircraftLinks() {
+  RightLinkSerial.begin(921600);
+  LeftLinkSerial.begin(921600);
+}
+#else
 void beginInteraircraftLinks() {
   // Teensyduino's default TX ring has 39 usable bytes; a command frame needs 40.
   static uint8_t leftTx[64], rightTx[64], leftRx[128], rightRx[128];
@@ -200,3 +277,4 @@ void beginInteraircraftLinks() {
   RightLinkSerial.begin(921600);
   LeftLinkSerial.begin(921600);
 }
+#endif

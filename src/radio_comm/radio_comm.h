@@ -17,6 +17,8 @@ extern int radio_channel5_raw, radio_channel6_raw, radio_channel7_raw, radio_cha
 extern float radio_channel1_normalized, radio_channel2_normalized, radio_channel3_normalized, radio_channel4_normalized;
 extern float radio_channel5_normalized, radio_channel6_normalized, radio_channel7_normalized, radio_channel8_normalized;
 void updateRadioNormalized();
-// Four primary channels have recent, plausible receiver measurements.
+// A lost-frame flag alone does not invalidate otherwise usable SBUS channels.
 bool radioInputValid();
 bool readTuningChannel(unsigned channel, float &normalized);
+// Complete SBUS frames with bit 0x04 set since boot, including combined flags.
+uint32_t sbusLostFrameCount();

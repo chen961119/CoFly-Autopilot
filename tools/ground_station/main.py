@@ -749,7 +749,7 @@ class GroundStation(ParameterConsole):
                                   ("ROTATE", "构型转角", self.caps["rotate"]),
                                   ("BAROMETER", "气压计", self.caps["barometer"])):
             self.sensor_tree.insert("", "end", iid=key, values=(name, state))
-        self.sensor_note.set("IMU 同时校准陀螺仪和加速度计，约 4 秒，需水平静止；空速约 2 秒，需无风；MT6701 将当前位置清零。外置 IMU、气压计和传感器设置暂不支持。" if self.caps.get("calibration") == "SUPPORTED" else "当前固件尚未实现传感器校准，请更新固件。")
+        self.sensor_note.set("IMU 同时校准陀螺仪和加速度计，约 3 秒，请自行保持水平静止。空速约 2 秒，需无风。MT6701 将当前位置清零。外置 IMU、气压计和传感器设置暂不支持。" if self.caps.get("calibration") == "SUPPORTED" else "当前固件尚未实现传感器校准，请更新固件。")
 
     def _render_data(self):
         for key, var in self.metric_vars.items():

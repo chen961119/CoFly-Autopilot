@@ -5,9 +5,11 @@
 #include "radio_comm/radio_comm.h"
 #if !defined(COFLY_BUILD_SIL)
 #include <SBUS.h>  // SBUS 接收机驱动。
+#include "system/rtos_sync.h"
 #include <FreeRTOS.h>
 #include <task.h>
 #include <util/atomic.h>
+#include <atomic>
 // 以下引脚用于 PWM 接收机；SBUS 实际使用 SbusSerial。
 const int ch1Pin = 15; // 通道 1：滚转
 const int ch2Pin = 16; // 通道 2：俯仰
@@ -22,10 +24,11 @@ struct ReceiverFrame {
   int channels[8]{};
   uint32_t receivedAt[4]{};
   bool received[4]{};
-  bool badFrame = false;
+  bool failsafe = false;
   uint32_t sequence = 0;
 };
 ReceiverFrame publishedRadio, controlRadio;
+std::atomic<uint32_t> lostFrameCount{0};
 #if defined USE_PPM_RX || defined USE_PWM_RX
 unsigned long rising_edge_start_1, rising_edge_start_2, rising_edge_start_3, rising_edge_start_4, rising_edge_start_5, rising_edge_start_6;
 volatile unsigned long channel_1_raw, channel_2_raw, channel_3_raw, channel_4_raw, channel_5_raw, channel_6_raw;
@@ -49,11 +52,15 @@ SBUS sbus(SbusSerial);
 #endif
 } // namespace
 
+uint32_t sbusLostFrameCount() {
+  return lostFrameCount.load(std::memory_order_relaxed);
+}
+
 bool radioInputValid() {
   const uint32_t now = micros();
   for (unsigned i = 0; i < 4; ++i)
     if (!controlRadio.received[i] || now - controlRadio.receivedAt[i] > 250000u) return false;
-  if (controlRadio.badFrame) return false;
+  if (controlRadio.failsafe) return false;
   const int values[] = {radio_channel1_raw, radio_channel2_raw, radio_channel3_raw, radio_channel4_raw};
   for (int value : values) if (value < 800 || value > 2200) return false;
   return true;
@@ -125,6 +132,7 @@ static float normalizeRadioChannel(int raw, const RadioChannelParameters &p) {
 }
 
 bool readTuningChannel(unsigned channel, float &normalized) {
+  TaskCriticalSection guard;
   if (channel < 5 || channel > 8 || !radioInputValid()) return false;
 #if !defined USE_SBUS_RX
   if (channel > 6 || !radioReceived[channel - 1] ||
@@ -173,7 +181,9 @@ void pollRadioInput() {
   uint16_t channels[16]{};
   bool failsafe, lost;
   if (!sbus.read(channels, &failsafe, &lost)) return;
-  frame.badFrame = failsafe || lost;
+  // Count each receiver-reported RF loss once, even if Control skips this snapshot.
+  if (lost) lostFrameCount.fetch_add(1, std::memory_order_relaxed);
+  frame.failsafe = failsafe;
   const float scale = 0.615f;
   for (unsigned i = 0; i < 8; ++i) frame.channels[i] = channels[i] * scale + 895.0f;
   const uint32_t now = micros();
@@ -338,3 +348,4 @@ void getCh6() {
 }
 } // namespace
 #endif
+#endif // !COFLY_BUILD_SIL

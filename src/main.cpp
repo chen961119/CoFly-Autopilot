@@ -1,5 +1,6 @@
 #include "config/hil_config.h"
 #if COFLY_BUILD_HIL
+#include <Arduino.h>
 #include "hil/hil_entry.h"
 void setup() { hilSetup(); }
 void loop() { hilLoop(); }
@@ -33,7 +34,9 @@ void loop() { hilLoop(); }
 namespace {
 constexpr TickType_t controlPeriod = pdMS_TO_TICKS(2);
 static_assert(configTICK_RATE_HZ == 1000 && controlPeriod == 2, "CoFly requires a 1 kHz tick");
-static_assert(configMAX_PRIORITIES > 5, "CoFly requires five application priorities");
+constexpr UBaseType_t controlPriority = 5;
+constexpr UBaseType_t startupPriority = controlPriority + 1;
+static_assert(configMAX_PRIORITIES > startupPriority, "Startup must outrank all flight tasks");
 
 // The five persistent tasks use static OCRAM stacks. Depths are in StackType_t words.
 DMAMEM StackType_t controlStack[2048], linksStack[1024], auxiliaryStack[1536];
@@ -72,10 +75,7 @@ void controlTask(void *) {
     acknowledgeCalibrationLock();
     publishInteraircraftOutputs(enabled);
     captureFlightServices(enabled);
-    if (enabled) {
-      latchRadioInput();
-      RadioTuning::update();
-    } else RadioTuning::clearActivity();
+    if (enabled) latchRadioInput();
     pollSensorCalibration(true);
 
     // Consume missed releases without running extra iterations on old measurements.
@@ -117,6 +117,10 @@ void storageTask(void *) {
 
 void parameterTask(void *) {
   for (;;) {
+    // Tuning writes use the same parameter transaction state as USB and X6.
+    if (aircraftConfigurationValid() && !parameterRebootRequired() && !deviceRebootPending())
+      RadioTuning::update();
+    else RadioTuning::clearActivity();
     serviceCalibrationParameters();
     pollParameterService();
     telemetry();
@@ -156,15 +160,16 @@ void startupTask(void *) {
   latchAuxiliarySensors();
   startFlightStorage();
 
-  // No worker can run until all handles and the safe initial state are installed.
-  vTaskSuspendAll();
+  // Startup outranks every worker until it deletes itself. Keep scheduling enabled.
   storageHandle = xTaskCreateStatic(storageTask, "Storage", 3072, nullptr, 1, storageStack, &storageTcb);
   parameterHandle = xTaskCreateStatic(parameterTask, "Parameters", 3072, nullptr, 2, parameterStack, &parameterTcb);
   auxiliaryHandle = xTaskCreateStatic(auxiliaryTask, "Aux", 1536, nullptr, 3, auxiliaryStack, &auxiliaryTcb);
   linksHandle = xTaskCreateStatic(linkTask, "Links", 1024, nullptr, 4, linksStack, &linksTcb);
-  controlHandle = xTaskCreateStatic(controlTask, "Control", 2048, nullptr, 5, controlStack, &controlTcb);
-  configASSERT(storageHandle && parameterHandle && auxiliaryHandle && linksHandle && controlHandle);
-  xTaskResumeAll();
+  controlHandle = xTaskCreateStatic(controlTask, "Control", 2048, nullptr, controlPriority, controlStack, &controlTcb);
+  if (!storageHandle || !parameterHandle || !auxiliaryHandle || !linksHandle || !controlHandle) {
+    configASSERT(false);
+    for (;;) {} // Keep the locked outputs and never release a partial set of workers.
+  }
   vTaskDelete(nullptr); // The idle task reclaims the one-shot startup stack.
 }
 } // namespace
@@ -176,7 +181,7 @@ FlightStackMargins flightStackMargins() {
 }
 
 void setup() {
-  const BaseType_t created = xTaskCreate(startupTask, "Startup", 3072, nullptr, 2, nullptr);
+  const BaseType_t created = xTaskCreate(startupTask, "Startup", 3072, nullptr, startupPriority, nullptr);
   configASSERT(created == pdPASS);
   if (created == pdPASS) vTaskStartScheduler();
   for (;;) {} // Stay here if startup task creation or scheduler startup fails.
