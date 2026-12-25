@@ -8,9 +8,12 @@ public:
   // 采样频率和截止频率均为 Hz；截止频率非正时直通。
   void set_cutoff_frequency(float sample_freq, float cutoff_freq);
   float apply(float sample);
-  void reset(float sample);
+  // 配置或中断后，下一次 apply 会用该样本初始化稳态。
+  void clear() { initialized = false; }
 
 private:
+  bool initialized = false;
+  float initialSample = 0.0f;
   float _a1{0.0f}, _a2{0.0f};
   float _b0{1.0f}, _b1{0.0f}, _b2{0.0f};
   float _delay_element_1{0.0f}, _delay_element_2{0.0f};

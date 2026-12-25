@@ -2,6 +2,7 @@
 from collections import OrderedDict
 
 from protocol import MAX_REPLY_LINE, parse_reply
+from telemetry_monitor import STREAM_KINDS
 
 
 class AutomaticQueryFilter:
@@ -21,7 +22,7 @@ class AutomaticQueryFilter:
             parts = payload.split()
             if len(parts) >= 3 and parts[0] == b"SD" and parts[2].isdigit() and self.requests.get(int(parts[2])) == "SD":
                 return b""
-            if len(parts) == 3 and parts[0] == b"GCS" and parts[2].isdigit():
+            if (len(parts) == 3 or (len(parts) == 4 and parts[1] == b"PING")) and parts[0] == b"GCS" and parts[2].isdigit():
                 verb = self.requests.get(int(parts[2]))
                 if verb and parts[1] == verb.encode("ascii"):
                     return b""
@@ -38,7 +39,10 @@ class AutomaticQueryFilter:
             self.line.append(byte)
             if byte == 10:
                 reply = parse_reply(bytes(self.line).rstrip(b"\r\n"))
-                if reply and (self.requests.get(reply[0]) == reply[1] or
+                if reply and reply[0] == 0 and reply[1] in STREAM_KINDS and any(
+                        f.startswith("seq=") for f in reply[2]):
+                    pass  # raw recording still receives these bytes
+                elif reply and (self.requests.get(reply[0]) == reply[1] or
                               (self.requests.get(reply[0]) == "SD" and reply[1].startswith("SD_"))):
                     # Keep SD IDs briefly: retransmissions may have late duplicates.
                     if self.requests.get(reply[0]) != "SD":

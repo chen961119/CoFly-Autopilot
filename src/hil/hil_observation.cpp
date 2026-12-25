@@ -4,6 +4,7 @@
 #include "config/hil_config.h"
 #if COFLY_BUILD_HIL
 #include "hil/hil_observation.h"
+#include "logging/flight_storage.h"
 #include "hil/hil_clock.h"
 #include "hil/hil_output.h"
 #include "hil/hil_profile.h"
@@ -23,7 +24,8 @@
 #define FLASHMEM
 #endif
 namespace {
-constexpr size_t RowBytes=4096, QueueDepth=4;
+// 公共 CSV 表头包含完整字段名，比数值行长。只给表头预留额外空间。
+constexpr size_t HeaderBytes=6144, RowBytes=4096, QueueDepth=4;
 constexpr uint32_t LogEverySteps=20000/HilConfig::StepUs;
 static_assert(20000%HilConfig::StepUs==0,"50Hz logical SD logging requires integral steps");
 // Teensy4.1：纯观察缓冲放RAM2，不挤占控制计算的RAM1/ITCM；使用前均由formatter写入。
@@ -91,18 +93,24 @@ FLASHMEM __attribute__((noinline)) void formatGroundReply(const Hil::Session*s){
   if(replyOverflow||!*reply)snprintf(reply,sizeof(reply),"@COFLY\t%lu\tERROR\tDATA_TOO_LONG\tHIL snapshot exceeds capacity\n",static_cast<unsigned long>(id));
 }
 }
-FLASHMEM __attribute__((noinline)) void hilBeginObservation(unsigned node){
+FLASHMEM __attribute__((noinline)) void openHilLog(unsigned node){
   nodeId=node;sdReady=SD.begin(BUILTIN_SDCARD);if(!sdReady){++errors;return;}
   char name[20];bool found=false;
   // 使用HIL独立命名空间，绝不打开/追加既有实飞datalog文件；编号耗尽则显式失败。
   for(unsigned i=1;i<1000;++i){snprintf(name,sizeof(name),"HIL%u_%03u.CSV",node,i);if(!SD.exists(name)){found=true;break;}}
   if(!found){sdReady=false;++errors;return;}
   logFile=SD.open(name,FILE_WRITE);if(!logFile){sdReady=false;++errors;return;}
-  static DMAMEM char header[RowBytes];size_t n=formatHilFlightLog(true,header,sizeof(header));
+  static DMAMEM char header[HeaderBytes];size_t n=formatHilFlightLog(true,header,sizeof(header));
   if(!n){sdReady=false;++errors;return;}
   const char*columns=",hil_node,hil_session,hil_step,hil_sim_us,hil_wall_us,hil_local_commit,hil_virtual_permit,hil_physical_output_enabled,hil_acc_valid,hil_strain_valid,hil_airdata_valid,hil_rotate_valid,hil_raw_rc_valid,hil_normalized_rc_valid\n";
   if(!writeBytes(header,n)||!writeBytes(columns,strlen(columns)))return;
   const uint32_t start=micros();logFile.flush();measureSd(start);lastFlush=millis();
+}
+void hilBeginObservation(unsigned node) {
+  runStorageOperation([](void *arg) {
+    openHilLog(*static_cast<unsigned *>(arg));
+    return true;
+  }, &node);
 }
 FLASHMEM __attribute__((noinline)) void hilObserveCommittedStep(uint32_t session,uint32_t step){
   if(hasCommit&&session==lastSession&&step==lastStep)return;
@@ -135,8 +143,24 @@ FLASHMEM __attribute__((noinline)) void hilServiceObservation(const Hil::Session
   if(groundPending&&!txLength&&uint32_t(millis()-lastGroundMs)>=100){
     formatGroundReply(s);txOffset=0;txLength=strlen(reply);groundPending=false;lastGroundMs=millis();
   }
-  if(sdReady&&queued){if(writeBytes(rows[head],lengths[head]))++recorded;head=(head+1)%QueueDepth;--queued;}
-  if(sdReady&&uint32_t(millis()-lastFlush)>=2000){const uint32_t start=micros();logFile.flush();measureSd(start);lastFlush=millis();}
+  // Keep the existing lockstep safe windows. The owner completes all card
+  // access before the session can resume or reuse the row buffer.
+  if (sdReady && (queued || uint32_t(millis() - lastFlush) >= 2000)) {
+    runStorageOperation([](void *) {
+      if (queued) {
+        if (writeBytes(rows[head], lengths[head])) ++recorded;
+        head = (head + 1) % QueueDepth;
+        --queued;
+      }
+      if (sdReady && uint32_t(millis() - lastFlush) >= 2000) {
+        const uint32_t start = micros();
+        logFile.flush();
+        measureSd(start);
+        lastFlush = millis();
+      }
+      return true;
+    }, nullptr);
+  }
 }
 #endif
 

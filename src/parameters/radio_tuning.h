@@ -16,7 +16,21 @@ extern Binding bindings[Count];
 const char *stageBindings(const FlightParameter *table, size_t count, char *const *fields,
                           Binding *result, char *const *levels, double *snapshot);
 void resolve(const FlightParameter *table, size_t count);
-void update();
+// Parameters 专用。返回本批次是否修改了需要延迟保存的 SD 参数。
+bool update();
 void clearActivity();
-void describe(unsigned slot, char *text, size_t capacity);
+// One coherent copy for telemetry, including the values of the mapped parameters.
+struct Status {
+  struct Slot {
+    Binding binding;
+    const char *name; // registry names have static lifetime
+    double value;
+    bool active;
+    void describe(char *text, size_t capacity) const;
+  } slots[Count];
+  int32_t sdSave;
+};
+void publishStatus();
+bool inputChanged();
+Status readStatus();
 } // namespace RadioTuning

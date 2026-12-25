@@ -283,7 +283,7 @@ class RadioTuningPanel:
                       "等待飞控返回映射…" if not ready else
                       f"飞机已解锁，仅显示当前映射。{storage}。" if not s.data.get("locked") else
                       "正在读取参数…" if s.pending and s.pending["kind"] == "READ" else
-                      "尚未获取参数，可在参数页重新读取。" if not s.parameters else
+                      "尚未获取参数，请在参数页点击“刷新参数”。" if not s.parameters else
                       f"选择后自动应用，手输端值或档数后按回车或移开焦点。{storage}。" if version == "3" else
                       f"旧固件仅支持 CH6～8，自动应用后需拨动通道。{storage}。")
 

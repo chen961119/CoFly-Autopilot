@@ -1,20 +1,20 @@
 #include <Arduino.h>
+#include "system/frame_rx.h"
 #include <FreeRTOS.h>
 #include <cstdio>
 #include <cmath>
 #include "../teensy_hitl/plants/flexible/ElevatorServo.h"
 #include "config/aircraft_config.h"
+#include "math/units.h"
 #include "control/control_modes.h"
 #include "control/controller_instances.h"
 #include "control/control_pipeline.h"
 #include "control/control_output.h"
 #include "interaircraft_comm/interaircraft_comm.h"
 #include "parameters/control_parameters.h"
+#include "radio_comm/radio_comm.h"
 #include "sensors/sensor_processing.h"
 
-float radio_channel1_normalized, radio_channel2_normalized, radio_channel3_normalized;
-float radio_channel4_normalized, radio_channel5_normalized, radio_channel6_normalized;
-float radio_channel7_normalized, radio_channel8_normalized = 1;
 float ang_vel[3], ang_vel_filtered[3], ang_acc[3], acc[3], dt = 0.002f;
 float imuGyro[3], imuAccel[3];
 void initializeAngularAccelerationFilters(float) {}
@@ -23,26 +23,71 @@ int32_t pwm_channel3_rev = 1, pwm_channel3_mode = 0;
 float pwm_channel3_trim = 1500;
 float invSqrt(float x) { return 1 / std::sqrt(x); }
 float keeppositive(float x) { return x > 0 ? x : 0; }
-void displayFlightModeIndicators(FlightMode) {}
-bool airspeedValid() { return true; }
 bool deviceRebootPending() { return false; }
 bool parameterRebootRequired() { return false; }
 bool queueDiagnosticOutput(const char *, size_t) { return true; }
-void pollRadioInput() {}
 
-static void append(Stream &port, const std::vector<uint8_t> &frame) {
+#include "system/uart_rx.h"
+static unsigned wakes[5]{};
+void FrameRx::notifyAfterControl(FrameRx::Source source) { notifyFromISR(source); }
+void FrameRx::notifyFromISR(FrameRx::Source source) { ++wakes[unsigned(source)]; }
+static void append(Stream &port, const std::vector<uint8_t> &frame, bool idle = true) {
+  if (&port == &Serial2 || &port == &Serial3 || &port == &Serial5) {
+    const auto source = &port == &Serial2 ? FrameRx::Source::Radio :
+                        &port == &Serial3 ? FrameRx::Source::Left : FrameRx::Source::Right;
+    UartRx::inject(source, frame.data(), frame.size(), idle);
+    return;
+  }
   port.rx.insert(port.rx.end(), frame.begin(), frame.end());
 }
 
+static uint32_t publishStep(uint32_t cycles, uint32_t sampleUs) {
+  const auto radio = updateFlightModeManager();
+  return radio | publishImuWork(cycles, sampleUs);
+}
+
+static void checkRollStartup() {
+  ControlParameters::flight_mode = 1;
+  // All six startup orders. The closing wing frame cannot wake a controller.
+  constexpr uint8_t local = 4;
+  const uint8_t sources[]{local, LinkSide::Left, LinkSide::Right};
+  for (const auto a : sources) for (const auto b : sources) {
+    if (a == b) continue;
+    resetControlPipeline();
+    AircraftPeerState peers{};
+    bool ran = false;
+    for (auto source : {a, b, b, uint8_t(7 ^ a ^ b)}) {
+      nowUs += 2000;
+      if (source == local) {
+        assert(publishStep(1, nowUs) == ControlWork::Stabilize);
+        assert(processStabilize(&ran));
+      } else {
+        publishPeerSamples(source, peers);
+        assert(!processStabilize());
+      }
+    }
+    assert(ran == (a != local && b != local));
+    nowUs += 2000;
+    assert(publishStep(2, nowUs) == ControlWork::Stabilize);
+    assert(processStabilize(&ran) && ran && !processStabilize());
+  }
+  resetControlPipeline();
+}
+
 static void finishLocal(ControlSample &frame) {
-  assert(processLocalRoll());
-  assert(processPitch());
-  // A tick can fall before yaw completes. It must not consume any controller.
+  assert(processStabilize());
+  assert(!processStabilize() && !processManual());
   assert(mixLatestControls(frame));
-  assert(processYaw());
+}
+
+static AirspeedSample filterAndPublish(AirspeedFilter &filter, AirspeedReading raw, uint32_t now, float hz) {
+  filter.update(raw, now, hz);
+  return filter.publish();
 }
 
 static void master() {
+  AirspeedFilter sensor;
+  AirspeedSchedule airSchedule;
   ControlSample frame;
   AircraftPeerState peers;
   assert(!mixLatestControls(frame));
@@ -55,25 +100,35 @@ static void master() {
   for (unsigned n = 1; n <= 500; ++n) {
     nowUs += n % 2 ? 1990 : 2010;
     ang_vel_filtered[0] = 0.25f;
-    assert(!publishControlSample(n, nowUs));
-    ang_vel_filtered[0] = 42; // A later sensor write must not change the snapshot.
-    assert(processPitch());
-    assert(processYaw());
-    assert(processLocalRoll());
-    assert(!processPitch() && !processYaw() && !processLocalRoll());
     if (!aircraftIsSingle()) {
       peers.rollRate[0] = 1;
-      assert(!publishPeerSamples(EquivalentRollGate::Left, peers));
+      publishPeerSamples(LinkSide::Left, peers);
       peers.rollRate[0] = 2;
-      assert(!publishPeerSamples(EquivalentRollGate::Left, peers));
-      assert(!processEquivalentRoll());
+      publishPeerSamples(LinkSide::Left, peers);
       peers.rollRate[1] = 1;
-      assert(publishPeerSamples(EquivalentRollGate::Right, peers));
-      assert(processEquivalentRoll() && !processEquivalentRoll());
+      publishPeerSamples(LinkSide::Right, peers);
+      assert(!processStabilize());
     }
-    if (n % 10 == 0) assert(processAirspeed({nowUs, 15.f, true}));
+    assert(publishStep(n, nowUs) == ControlWork::Stabilize);
+    ang_vel_filtered[0] = 42; // A later sensor write must not change the snapshot.
+    if (!aircraftIsSingle() && n == 1) {
+      auto newer = peers;
+      newer.attitude[0][0] = .09f;
+      newer.rollRate[0] = 3.f;
+      publishPeerSamples(LinkSide::Left, newer);
+    }
+    // The latest raw IMU cannot be mixed with the previous controller results.
+    if (n == 1) assert(!mixLatestControls(frame));
+    else assert(mixLatestControls(frame) && frame.sequence == n - 1);
+    finishLocal(frame);
+    const auto action = airSchedule.poll((n - 1) * 2000u);
+    if (action != AirspeedSchedule::Action::Wait) {
+      sensor.update({nowUs, 15.f, true}, nowUs, 2.f);
+      if (action == AirspeedSchedule::Action::Publish) assert(processAirspeed(sensor.publish()));
+    }
     assert(mixLatestControls(frame) && frame.sequence == n);
-    // Two mixer ticks per IMU. Reading the same snapshot twice must not
+    assert(frame.imu.ang_vel_filtered[0] == .25f);
+    // Re-reading the completed result for diagnostics must not
     // integrate a second time or trigger a duplicate link publication.
     const auto revision = frame.revision;
     const auto heldPitch = pitchPidControlOutput.pidOutput;
@@ -82,148 +137,174 @@ static void master() {
     assert(std::fabs(rollDampingControlOutput.dampingCommand + ControlParameters::k_Clp * .25f) < 1e-6f);
     if (!aircraftIsSingle()) {
       assert(std::fabs(equivalentRollControlOutput.equivalentRollRate - 3.25f / aircraftCount()) < 1e-6f);
-      assert(configurationControlOutput.measuredRates[0] == 1.75f);
+      assert(frame.peers.attitude[0][0] == 0.f && frame.peers.rollRate[0] == 2.f);
+      assert(configurationControlOutput.measuredRates[0] ==
+             frame.peers.rollRate[0] - frame.imu.ang_vel_filtered[0]);
       assert(publishChildCommands(revision));
       assert(!publishChildCommands(frame.revision));
-      pollFlightLinks(true, peers);
-      pollFlightLinks(false, peers);
+      pollFlightLinks(peers);
+      pollFlightLinks(peers);
       assert(Serial3.tx.size() == n * 40 && Serial5.tx.size() == n * 40);
     }
   }
   if (aircraftIsSingle()) {
     assert(Serial3.tx.empty() && Serial5.tx.empty());
-    assert(!processEquivalentRoll());
+    assert(!processStabilize());
     return;
   }
-  ang_vel_filtered[0] = .25f; // Restore the next live IMU input after the isolation check.
-  const auto held = equivalentRollControlOutput;
+  ang_vel_filtered[0] = .25f;
   const auto beforeGap = configurationControlOutput.pidOutputs[1];
   for (unsigned n = 0; n < 50; ++n) {
     nowUs += 2000;
-    assert(!publishControlSample(n, nowUs));
     peers.rollRate[1] = -1;
-    assert(!publishPeerSamples(EquivalentRollGate::Right, peers));
-    assert(!processEquivalentRoll());
+    peers.rollRate[0] = 42; // Publishing right cannot overwrite left.
+    publishPeerSamples(LinkSide::Right, peers);
+    assert(!processStabilize());
+    assert(publishStep(n, nowUs) == ControlWork::Stabilize);
     finishLocal(frame);
-    assert(mixLatestControls(frame));
-    assert(held.pidOutput == equivalentRollControlOutput.pidOutput);
-    assert(configurationControlOutput.measuredRates[1] == .75f);
+    assert(configurationControlOutput.measuredRates[0] == 1.75f);
+    assert(configurationControlOutput.measuredRates[1] == -1.25f);
   }
-  assert(publishPeerSamples(EquivalentRollGate::Left, peers));
-  // Late wing feedback is visible at the next mixer tick, before another IMU.
-  const auto beforeLate = frame;
-  assert(processEquivalentRoll() && mixLatestControls(frame));
-  assert(frame.sequence == beforeLate.sequence && frame.revision != beforeLate.revision);
-  assert(configurationControlOutput.measuredRates[1] == -1.25f);
+  assert(std::fabs(configurationControlOutput.pidOutputs[1] - beforeGap - 1.25f * .100f) < 5e-6f);
+  // Both wings arrive 5 us apart after IMU published. Neither can run another PID.
+  nowUs += 2000;
+  assert(publishStep(600, nowUs) == ControlWork::Stabilize);
+  peers.rollRate[0] = .3f;
+  publishPeerSamples(LinkSide::Left, peers);
+  finishLocal(frame);
+  assert(configurationControlOutput.measuredRates[0] == 1.75f);
+  const auto held = frame;
+  nowUs += 5;
+  peers.rollRate[1] = -.97f;
+  publishPeerSamples(LinkSide::Right, peers);
+  assert(!processStabilize() && mixLatestControls(frame) && frame.revision == held.revision);
+  nowUs += 1995;
+  assert(publishStep(601, nowUs) == ControlWork::Stabilize);
+  finishLocal(frame);
+  assert(std::fabs(frame.imu.dt - .002f) < 1.e-7f);
+  assert(std::fabs(configurationControlOutput.measuredRates[0] - .05f) < 1.e-6f);
+  assert(std::fabs(configurationControlOutput.measuredRates[1] + 1.22f) < 1.e-6f);
   assert(publishChildCommands(frame.revision));
-  assert(mixLatestControls(frame) && !publishChildCommands(frame.revision));
-  pollFlightLinks(false, peers);
+  assert(!publishChildCommands(frame.revision));
+  pollFlightLinks(peers);
+  // Both wings silent. Keep the last measurements and integrate actual IMU time.
+  for (const uint32_t gapUs : {4000u, 12000u, 120000u}) {
+    const float before = configurationControlOutput.pidOutputs[1];
+    nowUs += gapUs;
+    assert(publishStep(602, nowUs) == ControlWork::Stabilize);
+    finishLocal(frame);
+    assert(std::fabs(configurationControlOutput.pidOutputs[1] - before - 1.22f * gapUs * 1.e-6f) < 1e-6f);
+  }
   nowUs += 2000;
-  assert(!publishControlSample(600, nowUs));
+  assert(publishStep(603, nowUs) == ControlWork::Stabilize);
+  nowUs += 2000;
+  assert(publishStep(604, nowUs) == ControlWork::Stabilize);
   finishLocal(frame);
-  assert(mixLatestControls(frame));
-  assert(configurationControlOutput.measuredRates[1] == -1.25f);
-  assert(std::fabs(configurationControlOutput.pidOutputs[1] - beforeGap - 1.25f * .002f) < 1e-6f);
-  // Finish the pending set, then deliver both wings before the next IMU.
-  assert(publishPeerSamples(EquivalentRollGate::Left | EquivalentRollGate::Right, peers));
-  assert(processEquivalentRoll());
-  // Coalesce two local updates while one wake is pending.
-  assert(!publishPeerSamples(EquivalentRollGate::Right | EquivalentRollGate::Left, peers));
-  nowUs += 2000;
-  assert(publishControlSample(601, nowUs));
-  nowUs += 2000;
-  assert(!publishControlSample(602, nowUs));
-  finishLocal(frame);
-  // Paired feedback is waiting for EqRoll, but the mixer can still run.
-  assert(mixLatestControls(frame) && frame.readCycles == 602);
-  const auto waiting = frame;
-  assert(processEquivalentRoll() && !processEquivalentRoll());
-  assert(mixLatestControls(frame) && frame.revision != waiting.revision);
-  assert(frame.sequence == waiting.sequence);
+  assert(frame.readCycles == 604 && std::fabs(frame.imu.dt - .004f) < 1.e-7f);
 
-  // A different flight mode invalidates prior outputs even before a new PID.
+  // A mode switch cancels pending stabilized work. No extra IMU is required.
+  assert(publishImuWork(605, nowUs+2000) == ControlWork::Stabilize);
   ControlParameters::flight_mode = 0;
-  nowUs += 2000;
-  assert(!publishControlSample(603, nowUs));
-  assert(mixLatestControls(frame) && currentFlightMode == MANUAL_MODE);
+  assert(updateFlightModeManager() == ControlWork::Manual);
+  assert(!processStabilize() && !mixLatestControls(frame));
+  assert(processManual() && mixLatestControls(frame) && currentFlightMode == MANUAL_MODE);
   assert(equivalentRollControlOutput.pidOutput == 0 && configurationControlOutput.pidOutputs[0] == 0);
-  finishLocal(frame);
-  assert(mixLatestControls(frame) && currentFlightMode == MANUAL_MODE);
   assert(linkFrameCounts().leftTx == 501 && linkFrameCounts().rightTx == 501);
 
-  // Simulate the real 34-byte UART path and separate 1 ms RX service from
-  // the 2 ms state collection. The last IMU is waiting for both wings.
+  // Only valid frames from the expected side can wake Links.
   std::vector<uint8_t> left(34), right(34);
   left[0] = right[0] = 0x55;
   left[1] = right[1] = 0x71;
   left[2] = 1;
   left.back() = 0x55 + 0x71 + 1;
   right.back() = 0x55 + 0x71;
-  append(Serial3, left);
+  append(Serial3, {left.begin(), left.begin()+17}, false);
   append(Serial5, left); // wrong side
-  assert(!pollFlightLinks(false, peers));
-  auto mask = pollFlightLinks(true, peers);
-  assert(mask == EquivalentRollGate::Left && !publishPeerSamples(mask, peers));
+  assert(!wakes[1] && wakes[2] == 1 && !pollFlightLinks(peers));
+  append(Serial3, {left.begin()+17,left.end()});
+  assert(wakes[1] == 1 && wakes[2] == 1);
+  auto mask = pollFlightLinks(peers);
+  assert(mask == LinkSide::Left);
+  publishPeerSamples(mask, peers);
+  assert(!processStabilize());
   append(Serial5, right);
-  mask = pollFlightLinks(true, peers);
-  assert(mask == EquivalentRollGate::Right && publishPeerSamples(mask, peers));
-  assert(processEquivalentRoll() && !pollFlightLinks(true, peers));
+  assert(wakes[2] == 2);
+  mask = pollFlightLinks(peers);
+  assert(mask == LinkSide::Right);
+  publishPeerSamples(mask, peers);
+  assert(!processStabilize() && !pollFlightLinks(peers));
   assert(linkFrameCounts().leftRx == 1 && linkFrameCounts().rightRx == 1);
+
+  // Each idle burst wakes Links. Validation must reject a broken burst in the
+  // worker and leave the next complete packet intact.
+  auto invalid = left;
+  invalid[4] ^= 1;
+  append(Serial3, invalid);
+  append(Serial3, {left.begin(),left.begin()+10});
+  assert(wakes[1] == 3 && !pollFlightLinks(peers));
+  append(Serial3, left);
+  assert(wakes[1] == 4 && pollFlightLinks(peers) == LinkSide::Left);
+  for (unsigned i = 1; i <= 9; ++i) {
+    right[15] = i; // first roll angle, milliradians
+    right.back() = 0x55 + 0x71 + i;
+    append(Serial5, right);
+  }
+  assert(FrameRx::drops(FrameRx::Source::Right) == 0); // no parsing in ISR
+  assert(pollFlightLinks(peers) == LinkSide::Right && !pollFlightLinks(peers));
+  assert(FrameRx::drops(FrameRx::Source::Right) == 8);
+  assert(std::fabs(peers.attitude[1][0] - .009f) < 1e-6f && linkFrameCounts().rightRx == 10);
+  append(Serial5, right);
+  assert(pollFlightLinks(peers) == LinkSide::Right);
 
   // Mixer can reuse the airspeed output, but manual/idle must override it.
   ControlParameters::airspeed_control_enabled = 1;
   ControlParameters::flight_mode = 1;
   nowUs += 2000;
-  assert(!publishControlSample(604, nowUs));
-  assert(processAirspeed({nowUs, 15.f, true}));
-  // Last airspeed sample is >100 ms old after the outage replay. The
-  // existing PI rejects this interval and resumes with the next 20 ms one.
-  assert(mixLatestControls(frame));
+  assert(publishStep(604, nowUs) == ControlWork::Stabilize);
+  assert(processAirspeed(filterAndPublish(sensor, {nowUs, 15.f, true}, nowUs, 2.f)));
+  // The first fresh sample after a long outage restores feedback immediately.
   finishLocal(frame);
-  assert(mixLatestControls(frame) && !throttleControlOutput.speedControlActive);
+  assert(mixLatestControls(frame) && throttleControlOutput.speedControlActive);
+  assert(throttleControlOutput.filteredAirspeed == 15.f && throttleControlOutput.integralTerm == 0.f);
   nowUs += 20000;
-  assert(!publishControlSample(605, nowUs));
-  assert(processAirspeed({nowUs, 14.f, true}));
-  assert(mixLatestControls(frame));
+  assert(publishStep(605, nowUs) == ControlWork::Stabilize);
+  assert(processAirspeed(filterAndPublish(sensor, {nowUs, 14.f, true}, nowUs, 2.f)));
   finishLocal(frame);
   assert(mixLatestControls(frame) && throttleControlOutput.speedControlActive);
   const auto heldThrottle = throttleControlOutput;
   assert(mixLatestControls(frame));
   nowUs += 2000;
-  assert(!publishControlSample(605, nowUs));
+  assert(publishStep(605, nowUs) == ControlWork::Stabilize);
   finishLocal(frame);
   assert(mixLatestControls(frame));
   assert(throttleControlOutput.integralTerm == heldThrottle.integralTerm);
   radio_channel3_normalized = -1;
   nowUs += 2000;
-  assert(!publishControlSample(606, nowUs));
-  assert(mixLatestControls(frame));
+  assert(publishStep(606, nowUs) == ControlWork::Stabilize);
   finishLocal(frame);
   assert(mixLatestControls(frame) && !throttleControlOutput.speedControlActive);
   assert(throttleControlOutput.throttleCommand == 0.f);
 
-  // Both roll algorithms must consume the same gated snapshot. A disabled
+  // Both roll algorithms consume the same IMU snapshot. A disabled
   // configuration PID must not cancel the segmented angle targets.
   ControlParameters::roll_controller = 1;
   ControlParameters::configurationAngle = 5.f;
   ControlParameters::configurationControlScale = 0;
   nowUs += 2000;
-  assert(!publishControlSample(607, nowUs));
-  assert(publishPeerSamples(EquivalentRollGate::Left | EquivalentRollGate::Right, peers));
+  assert(publishStep(607, nowUs) == ControlWork::Stabilize);
+  publishPeerSamples(LinkSide::Both, peers);
   finishLocal(frame);
   assert(mixLatestControls(frame));
-  assert(processEquivalentRoll() && !processEquivalentRoll() && mixLatestControls(frame));
   assert(segmentedRollControlOutput.selected && segmentedRollControlOutput.valid);
   assert(std::fabs(segmentedRollControlOutput.angleTarget[0] - .08726646f) < 1.e-6f);
   assert(std::fabs(segmentedRollControlOutput.angleTarget[1] + .08726646f) < 1.e-6f);
   assert(configurationControlOutput.pidOutputs[0] == 0 && equivalentRollControlOutput.pidOutput == 0);
   ControlParameters::roll_controller = 0;
   nowUs += 2000;
-  assert(!publishControlSample(608, nowUs));
-  assert(publishPeerSamples(EquivalentRollGate::Left | EquivalentRollGate::Right, peers));
+  assert(publishStep(608, nowUs) == ControlWork::Stabilize);
+  publishPeerSamples(LinkSide::Both, peers);
   finishLocal(frame);
   assert(mixLatestControls(frame));
-  assert(processEquivalentRoll() && mixLatestControls(frame));
   assert(!segmentedRollControlOutput.selected);
 }
 
@@ -240,11 +321,13 @@ static void slave(bool left) {
   sender.sendPreparedChildCommands(1);
   assert(source.tx.size() == 40);
   AircraftPeerState peers;
+  att[0] = .2f;
+  ang_vel_filtered[0] = -.45f;
   for (int n = 0; n < 500; ++n) {
     nowUs += n % 2 ? 1990 : 2010;
-    publishLocalState({{.2f, 0, 0}, -.45f});
-    pollFlightLinks(true, peers);
-    pollFlightLinks(false, peers);
+    assert(publishLocalImuState());
+    pollFlightLinks(peers);
+    pollFlightLinks(peers);
   }
   assert(parent.tx.size() == 500 * 34 && child.tx.empty());
   Stream statePort;
@@ -267,19 +350,21 @@ static void slave(bool left) {
 
   child.freeBytes = 39;
   append(parent, source.tx);
-  pollFlightLinks(false, peers);
-  assert(child.tx.empty());
+  pollFlightLinks(peers);
+  assert(child.tx.empty() && flightLinkWritePending());
   child.freeBytes = 40;
-  pollFlightLinks(false, peers);
+  pollFlightLinks(peers);
   assert(child.tx == source.tx);
-  pollFlightLinks(false, peers);
+  pollFlightLinks(peers);
   assert(child.tx == source.tx);
-  parent.rx.insert(parent.rx.end(), source.tx.begin(), source.tx.begin() + 10);
-  pollFlightLinks(false, peers);
+  assert(!flightLinkWritePending());
+  append(parent, {source.tx.begin(), source.tx.begin()+10});
+  pollFlightLinks(peers);
   assert(child.tx == source.tx);
-  parent.rx.insert(parent.rx.end(), source.tx.begin() + 10, source.tx.end());
-  parent.rx.back() ^= 1;
-  pollFlightLinks(false, peers);
+  auto damaged = source.tx;
+  damaged.back() ^= 1;
+  append(parent, {damaged.begin()+10,damaged.end()});
+  pollFlightLinks(peers);
   assert(child.tx == source.tx);
   auto bad = source.tx;
   bad[4] ^= 1;
@@ -288,34 +373,90 @@ static void slave(bool left) {
   bad[2] = 2;
   ++bad.back();
   append(parent, bad);
-  pollFlightLinks(false, peers);
+  pollFlightLinks(peers);
   assert(child.tx == source.tx);
   assert(std::fabs(latestParentCommand().target.pitch - .123f) < 1e-6f);
-  // Two valid parent frames in one service pass cause two immediate relays.
+  // The latest complete command supersedes an unread one. Count both on RX.
   append(parent, source.tx);
   append(parent, source.tx);
-  pollFlightLinks(false, peers);
-  assert(child.tx.size() == 120 && linkFrameCounts().parentRx == 3);
+  pollFlightLinks(peers);
+  assert(child.tx.size() == 80 && linkFrameCounts().parentRx == 3);
+  assert(FrameRx::drops(left ? FrameRx::Source::Right : FrameRx::Source::Left) == 1);
   assert(linkFrameCounts().stateTx == 500);
   ControlParameters::pitch_controller = 1;
-  assert(!publishControlSample(1, nowUs));
+  assert(publishStep(1, nowUs) == ControlWork::Stabilize);
   ControlSample frame;
-  assert(processPitch() && mixLatestControls(frame) && pitchIndiControlOutput.isValid);
-  assert(processLocalRoll());
-  assert(mixLatestControls(frame) && pitchIndiControlOutput.isValid);
+  finishLocal(frame);
+  assert(pitchIndiControlOutput.isValid);
   const auto sameImu = frame.sequence;
   cmd.masterContribution.throttle = .375f;
   source.tx.clear();
   assert(sender.setCommandLink(0, cmd));
   sender.sendPreparedChildCommands(2);
   append(parent, source.tx);
-  pollFlightLinks(false, peers);
+  pollFlightLinks(peers);
   assert(mixLatestControls(frame) && frame.sequence == sameImu);
+  assert(commands.local.throttle == 0 && !processStabilize() && !processManual());
+  nowUs += 2000;
+  assert(publishImuWork(2, nowUs) == ControlWork::Stabilize);
+  finishLocal(frame);
   assert(std::fabs(commands.local.throttle - .375f) < .001f);
-  assert(!processPitch() && !processLocalRoll() && !processEquivalentRoll());
+  cmd.mode = MANUAL_MODE;
+  cmd.masterContribution.elevator = -.25f;
+  source.tx.clear();
+  assert(sender.setCommandLink(0, cmd));
+  sender.sendPreparedChildCommands(3);
+  append(parent, source.tx);
+  pollFlightLinks(peers);
+  assert(!processManual() && !processStabilize());
+  nowUs += 2000;
+  assert(publishImuWork(3, nowUs) == ControlWork::Manual);
+  assert(processManual() && mixLatestControls(frame) && currentFlightMode == MANUAL_MODE);
+  assert(std::fabs(commands.local.elevator + .25f) < .001f);
 }
 
-// Runs last in its own replay process. Isolate the I terms without changing
+// A target change must reach both rate loops in this same IMU batch.
+static void checkCascadeTiming() {
+  using namespace ControlParameters;
+  resetControlPipeline();
+  flight_mode = 1;
+  pitch_controller = roll_controller = 0;
+  Kp_roll_angle = Kp_pitch_angle = 1;
+  Kp_roll_rate = Kp_pitch_rate = 1;
+  Ki_roll_angle = Ki_roll_rate = Ki_pitch_angle = Ki_pitch_rate = 0;
+  Kff_roll_rate = Kff_pitch_rate = Kd_roll_rate = Kd_pitch_rate = 0;
+  B_loop_roll = B_loop_pitch = 1;
+  radio_channel1_normalized = radio_channel2_normalized = .3f;
+  att[0] = att[1] = 0;
+  ang_vel_filtered[0] = ang_vel_filtered[1] = ang_vel_filtered[2] = 0;
+  AircraftPeerState peers{};
+  publishPeerSamples(LinkSide::Both, peers);
+  ControlSample frame;
+  for (float sign : {1.f, -1.f}) {
+    radio_channel1_normalized = radio_channel2_normalized = .3f * sign;
+    nowUs += 2000;
+    assert(publishStep(1, nowUs) == ControlWork::Stabilize);
+    finishLocal(frame);
+    assert(std::fabs(pitchPidControlOutput.pidOutput - frame.intent.targets.pitch) < 1.e-6f);
+    assert(std::fabs(equivalentRollControlOutput.pidOutput - frame.intent.targets.roll) < 1.e-6f);
+  }
+  if (aircraftIsSingle()) return;
+  // Isolate D. One wing changes by 0.03 rad/s, 5 us after the other.
+  Kd_roll_rate = .012f;
+  Kp_roll_rate = 0;
+  nowUs += 500;
+  publishPeerSamples(LinkSide::Left, peers);
+  nowUs += 5;
+  peers.rollRate[1] = .03f;
+  publishPeerSamples(LinkSide::Right, peers);
+  assert(!processStabilize());
+  nowUs += 1495;
+  assert(publishImuWork(2, nowUs) == ControlWork::Stabilize);
+  finishLocal(frame);
+  assert(std::fabs(equivalentRollControlOutput.pidOutput + .012f * .03f / aircraftCount() / .002f) < 1.e-5f);
+}
+
+// Isolate the I terms without changing
 // the other loop's history when one gain is zeroed and then restored.
 static void checkIndividualIntegrals() {
   using namespace ControlParameters;
@@ -330,17 +471,17 @@ static void checkIndividualIntegrals() {
   auto step = [&](float angleKi, float rateKi, float angleI, float rateI) {
     Ki_roll_angle = Ki_pitch_angle = angleKi;
     Ki_roll_rate = Ki_pitch_rate = rateKi;
-    roll.prepare(false, false);
-    const auto r = roll.updateMeasured(1.f, 0.f, -1.f, true, imu.dt, imu.dt);
+    roll.updateAttitude(1.f, 0.f, imu.dt, false);
+    const auto r = roll.updateRate(-1.f, imu.dt);
     PitchPidControlOutput p{};
-    pitch.prepare(false);
-    pitch.updateAttitude(1.f, true, imu, p);
-    pitch.updateRate(true, imu, p);
+    pitch.updateAttitude(1.f, imu, false);
+    pitch.updateRate(imu, p);
     near(r.rateTarget, angleI);
     near(p.rateTarget, angleI);
     near(r.pidOutput, rateI);
     near(p.pidOutput, rateI);
   };
+  step(1, 1, 0, 0); // cold start suppresses I even without an explicit restart
   step(1, 1, .002f, .002004f);
   step(0, 1, 0, .004004f);
   step(1, 0, .002f, 0);
@@ -354,12 +495,31 @@ static void checkIndividualIntegrals() {
     configurationControlScale = Kp_Flap = 1.f;
     Kff_FLAP_RATE = Kp_FLAP_RATE = 0.f;
     for (int i = 0; i < 6; ++i) sample.intent.targets.configuration[i] = .1f * (i + 1);
+    Ki_FLAP_RATE = 1.f;
+    controller.updateAttitude(sample, {}, {}, false, out);
+    controller.updateRate(sample.imu, false, out);
+    for (float value : out.configuration.pidOutputs) near(value, 0);
     for (float gain : {1.f, 0.f, 1.f}) {
       Ki_FLAP_RATE = gain;
-      controller.update(sample, {}, {}, false, false, false, out);
+      controller.updateAttitude(sample, {}, {}, false, out);
+      controller.updateRate(sample.imu, false, out);
       for (int i = 0; i < 6; ++i)
         near(out.configuration.pidOutputs[i], gain * sample.intent.targets.configuration[i] * imu.dt);
     }
+
+    // A 120 ms gap used to discard the segmented result and reset its PID.
+    SegmentedRollController segments;
+    RollFeedback feedback;
+    feedback.valid = true;
+    for (float &rate : feedback.rate) rate = -1.f;
+    segments.updateAttitude(sample.intent.targets.segmentedRoll, feedback, imu, true, out.segmented);
+    segments.updateRate(imu, out.segmented);
+    imu.dt = .120f;
+    segments.updateAttitude(sample.intent.targets.segmentedRoll, feedback, imu, false, out.segmented);
+    segments.updateRate(imu, out.segmented);
+    assert(out.segmented.valid);
+    for (int i = 0; i < aircraftCount() - 1; ++i)
+      near(out.segmented.pidOutputs[i], .120f);
   }
 
   ThrottleController speed;
@@ -368,13 +528,66 @@ static void checkIndividualIntegrals() {
   airspeed_max = 22.f;
   throttle_cruise = .4f;
   Kp_airspeed = .1f;
+  Ki_airspeed = .5f;
+  AirspeedFilter sensor;
+  uint32_t t = 0;
+  auto next = [&]() {
+    for (uint32_t elapsed = 0; elapsed < AirspeedPublishPeriodUs; elapsed += AirspeedSamplePeriodUs) {
+      t += AirspeedSamplePeriodUs;
+      sensor.update({t, 14.f, true}, t, 2.f);
+    }
+    return speed.update(.5f, true, 1, sensor.publish());
+  };
+  near(next().integralTerm, 0);
   for (float gain : {.5f, 0.f, .5f}) {
     Ki_airspeed = gain;
-    speed.update(.5f, 14.f, true, true, .02f);
-    const auto out = speed.select(.5f, true, true);
+    const auto out = next();
     near(out.integralTerm, gain * .02f);
     near(out.throttleCommand, .5f + gain * .02f);
   }
+}
+
+static void checkIndiDelay() {
+  using namespace ControlParameters;
+  const auto delay = indi_pitch_servo_delay_s, tau = indi_pitch_servo_tau_s;
+  indi_pitch_servo_tau_s = 0;
+  indi_pitch_servo_delay_s = .010f;
+  PitchIndiController controller;
+  ImuFeedback imu;
+  imu.ang_acc[1] = 18.f;
+  IndiPitchControlOutput out;
+  const uint32_t start = 0xfffff000u;
+  uint32_t previous = 0;
+  auto step = [&](uint32_t offset, bool restart = false) {
+    imu.dt = previous == offset ? .002f : (offset - previous) * 1.e-6f;
+    previous = offset;
+    controller.updateAttitude(0, imu, restart);
+    controller.updateRate(imu, start + offset, out);
+  };
+  step(0, true);
+  const float first = out.delta_e_cmd;
+  step(2000);
+  const float second = out.delta_e_cmd;
+  assert(first != 0 && std::fabs(first - second) > 1.e-5f);
+  step(4000);
+  step(6000);
+  assert(out.delta_e_hat == 0);
+  step(10000);
+  assert(std::fabs(out.delta_e_hat - first) < 1.e-6f);
+  step(13000); // t - delay = 3 ms, hold the 2 ms command across micros() wrap.
+  assert(std::fabs(out.delta_e_hat - second) < 1.e-6f);
+  indi_pitch_servo_delay_s = 0;
+  step(15000);
+  assert(std::fabs(out.delta_e_hat - out.delta_e_cmd) < 1.e-6f);
+  indi_pitch_servo_delay_s = .2f;
+  float commands[160];
+  for (unsigned i = 0; i < 160; ++i) {
+    step(17000 + i * 2000, i == 0);
+    commands[i] = out.delta_e_cmd;
+    assert(std::fabs(out.delta_e_hat - (i < 100 ? 0 : commands[i - 100])) < 1.e-6f);
+  }
+  indi_pitch_servo_delay_s = delay;
+  indi_pitch_servo_tau_s = tau;
 }
 
 static void checkFlexibleServoDelay() {
@@ -391,27 +604,825 @@ static void checkFlexibleServoDelay() {
   }
 }
 
+// Use the production SBUS decoder, channel filter and control snapshots while
+// withholding IMU publications. Each channel occupies 11 little-endian bits.
+static std::vector<uint8_t> sbusPacket(uint16_t roll, uint16_t throttle, uint8_t flags) {
+  std::vector<uint8_t> frame(25);
+  frame[0] = 0x0f;
+  frame[23] = flags;
+  for (unsigned i = 0; i < 16; ++i) {
+    const uint16_t value = i == 0 ? roll : i == 2 ? throttle : 992;
+    for (unsigned b = 0; b < 11; ++b) {
+      const unsigned bit = i * 11 + b;
+      frame[1 + bit / 8] |= ((value >> b) & 1) << (bit % 8);
+    }
+  }
+  return frame;
+}
+
+static void radioFrame(uint16_t roll, uint16_t throttle, uint8_t flags) {
+  nowUs += 10000;
+  append(Serial2, sbusPacket(roll, throttle, flags));
+  assert(pollRadioInput());
+  const bool accepted = latchRadioInput();
+  assert(accepted == !(flags & 8));
+  assert(takeNewRadioInput() == accepted && !takeNewRadioInput());
+  const auto work = updateFlightModeManager(accepted);
+  if (accepted && ControlParameters::flight_mode == 0)
+    assert(work == ControlWork::Manual && processManual() && !processManual());
+  else
+    assert(!work && !processManual());
+}
+
+static void checkRadioWithoutImu() {
+  resetControlPipeline();
+  radioSetup();
+  ControlParameters::flight_mode = 0;
+  ControlParameters::airspeed_control_enabled = 0;
+
+  // Boot without a receiver. No synthetic command from stale normalized values,
+  // including a throttle channel whose normalized zero would map to 50%.
+  radio_channel1_normalized = .8f;
+  radio_channel3_normalized = 0;
+  assert(!pollRadioInput() && !latchRadioInput() && !radioInputValid());
+  assert(!updateFlightModeManager(false) && !processManual());
+  radioFrame(1811, 1811, 8);
+  assert(!radioInputValid() && radio_channel1_raw == 0 && radio_channel3_raw == 0);
+  assert(radio_channel1_normalized == .8f && radio_channel3_normalized == 0);
+  // A complete packet that was already stale when consumed cannot seed the filter.
+  append(Serial2, sbusPacket(1811, 1811, 0));
+  nowUs += 250001;
+  assert(pollRadioInput() && !latchRadioInput() && !radioInputValid());
+  assert(!updateFlightModeManager(false) && !processManual());
+  ControlParameters::flight_mode = 1;
+  assert(!updateFlightModeManager(false));
+  assert(publishImuWork(40, nowUs) == ControlWork::Stabilize);
+  ControlSample startup;
+  finishLocal(startup);
+  for (float x : startup.intent.manual) assert(x == 0);
+  const auto &initial = startup.intent.targets;
+  assert(initial.roll == 0 && initial.pitch == 0 && initial.yawRate == 0 && initial.throttle == 0);
+  assert(throttleControlOutput.throttleCommand == 0);
+  resetControlPipeline();
+  ControlParameters::flight_mode = 0;
+  radioFrame(992, 992, 0);
+  const int neutral = int(992 * .615f + 895.f);
+  assert(radio_channel1_raw == neutral && radio_channel2_raw == neutral &&
+         radio_channel3_raw == neutral && radio_channel4_raw == neutral);
+  ControlSample old, next;
+  assert(radioInputValid() && mixLatestControls(old) && old.sequence == 0);
+  assert(!publishImuWork(42, nowUs) && !processManual() && !processStabilize());
+  radioFrame(992, 992, 0);
+  assert(mixLatestControls(old) && old.sequence == 1);
+  radioFrame(1800, 1700, 4);
+  assert(sbusLostFrameCount() == 1 && radioInputValid());
+  assert(mixLatestControls(next, &old.revision));
+  assert(next.sequence == old.sequence && next.sampleUs == old.sampleUs);
+  assert(next.revision != old.revision && manual_input[0] > .6f);
+  assert(throttleControlOutput.throttleCommand > .75f);
+  assert(commands.local.throttle == next.intent.manual[2]);
+  assert(!processStabilize());
+  if (!aircraftIsSingle()) assert(publishChildCommands(next.revision));
+  const auto held = next;
+  nowUs += 4000;
+  assert(!pollRadioInput() && !latchRadioInput());
+  assert(!updateFlightModeManager(false) && !processManual());
+  // A second wake for the same result must not overwrite a previous output.
+  const float throttle = commands.local.throttle;
+  commands.local.throttle = -1.0f;
+  assert(!mixLatestControls(next, &held.revision) && commands.local.throttle == -1.0f);
+  commands.local.throttle = throttle;
+  assert(mixLatestControls(next) && next.revision == held.revision);
+  assert(next.intent.manual[0] == held.intent.manual[0] && sbusLostFrameCount() == 1);
+
+  ControlParameters::flight_mode = 1;
+  radioFrame(200, 200, 0);
+  assert(!mixLatestControls(next) && !processStabilize());
+  assert(publishImuWork(43, nowUs) == ControlWork::Stabilize);
+  finishLocal(next);
+  assert(next.modeEpoch != held.modeEpoch && next.intent.targets.roll < 0);
+  assert(next.intent.targets.throttle < held.intent.targets.throttle);
+  radioFrame(1800, 1700, 0);
+  assert(mixLatestControls(next) && next.intent.targets.roll < 0 && !processStabilize());
+  AirspeedFilter sensor;
+  ControlParameters::airspeed_control_enabled = 1;
+  assert(!updateFlightModeManager());
+  assert(processAirspeed(filterAndPublish(sensor, {nowUs, 14.f, true}, nowUs, 2.f)));
+  nowUs += 20000;
+  assert(processAirspeed(filterAndPublish(sensor, {nowUs, 14.f, true}, nowUs, 2.f)));
+  assert(!processStabilize() && !processManual());
+  assert(publishImuWork(44, nowUs) == ControlWork::Stabilize);
+  finishLocal(next);
+  assert(throttleControlOutput.speedControlActive);
+  const uint32_t speedEpoch = next.throttleEpoch;
+  for (int i = 0; i < 5; ++i) radioFrame(992, 172, 0);
+  assert(publishImuWork(45, nowUs) == ControlWork::Stabilize);
+  finishLocal(next);
+  assert(next.throttleEpoch != speedEpoch && !throttleControlOutput.speedControlActive);
+  assert(commands.local.throttle == 0.f);
+  const int lastRoll = radio_channel1_raw;
+  const int lastThrottle = radio_channel3_raw;
+  radioFrame(1800, 992, 0x0c);
+  assert(!radioInputValid() && sbusLostFrameCount() == 2);
+  assert(radio_channel1_raw == lastRoll && radio_channel3_raw == lastThrottle);
+  radioFrame(992, 992, 0);
+  assert(radioInputValid() && radio_channel1_raw == neutral);
+  nowUs += 250001;
+  assert(!radioInputValid());
+  assert(publishImuWork(46, nowUs) == ControlWork::Stabilize);
+  finishLocal(next);
+
+  // Two complete frames and the beginning of a third can be waiting after
+  // a late 4 ms wake. Publish the latest complete one and retain the fragment.
+  const auto rxBefore = FrameRx::radioFrames();
+  const auto tail = sbusPacket(200, 992, 4);
+  append(Serial2, sbusPacket(200, 992, 12));
+  append(Serial2, sbusPacket(1800, 992, 4));
+  const auto notified = wakes[0];
+  append(Serial2, {tail.begin(), tail.begin()+9}, false);
+  assert(wakes[0] == notified);
+  pollRadioInput();
+  latchRadioInput();
+  assert(Serial2.rx.empty() && radioInputValid() && sbusLostFrameCount() == 4);
+  assert(radio_channel1_raw > 1700);
+  nowUs += 4000;
+  append(Serial2, {tail.begin()+9,tail.end()});
+  assert(wakes[0] == notified+1);
+  pollRadioInput();
+  latchRadioInput();
+  assert(radioInputValid() && sbusLostFrameCount() == 5 && radio_channel1_raw < 1400);
+  auto broken = tail;
+  broken.back() = 0xff;
+  const auto before = wakes[0];
+  append(Serial2, broken);
+  assert(wakes[0] == before+1 && !pollRadioInput() && sbusLostFrameCount() == 5);
+  assert(FrameRx::radioFrames() == rxBefore + 3);
+  assert(radioExpiryDelayMs() == 251);
+  nowUs += 251000;
+  latchRadioInput();
+  assert(!radioInputValid() && radioExpiryDelayMs() == UINT32_MAX);
+  radioFrame(992, 992, 0);
+  assert(radioInputValid() && radio_channel1_raw == neutral);
+
+  // The same two on-wire timestamps must yield the same first recovery value,
+  // even when the expiry notification was never serviced. Cross micros() wrap.
+  ControlParameters::flight_mode = 0;
+  const int high = int(1811 * .615f + 895.f);
+  for (bool expireFirst : {false, true}) {
+    nowUs = UINT32_MAX - 100000u;
+    radioFrame(992, 992, 0);
+    assert(mixLatestControls(old) && old.intent.manual[2] == .5f);
+    nowUs += 250001;
+    if (expireFirst) {
+      assert(!pollRadioInput() && !latchRadioInput() && !radioInputValid());
+      assert(!updateFlightModeManager(false) && !processManual());
+      assert(!mixLatestControls(next, &old.revision) && radio_channel1_raw == neutral);
+    }
+    radioFrame(1811, 1811, 0);
+    assert(radioInputValid() && radio_channel1_raw == high && radio_channel3_raw == high);
+    assert(mixLatestControls(next) && next.intent.manual[0] == 1 && next.intent.manual[2] == 1);
+    radioFrame(172, 172, 8);
+    assert(!radioInputValid() && !mixLatestControls(old, &next.revision));
+    assert(radio_channel1_raw == high && radio_channel3_raw == high);
+  }
+  // Exactly 250 ms is continuous. The time the task reads it is irrelevant.
+  radioFrame(992, 992, 0);
+  nowUs += 250000;
+  append(Serial2, sbusPacket(1811, 1811, 0));
+  nowUs += 9000;
+  assert(pollRadioInput() && latchRadioInput() && radioInputValid());
+  assert(radio_channel1_raw == 1857 && radio_channel3_raw == 1857);
+  nowUs += 241001;
+  append(Serial2, sbusPacket(992, 992, 0));
+  assert(pollRadioInput() && latchRadioInput() && radio_channel1_raw == neutral);
+}
+
+// Changing the pitch algorithm must not invalidate other axes while the wings are silent.
+static void checkPitchTransitions() {
+  using namespace ControlParameters;
+  resetControlPipeline();
+  flight_mode = 1;
+  pitch_controller = roll_controller = 0;
+  configurationControlScale = 1;
+  Kp_roll_rate = .17f;
+  Kp_FLAP_RATE = 1;
+  Kp_pitch_angle = Ki_pitch_angle = Ki_pitch_rate = Kff_pitch_rate = 0;
+  Kp_pitch_rate = .315f;
+  Kd_pitch_rate = .018f;
+  B_loop_pitch = 1;
+  att[0] = att[1] = 0;
+  ang_vel_filtered[0] = .1f;
+  ang_vel_filtered[2] = .12f;
+  radio_channel1_normalized = radio_channel4_normalized = 0;
+  ControlSample frame;
+  auto step = [&](float q) {
+    ang_vel_filtered[1] = q;
+    nowUs += 2000;
+    assert(publishImuWork(1, nowUs) == ControlWork::Stabilize);
+    finishLocal(frame);
+    assert(mixLatestControls(frame));
+    return pitchPidControlOutput.pidOutput;
+  };
+  updateFlightModeManager();
+  assert(std::fabs(step(.2f) + .063f) < 1.e-6f); // first sample, no D kick
+  if (!aircraftIsSingle()) {
+    AircraftPeerState peers{};
+    peers.rollRate[0] = .3f;
+    peers.rollRate[1] = .45f;
+    publishPeerSamples(LinkSide::Both, peers);
+    step(.2f);
+  }
+  const auto before = frame;
+  const float roll = equivalentRollControlOutput.pidOutput;
+  const float joint = configurationControlOutput.pidOutputs[0];
+  const float yaw = yawRateControlOutput.pidOutput;
+  const float damping = rollDampingControlOutput.dampingCommand;
+  assert(roll != 0 && yaw != 0 && damping != 0 && (aircraftIsSingle() || joint != 0));
+  pitch_controller = 1;
+  updateFlightModeManager();
+  assert(mixLatestControls(frame) && !processStabilize());
+  assert(frame.revision == before.revision && frame.pitchEpoch == before.pitchEpoch);
+  assert(yawRateControlOutput.pidOutput == yaw && rollDampingControlOutput.dampingCommand == damping);
+  assert(equivalentRollControlOutput.pidOutput == roll && configurationControlOutput.pidOutputs[0] == joint);
+  for (int i = 0; i < 50; ++i) {
+    assert(step(-.2f) == 0 && pitchIndiControlOutput.isValid);
+    assert(frame.modeEpoch == before.modeEpoch && frame.pitchEpoch != before.pitchEpoch);
+    assert(equivalentRollControlOutput.pidOutput != 0 && yawRateControlOutput.pidOutput != 0);
+    if (!aircraftIsSingle()) assert(configurationControlOutput.pidOutputs[0] != 0);
+  }
+  pitch_controller = 0;
+  updateFlightModeManager();
+  assert(mixLatestControls(frame) && pitchIndiControlOutput.isValid);
+  assert(std::fabs(step(-.2f) - .063f) < 1.e-6f); // back from INDI
+  assert(std::fabs(step(-.1f) - (.0315f - .9f)) < 1.e-5f); // normal D resumes
+  flight_mode = 0;
+  assert(updateFlightModeManager() == ControlWork::Manual && processManual());
+  assert(mixLatestControls(frame) && frame.modeEpoch != before.modeEpoch);
+  assert(equivalentRollControlOutput.pidOutput == 0 && pitchPidControlOutput.pidOutput == 0);
+  assert(!publishImuWork(2, nowUs) && !processStabilize());
+  flight_mode = 1;
+  updateFlightModeManager();
+  assert(std::fabs(step(.2f) + .063f) < 1.e-6f); // back from manual
+}
+
+static void checkControllerHistory() {
+  using namespace ControlParameters;
+  const auto near = [](float a, float b) { assert(std::fabs(a - b) < 1.e-5f); };
+  B_loop_roll = B_loop_pitch = .1f;
+  Kp_roll_angle = Kp_pitch_angle = 1;
+  Kp_roll_rate = Kp_pitch_rate = .52f;
+  Kd_roll_rate = Kd_pitch_rate = .012f;
+  Ki_roll_angle = Ki_roll_rate = Ki_pitch_angle = Ki_pitch_rate = 0;
+  Kff_roll_rate = Kff_pitch_rate = 0;
+  ImuFeedback imu;
+  RollPid roll;
+  PitchPidController pitch;
+  PitchPidControlOutput p;
+  auto step = [&](bool change, float target, float rate) {
+    imu.ang_vel_filtered[1] = rate;
+    roll.updateAttitude(target, 0, imu.dt, change);
+    pitch.updateAttitude(target, imu, change);
+    const auto r = roll.updateRate(rate, imu.dt);
+    pitch.updateRate(imu, p);
+    near(p.rateTarget, r.rateTarget);
+    near(p.pidOutput, r.pidOutput);
+    return r;
+  };
+  const auto first = step(true, .3f, .2f);
+  near(first.rateTarget, .3f);
+  near(first.pidOutput, .052f);
+  near(first.filteredPidOutput, first.pidOutput);
+  near(first.filteredPidOutputDerivative, 0);
+  const auto second = step(false, .2f, .2f);
+  near(second.rateTarget, .29f);
+  near(second.filteredPidOutputDerivative, (second.pidOutput - first.pidOutput) / imu.dt);
+  const auto restart = step(true, 0, -.2f);
+  near(restart.rateTarget, 0);
+  near(restart.pidOutput, .104f);
+  near(restart.filteredPidOutput, restart.pidOutput);
+  near(restart.filteredPidOutputDerivative, 0);
+
+  PitchIndiController indi;
+  IndiPitchControlOutput out;
+  imu = {};
+  for (float sign : {1.f, -1.f}) {
+    indi.updateAttitude(sign * .3f, imu, true);
+    indi.updateRate(imu, 2000, out);
+    near(out.q_ref, sign * .9f);
+    near(out.delta_e_cmd, -sign * indi_pitch_rate_limit_rad_s * imu.dt);
+    near(out.delta_e_hat, 0);
+    indi.updateAttitude(sign * .301f, imu, false);
+    indi.updateRate(imu, 4000, out);
+    near(out.q_ref, sign * (.903f + Units::toRadians(10.f)));
+  }
+  if (aircraftIsSingle()) return;
+
+  RollFeedback feedback;
+  feedback.valid = true;
+  ControlSample sample;
+  EquivalentRollController equivalent;
+  EquivalentRollResult result{};
+  for (float angle : {89.9f, 90.1f, -90.1f, 179.f, -179.f}) {
+    for (float &a : feedback.angle) a = Units::toRadians(angle);
+    sample.intent.targets.roll = Units::toRadians(-angle);
+    equivalent.updateAttitude(sample, {}, feedback, true, result);
+    equivalent.updateRate(imu, false, result);
+    near(result.roll.equivalentRollAngle, Units::toRadians(angle));
+    if (std::fabs(angle) == 179.f)
+      near(result.roll.rateTarget, Units::toRadians(std::copysign(2.f, angle)));
+  }
+
+  SegmentedRollController segments;
+  for (float &a : feedback.angle) a = 0;
+  for (float rate : {.2f, 0.f, -.2f}) {
+    const bool valid = rate != 0;
+    feedback.valid = valid;
+    for (float &v : feedback.rate) v = rate;
+    segments.updateAttitude(sample.intent.targets.segmentedRoll, feedback, imu, false, result.segmented);
+    segments.updateRate(imu, result.segmented);
+    assert(result.segmented.valid == valid);
+    for (int i = 0; i < aircraftCount() - 1; ++i)
+      near(result.segmented.pidOutputs[i], -.52f * rate);
+  }
+}
+
+static void checkPitchKinematics() {
+  using namespace ControlParameters;
+  Kp_pitch_angle = 3.6f;
+  Ki_pitch_angle = 0;
+  B_loop_pitch = 1;
+  PitchPidController pid;
+  PitchIndiController indi;
+  ImuFeedback imu;
+  PitchPidControlOutput p;
+  IndiPitchControlOutput i;
+  auto check = [&](float angle, float pitch, float yawRate, float denominator) {
+    imu.att[0] = Units::toRadians(angle);
+    imu.ang_vel_filtered[2] = Units::toRadians(yawRate);
+    pid.updateAttitude(Units::toRadians(pitch), imu, true);
+    indi.updateAttitude(Units::toRadians(pitch), imu, true);
+    pid.updateRate(imu, p);
+    indi.updateRate(imu, 2000, i);
+    const float coupling = yawRate * std::sin(imu.att[0]);
+    const float qPid = (3.6f * pitch + coupling) / denominator;
+    const float qIndi = (3.f * pitch + coupling) / denominator;
+    assert(std::fabs(p.rateTarget - Units::toRadians(constrain(qPid, -240.f, 240.f))) < 1.e-5f);
+    assert(std::fabs(i.q_ref - Units::toRadians(constrain(qIndi, -120.f, 120.f))) < 1.e-5f);
+  };
+  check(0, 3, 0, 1);
+  check(45, 3, 2, .70710678f);
+  for (float sign : {-1.f, 1.f}) {
+    for (float roll : {60.f, 89.9f, 90.f, 90.1f, 135.f, 180.f}) {
+      check(roll * sign, 3, 0, .5f);
+      check(roll * sign, -3, 2, .5f);
+    }
+    check(90.f * sign, 0, 0, .5f);
+    check(90.f * sign, 50.f * sign, 0, .5f);
+  }
+}
+
+static void configureIntegralChecks() {
+  using namespace ControlParameters;
+  // Isolate I on every axis and build a non-zero history on both sides of the switch.
+  Kp_roll_angle = Kp_pitch_angle = Kp_roll_rate = Kp_pitch_rate = 0;
+  Kd_roll_rate = Kd_pitch_rate = Kff_roll_rate = Kff_pitch_rate = 0;
+  Ki_roll_angle = Ki_pitch_angle = Ki_roll_rate = Ki_pitch_rate = Ki_yaw_rate = 1;
+  B_loop_roll = B_loop_pitch = 1;
+  Kp_FLAP_RATE = Kff_FLAP_RATE = 0;
+  Ki_FLAP_RATE = configurationControlScale = Kp_Flap = 1;
+  configurationAngle = 3;
+  Trim_pitch_angle = 0;
+  att[0] = att[1] = 0;
+  ang_vel_filtered[0] = ang_vel_filtered[1] = ang_vel_filtered[2] = 0;
+  radio_channel1_normalized = radio_channel2_normalized = radio_channel4_normalized = .5f;
+  flight_mode = 1;
+  pitch_controller = 0;
+}
+
+static void checkModeIntegrals() {
+  using namespace ControlParameters;
+  configureIntegralChecks();
+  ControlSample frame;
+  for (int segmented = 0; segmented <= (aircraftIsSingle() ? 0 : 1); ++segmented) {
+    resetControlPipeline();
+    roll_controller = segmented;
+    publishPeerSamples(LinkSide::Both, {});
+    auto step = [&](bool cleared) {
+      nowUs += 2000;
+      assert(publishStep(1, nowUs) == ControlWork::Stabilize);
+      finishLocal(frame);
+      auto check = [cleared](float value) { assert(cleared ? value == 0 : std::fabs(value) > 0); };
+      check(pitchPidControlOutput.rateTarget);
+      check(pitchPidControlOutput.pidOutput);
+      check(yawRateControlOutput.integralTerm);
+      if (!segmented) {
+        check(equivalentRollControlOutput.rateTarget);
+        check(equivalentRollControlOutput.pidOutput);
+      }
+      for (int i = 0; i < aircraftCount() - 1; ++i) {
+        check(configurationControlOutput.pidOutputs[i]);
+        if (segmented) {
+          check(segmentedRollControlOutput.rateTarget[i]);
+          check(segmentedRollControlOutput.pidOutputs[i]);
+        }
+      }
+    };
+    step(true);
+    step(false);
+    flight_mode = 0;
+    assert(updateFlightModeManager() == ControlWork::Manual && processManual() && mixLatestControls(frame));
+    configurationControlScale = 0;
+    updateFlightModeManager();
+    configurationControlScale = 1;
+    flight_mode = 1;
+    step(true);
+    step(false);
+    // Even a switch too brief for Manual to consume must invalidate all I terms.
+    flight_mode = 0;
+    assert(updateFlightModeManager() == ControlWork::Manual);
+    flight_mode = 1;
+    step(true);
+    step(false);
+  }
+}
+
+// Switching algorithms must not leak state or restart unrelated axes.
+static void checkAlgorithmSwitches() {
+  using namespace ControlParameters;
+  configureIntegralChecks();
+  resetControlPipeline();
+  ControlSample frame;
+  assert(!mixLatestControls(frame));
+  assert(currentFlightMode == MANUAL_MODE && previousFlightMode == MANUAL_MODE);
+  assert(!pitchIndiControlOutput.isValid && pitchPidControlOutput.pidOutput == 0);
+  assert(!segmentedRollControlOutput.selected && equivalentRollControlOutput.pidOutput == 0);
+  assert(yawRateControlOutput.integralTerm == 0 && throttleControlOutput.integralTerm == 0);
+  roll_controller = 0;
+  publishPeerSamples(LinkSide::Both, {});
+  auto step = [&] {
+    nowUs += 2000;
+    assert(publishStep(1, nowUs) == ControlWork::Stabilize);
+    finishLocal(frame);
+  };
+  step();
+  step();
+  assert(pitchPidControlOutput.rateTarget > 0 && equivalentRollControlOutput.rateTarget > 0);
+  const float yawBefore = yawRateControlOutput.integralTerm;
+  const float rollBefore = equivalentRollControlOutput.rateTarget;
+  // PID -> INDI -> PID before the next IMU publication.
+  pitch_controller = 1;
+  updateFlightModeManager();
+  pitch_controller = 0;
+  step();
+  assert(controlModeChanged && pitchPidControlOutput.rateTarget == 0 && !pitchIndiControlOutput.isValid);
+  assert(equivalentRollControlOutput.rateTarget > rollBefore && yawRateControlOutput.integralTerm > yawBefore);
+  step();
+  assert(pitchPidControlOutput.rateTarget > 0);
+  // Disabling yaw I must leave the rate history and other axes intact.
+  Ki_yaw_rate = 0;
+  step();
+  assert(yawRateControlOutput.integralTerm == 0);
+  Ki_yaw_rate = 1;
+  step();
+  assert(std::fabs(yawRateControlOutput.integralTerm - yawBefore) < 1.e-6f);
+  if (aircraftIsSingle()) return;
+
+  for (int segmented : {0, 1}) {
+    auto rollRate = [&] { return segmented ? segmentedRollControlOutput.rateTarget[0]
+                                          : equivalentRollControlOutput.rateTarget; };
+    roll_controller = segmented;
+    step();
+    if (segmented) assert(rollRate() == 0);
+    step();
+    assert(rollRate() > 0);
+    const auto old = frame;
+    const float pitchBefore = pitchPidControlOutput.rateTarget;
+    const float jointBefore = configurationControlOutput.pidOutputs[0];
+    roll_controller = !segmented;
+    updateFlightModeManager();
+    roll_controller = segmented;
+    step();
+    assert(controlModeChanged && frame.rollEpoch != old.rollEpoch && frame.modeEpoch == old.modeEpoch);
+    assert(frame.pitchEpoch == old.pitchEpoch && frame.throttleEpoch == old.throttleEpoch);
+    assert(rollRate() == 0 && pitchPidControlOutput.rateTarget > pitchBefore);
+    assert(configurationControlOutput.pidOutputs[0] > jointBefore);
+    step();
+    assert(!controlModeChanged && rollRate() > 0);
+  }
+  configurationControlScale = 0;
+  step();
+  assert(configurationControlOutput.pidOutputs[0] == 0);
+  configurationControlScale = 1;
+  step();
+  assert(configurationControlOutput.pidOutputs[0] == 0);
+  step();
+  assert(configurationControlOutput.pidOutputs[0] > 0);
+}
+
+static void checkAirspeedCadence() {
+  using Action = AirspeedSchedule::Action;
+  static_assert(AirspeedSamplePeriodUs == 5000u && AirspeedPublishPeriodUs == 20000u);
+  for (uint32_t step : {5000u, 2000u}) {
+    AirspeedSchedule schedule;
+    AirspeedFilter filter;
+    unsigned reads = 0, publications = 0;
+    float expected = 0;
+    uint32_t previous = 0;
+    for (uint32_t t = 0; t < 10000000u; t += step) {
+      const auto action = schedule.poll(t);
+      if (action == Action::Wait) continue;
+      assert(t == ((reads * 5000u + step - 1) / step) * step);
+      // Non-constant measurements ensure all four low-pass updates are used.
+      const float value = 10.f + float(reads % 4);
+      const float dt = (t - previous) * 1.e-6f;
+      expected = reads ? expected + dt / (1.f / (4.f * PI) + dt) * (value - expected) : value;
+      previous = t;
+      ++reads;
+      const uint32_t stamp = 0xffff9000u + t;
+      filter.update({stamp, value, true}, stamp, 2.f);
+      if (action != Action::Publish) continue;
+      assert(t == publications * 20000u);
+      const auto sample = filter.publish();
+      assert(sample.timeUs == stamp && sample.valid);
+      assert(sample.intervalUs == (publications ? 20000u : 0u));
+      assert(std::fabs(sample.value - expected) < 1.e-5f);
+      ++publications;
+    }
+    assert(reads == 2000 && publications == 500);
+  }
+  AirspeedSchedule delayed;
+  assert(delayed.poll(0) == Action::Publish);
+  assert(delayed.poll(65000) == Action::Publish); // never replay missed releases
+  assert(delayed.poll(65000) == Action::Wait);
+  assert(delayed.poll(70000) == Action::Filter && delayed.poll(80000) == Action::Publish);
+  // The schedule stays in phase across uint32_t wrap.
+  for (uint64_t t = 1000000000; t <= 4000000000ULL; t += 1000000000)
+    assert(delayed.poll(uint32_t(t)) == Action::Publish);
+  for (uint64_t t = 4294960000ULL; t <= 4294980000ULL; t += 5000)
+    assert(delayed.poll(uint32_t(t)) == (t % 20000 == 0 ? Action::Publish : Action::Filter));
+
+  AirspeedFilter filter;
+  assert(filterAndPublish(filter, {0, 8, true}, 0, 2.f).valid);
+  filter.update({5000, 12, true}, 5000, 2.f);
+  filter.update({10000, 0, false}, 10000, 2.f);
+  filter.update({15000, 21, true}, 15000, 2.f);
+  auto sample = filterAndPublish(filter, {20000, 21, true}, 20000, 2.f);
+  assert(sample.valid && sample.value == 21 && !sample.intervalUs);
+  sample = filterAndPublish(filter, {40200, 21, true}, 40200, 2.f);
+  assert(sample.intervalUs == 20200);
+  sample = filterAndPublish(filter, {60000, 0, false}, 60000, 2.f);
+  assert(!sample.valid && !sample.intervalUs);
+  sample = filterAndPublish(filter, {80000, 9, true}, 80000, 2.f);
+  assert(sample.valid && sample.value == 9 && !sample.intervalUs);
+}
+
+static void checkAirspeedFilter() {
+  static_assert(AirspeedPublishPeriodUs == 20000u);
+  AirspeedFilter filter;
+  uint32_t t = 0xfffff000u;
+  auto read = [&](float value, bool valid = true, uint32_t age = 0, float hz = 2.f) {
+    const auto result = filterAndPublish(filter, {t, value, valid}, t + age, hz);
+    assert(result.timeUs == t);
+    t += AirspeedPublishPeriodUs;
+    return result;
+  };
+  auto sample = read(5.f);
+  assert(sample.valid && sample.value == 5 && !sample.intervalUs);
+  sample = read(15.f); // Includes micros() wrap.
+  const float alpha = .02f / (.02f + 1.f / (4.f * PI));
+  assert(sample.valid && sample.intervalUs == 20000);
+  assert(std::fabs(sample.value - (5 + 10 * alpha)) < 1.e-5f);
+  assert(read(0, true, 100000).valid);
+  assert(!read(12, true, 100001).valid);
+  assert(read(22).value == 22);
+  assert(!read(18, false).valid); // short read, status fault or calibration
+  assert(!read(-1).valid && !read(101).valid);
+  assert(!read(NAN).valid && !read(INFINITY).valid);
+  assert(!read(7, true, 0, NAN).valid);
+  assert(!read(7, true, 0, 21).valid);
+  sample = read(0);
+  assert(sample.valid && sample.value == 0 && !sample.intervalUs);
+  assert(read(25, true, 0, 0).value == 25);
+  t += 1000000;
+  sample = read(7);
+  assert(sample.valid && sample.value == 7 && !sample.intervalUs);
+  assert(!filterAndPublish(filter, {sample.timeUs, 5, true}, sample.timeUs, 2.f).valid);
+}
+
+static void checkThrottleHandover() {
+  using namespace ControlParameters;
+  resetControlPipeline();
+  flight_mode = airspeed_control_enabled = 1;
+  airspeed_min = 8;
+  airspeed_max = 22;
+  Kp_airspeed = .04f;
+  Ki_airspeed = .01f;
+  throttle_cruise = .5f;
+  ControlSample frame;
+  auto step = [&](uint32_t ms, float stick) {
+    nowUs = ms * 1000;
+    radio_channel3_normalized = 2 * stick - 1;
+    assert(publishStep(1, nowUs) == ControlWork::Stabilize);
+    finishLocal(frame);
+  };
+  AirspeedFilter sensor;
+  airspeed_lpf_hz = 2.f;
+  auto air = [&](float v, bool valid = true, uint32_t age = 0u) {
+    const auto revision = frame.revision;
+    const auto sample = filterAndPublish(sensor, {nowUs - age, v, valid}, nowUs, airspeed_lpf_hz);
+    assert(processAirspeed(sample));
+    assert(!processStabilize() && !processManual() && !mixLatestControls(frame, &revision));
+  };
+  auto check = [&](float command, bool active) {
+    assert(mixLatestControls(frame));
+    assert(throttleControlOutput.speedControlActive == active);
+    assert(std::fabs(throttleControlOutput.throttleCommand - command) < 1.e-6f);
+    assert(throttleControlOutput.integralTerm == 0);
+  };
+  step(60, 0);
+  air(17.8f);
+  check(0, false);
+  step(62, .7f);
+  check(.7f, false); // no fresh controller output after leaving idle
+  step(78, .8f);
+  check(.8f, false);
+  step(80, .8f);
+  air(17.8f);
+  check(.556f, true);
+  // No P or I calculation in Mixer, even if the stick changed since the last sample.
+  step(82, .6f);
+  check(.556f, true);
+  assert(std::fabs(throttleControlOutput.airspeedTarget - 19.2f) < 1.e-5f);
+  step(100, .8f);
+  air(17.8f);
+  for (int i = 0; i < 10; ++i) {
+    assert(mixLatestControls(frame));
+    assert(std::fabs(throttleControlOutput.integralTerm - .00028f) < 1.e-7f);
+  }
+  flight_mode = 0;
+  assert(updateFlightModeManager() == ControlWork::Manual && processManual());
+  assert(mixLatestControls(frame));
+  check(.8f, false);
+  flight_mode = 1;
+  step(102, .8f);
+  check(.8f, false);
+  step(120, .8f);
+  air(17.8f);
+  check(.556f, true);
+  step(140, .8f);
+  air(17.8f, false);
+  check(.8f, false);
+  step(160, .8f);
+  air(0);
+  check(1, true);
+  assert(throttleControlOutput.filteredAirspeed == 0);
+  // Recovery with nonzero unsaturated error seeds feedback without integrating the outage.
+  step(180, .8f);
+  air(0, false);
+  step(200, .8f);
+  air(17.8f);
+  check(.556f, true);
+  step(220, .8f);
+  air(17.8f);
+  assert(mixLatestControls(frame));
+  assert(std::fabs(throttleControlOutput.integralTerm - .00028f) < 1.e-7f);
+
+  // Only the periodic sensor task invalidates feedback. The last PI output
+  // remains unchanged until the invalid publication is consumed.
+  step(340, .8f);
+  assert(mixLatestControls(frame) && throttleControlOutput.speedControlActive);
+  air(7.f, true, 100001);
+  check(.8f, false);
+  step(360, .5f);
+  air(7.f);
+  check(.82f, true);
+  for (unsigned t = 380; t < 2220; t += 20) {
+    step(t, .5f);
+    air(7.f, false);
+    check(.5f, false);
+  }
+  step(2220, .5f);
+  check(.5f, false);
+  air(21.f);
+  check(.26f, true);
+  assert(throttleControlOutput.filteredAirspeed == 21.f);
+  step(2240, .5f);
+  air(21.f);
+  assert(mixLatestControls(frame));
+  assert(std::fabs(throttleControlOutput.integralTerm + .0012f) < 1.e-7f);
+  // An invalid sample after another long gap cannot re-enable the loop.
+  step(4240, .5f);
+  air(0.f, false);
+  check(.5f, false);
+  step(4260, .5f);
+  air(7.f);
+  check(.82f, true);
+}
+
+// Start a seven-board relay late, with both UARTs already receiving.
+static void checkLinkStartup(bool left) {
+  auto &parent = left ? Serial5 : Serial3;
+  auto &child = left ? Serial3 : Serial5;
+  auto put = [](auto &bytes, unsigned offset, int value) {
+    bytes[offset] = uint8_t(value);
+    bytes[offset+1] = uint8_t(value >> 8);
+  };
+  auto seal = [](auto &bytes) {
+    bytes.back() = 0;
+    for (unsigned i = 0; i + 1 < bytes.size(); ++i) bytes.back() += bytes[i];
+  };
+  std::vector<uint8_t> command(40), state(34);
+  command[0] = state[0] = 0x55;
+  command[1] = 0x60;
+  state[1] = 0x71;
+  state[2] = left;
+  for (int i = 1; i <= 20; ++i) {
+    nowUs = 2000 * i;
+    put(command, 33, i);
+    seal(command);
+    append(parent, command);
+    nowUs += 1000;
+    put(state, 11, 400); put(state, 13, 900);
+    put(state, 17, 480 + i); put(state, 19, 800);
+    seal(state);
+    append(child, state);
+  }
+  assert(!wakes[1] && !wakes[2]);
+  nowUs = 1000000;
+  FrameRx::enableNotifications();
+  // A bad checksum, wrong side, or partial frame cannot replace the snapshot.
+  auto invalid = command;
+  invalid.back() ^= 1;
+  append(parent, invalid);
+  state[2] = !left;
+  seal(state);
+  append(child, state);
+  append(parent, {command.begin(), command.begin() + 10});
+  assert(wakes[1] + wakes[2] == 3); // all three bursts require task-side validation
+  AircraftPeerState peers;
+  const auto sides = pollFlightLinks(peers);
+  assert(sides == (left ? LinkSide::Left : LinkSide::Right));
+  publishPeerSamples(sides, peers);
+  assert(!pollFlightLinks(peers));
+  assert(child.tx == command && linkFrameCounts().parentRx == 20);
+  assert(std::fabs(latestParentCommand().target.pitch - .020f) < 1e-6f);
+  const auto times = lastLinkReceiveTimes();
+  assert(times.parentMs == 40 && (left ? times.leftMs : times.rightMs) == 41);
+  assert(FrameRx::drops(FrameRx::Source::Left) == 19 && FrameRx::drops(FrameRx::Source::Right) == 19);
+  att[0] = .2f;
+  ang_vel_filtered[0] = .1f;
+  ControlSample frame;
+  assert(publishStep(9, nowUs) == ControlWork::Manual && processManual() && mixLatestControls(frame));
+  const int slot = left ? 2 : 3;
+  assert(std::fabs(configurationControlOutput.measuredAngles[slot] - .3f) < 1e-6f);
+  assert(std::fabs(configurationControlOutput.measuredRates[slot] - .3f) < 1e-6f);
+  assert(std::fabs(configurationControlOutput.measuredAngles[slot+2] - .3f) < 1e-6f);
+  assert(std::fabs(configurationControlOutput.measuredRates[slot+2] - .5f) < 1e-6f);
+}
+
 int main(int argc, char **argv) {
   checkFlexibleServoDelay();
-  assert(argc == 2);
+  checkIndiDelay();
+  assert(argc == 2 || (argc == 3 && aircraftCount() == 7 && !std::strcmp(argv[2], "startup")));
   aircraftIdParameter = !std::strcmp(argv[1], "master") ? 1 : (!std::strcmp(argv[1], "left") ? 2 : 3);
   activateAircraftConfiguration();
   initializeCommandLinks();
   initializeSensorLinks();
+  if (argc == 3) {
+    checkLinkStartup(aircraftIsLeft());
+    std::printf("OK startup %s: latest state/command, RX timestamps and downstream joints\n", argv[1]);
+    return 0;
+  }
+  FrameRx::enableNotifications();
+  if (aircraftId() == 1 && !aircraftIsSingle()) checkRollStartup();
   if (aircraftId() == 1) master(); else slave(aircraftIsLeft());
   // Quiescent reset must forget all gates, subscribers and cached outputs.
   resetControlPipeline();
   ControlSample frame;
   assert(!mixLatestControls(frame));
-  const auto work = publishImuWork(0, 0);
-  assert((work & ControlWork::Pitch) && (work & ControlWork::LocalRoll));
-  assert(bool(work & ControlWork::Yaw) == (aircraftId() == 1));
-  assert(!(work & ControlWork::EquivalentRoll));
-  assert(processPitch() && processLocalRoll() && !processEquivalentRoll());
-  if (work & ControlWork::Yaw) assert(processYaw());
+  ControlParameters::flight_mode = 1;
+  const auto work = publishStep(0, 0);
+  if (work == ControlWork::Manual) assert(aircraftId() != 1 && processManual());
+  else {
+    bool ran = false;
+    assert(work == ControlWork::Stabilize && processStabilize(&ran));
+    assert(ran == aircraftIsSingle());
+  }
   assert(mixLatestControls(frame) && frame.sequence == 1);
   assert(mixLatestControls(frame));
   if (aircraftId() == 1) checkIndividualIntegrals();
+  if (aircraftId() == 1) checkRadioWithoutImu();
+  if (aircraftId() == 1) checkPitchTransitions();
+  if (aircraftId() == 1) checkCascadeTiming();
+  if (aircraftId() == 1) {
+    checkControllerHistory();
+    checkPitchKinematics();
+    checkModeIntegrals();
+    checkAlgorithmSwitches();
+    checkAirspeedCadence();
+    checkAirspeedFilter();
+    checkThrottleHandover();
+  }
   assert(!criticalDepth);
   std::printf("OK count=%d role=%s\n", aircraftCount(), argv[1]);
 }

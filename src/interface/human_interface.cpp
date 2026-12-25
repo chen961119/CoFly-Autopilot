@@ -2,7 +2,6 @@
 #include "config/aircraft_config.h"
 #include "config/serial_config.h"
 #include "interface/human_interface.h"
-#include "system/flight_clock.h"
 #include "system/rtos_sync.h"
 #include <Adafruit_SSD1306.h>
 #include "logging/logger.h"
@@ -15,7 +14,10 @@
 #include "parameters/parameter_service.h"
 
 namespace {
-// 按键相关
+// HAPS50-CAN：SW1/BTN4 接 U20.16，SW3/BTN3 接 U20.21。D31 是 CTX3。
+constexpr unsigned calibrationPin = 41, modePin = 36;
+constexpr unsigned led1Pin = 33, led2Pin = 32; // 两灯均由低电平点亮。
+bool led2On = false; // 仅由 HMI 任务读写。
 const int DEBOUNCE_DELAY = 10;              // 消抖时间(ms)
 const unsigned long SHORT_PRESS_TIME = 50;  // 短按时间(ms)
 const unsigned long LONG_PRESS_TIME = 1000; // 长按时间(ms)
@@ -24,6 +26,11 @@ struct Button {
   uint32_t rawChanged = 0, pressedAt = 0;
 };
 Button modeButton, calibrationButton;
+struct {
+  bool visible = false;
+  const char *rejection = nullptr;
+  uint32_t lastRunningMs = 0;
+} calibrationNotice;
 bool displayReady = false, slicedRefresh = false;
 constexpr unsigned displayBytes = SCREEN_WIDTH * SCREEN_HEIGHT / 8;
 unsigned displayOffset = displayBytes;
@@ -82,9 +89,6 @@ const unsigned char logo[] PROGMEM = {
 unsigned long lastdispTime = 0;
 unsigned int displayfreq = 10; // 显示屏帧率。
 
-unsigned long blink_counter, blink_delay;
-bool blinkAlternate;
-
 void refreshDisplay() {
   if (!displayReady) return;
   if (slicedRefresh) displayOffset = 0;
@@ -92,23 +96,26 @@ void refreshDisplay() {
 }
 } // namespace
 
-// 根据当前飞行模式设置 32、33 号模式指示灯电平。
+void initializeFlightModeIndicators() {
+  pinMode(led1Pin, OUTPUT);
+  digitalWrite(led1Pin, HIGH);
+  pinMode(led2Pin, OUTPUT);
+  digitalWrite(led2Pin, HIGH);
+  led2On = false;
+}
+
+// 手动亮 LED2，增稳两灯均灭。只有灯态变化时才写 GPIO。
 void displayFlightModeIndicators(FlightMode mode) {
-  if (mode == STABILIZE_MODE) {
-    digitalWrite(33, HIGH);
-    digitalWrite(32, HIGH);
-  } else if (mode == MANUAL_MODE) {
-    digitalWrite(33, HIGH);
-    digitalWrite(32, LOW);
-  }
+  const bool manual = mode == MANUAL_MODE;
+  if (manual == led2On) return;
+  digitalWrite(led2Pin, manual ? LOW : HIGH);
+  led2On = manual;
 }
 
 // 初始化按键和 OLED。
 void initializeHumanInterface() {
-  pinMode(32, OUTPUT);
-  pinMode(33, OUTPUT);
-  pinMode(36, INPUT_PULLUP);
-  pinMode(31, INPUT_PULLUP);
+  pinMode(modePin, INPUT_PULLUP);
+  pinMode(calibrationPin, INPUT_PULLUP);
   displayReady = display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS);
   if (!displayReady) {
     USBSerial.println(F("SSD1306 allocation failed"));
@@ -141,41 +148,8 @@ if ((aircraftId() == 1)) {
   if (!imuCalibrationValid()) displayAttitude();
 }
 
-// 按当前闪烁间隔更新板载 LED，供观察主循环是否仍在运行。
-void loopBlink() {
-  // 以长短交替的节奏闪烁板载 LED，表示主循环仍在运行。
-  if (current_time - blink_counter > blink_delay) {
-    blink_counter = micros();
-    digitalWrite(13, blinkAlternate); // 13 号引脚连接板载 LED。
-
-    if (blinkAlternate == 1) {
-      blinkAlternate = 0;
-      blink_delay = 100000;
-    } else if (blinkAlternate == 0) {
-      blinkAlternate = 1;
-      blink_delay = 2000000;
-    }
-  }
-}
-
-// 按指定次数闪烁板载 LED；upTime、downTime 单位为 ms。
-void setupBlink(int numBlinks, int upTime, int downTime) {
-  // 初始化阶段按指定次数和亮灭时间闪烁；时间单位为 ms。
-  for (int j = 1; j <= numBlinks; j++) {
-    digitalWrite(13, LOW);
-    delay(downTime);
-    digitalWrite(13, HIGH);
-    delay(upTime);
-  }
-}
-
-
-//=========================================================================================//
-
-// 显示和打包辅助函数。
-
 // 把传入的机体编号文字绘制到 OLED 指定位置并立即刷新。
-void displayID(char *ss) {
+void displayID(const char *ss) {
   if (!displayReady) return;
   if (parameterRebootRequired()) { displayRebootRequired(); return; }
   // display.clearDisplay();
@@ -205,7 +179,7 @@ void displayfilenum() {
   if (!displayReady) return;
   if (parameterRebootRequired()) { displayRebootRequired(); return; }
   drawLoggerStatus(loggerStatus());
-  display.display();
+  refreshDisplay();
 }
 
 // 按显示频率刷新相对转角及姿态角；关闭显示时直接返回。
@@ -222,6 +196,39 @@ void displayRebootRequired() {
   display.print("REQUIRED");
   refreshDisplay();
   shown = true;
+}
+
+// 只覆盖左侧 16 列，保留右侧日志状态和机号。按键作业结束后再显示约 4 秒。
+static bool drawButtonCalibration() {
+  if (!calibrationNotice.visible) return false;
+  const auto state = sensorCalibrationSnapshot();
+  const auto now = millis();
+  const char *rejection = calibrationNotice.rejection;
+  const bool running = !rejection && state.fromButton && !strcmp(state.status, "RUNNING");
+  if (running) calibrationNotice.lastRunningMs = now;
+  if ((!rejection && !state.fromButton) || now - calibrationNotice.lastRunningMs >= 4000u) {
+    calibrationNotice.visible = false;
+    return false;
+  }
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0, 0);
+  if (rejection || !strcmp(state.status, "FAILED")) {
+    display.print(rejection ? "IMU CAL REJECTED" : "IMU CAL FAILED");
+    display.setCursor(0, 12);
+    display.print(rejection ? rejection : state.error);
+  } else if (running) {
+    display.print("IMU CAL ");
+    display.print(int(state.progress));
+    display.print('%');
+    display.setCursor(0, 12);
+    display.print("Keep flat/still");
+  } else {
+    display.print("IMU APPLIED");
+    display.setCursor(0, 12);
+    display.print(!strcmp(state.storage, "SAVED") ? "SAVED" : "SAVE PENDING");
+  }
+  return true;
 }
 
 void displayAttitude() {
@@ -250,6 +257,10 @@ void displayAttitude() {
   drawLoggerStatus(status);
   lastStatus = status;
   display.fillRect(0, 0, 96, 32, SSD1306_BLACK);
+  if (drawButtonCalibration()) {
+    refreshDisplay();
+    return;
+  }
   if (!aircraftConfigurationValid()) {
     display.setTextSize(1);
     display.setTextColor(SSD1306_WHITE);
@@ -397,15 +408,15 @@ void pollButton(Button &button, unsigned pin, bool isModeButton) {
       queueUsbDiagnosticOutput(message, sizeof(message) - 1);
       setFlightLocked(!isFlightLocked());
     } else {
-      requestButtonImuCalibration();
+      calibrationNotice = {true, requestButtonImuCalibration(), now};
     }
   }
 }
 }
 
 void ProcessButtonState() {
-  pollButton(modeButton, 36, true);
-  pollButton(calibrationButton, 31, false);
+  pollButton(modeButton, modePin, true);
+  pollButton(calibrationButton, calibrationPin, false);
 }
 
 #if COFLY_BUILD_HIL

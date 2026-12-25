@@ -9,10 +9,8 @@ bool loggerSdReady();
 LoggerStatus loggerStatus();
 void flushLogger();
 unsigned int loggerFileNumber();
-void startFlightStorage();
-// Control producer and low-priority storage consumer, respectively.
-struct ImuFeedback;
-void captureFlightServices(const ImuFeedback *mixedImu);
-void serviceFlightLogger();
+// Logger 每 20 ms 采集一份快照供数传、诊断和 Storage 使用。
+struct ControlSample;
+void sampleFlightServices(const ControlSample &mixed);
 uint32_t droppedFlightLogSamples();
 uint32_t flightLogWriteFailures();

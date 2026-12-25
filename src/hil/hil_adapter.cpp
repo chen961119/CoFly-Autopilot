@@ -9,7 +9,6 @@
 #include "hil/hil_output.h"
 #include "sensors/sensor_processing.h"
 #include "sensors/filters.h"
-#include "config/aircraft_config.h"
 #include "radio_comm/radio_comm.h"
 #include "math/units.h"
 #include <math.h>
@@ -22,13 +21,18 @@ bool hilApplyLocalState(const Hil::State&s,uint32_t step,bool first){
               cy=cosf(-att[2]*0.5f),sy=sinf(-att[2]*0.5f);
   quat[0]=cr*cp*cy+sr*sp*sy;quat[1]=sr*cp*cy-cr*sp*sy;
   quat[2]=cr*sp*cy+sr*cp*sy;quat[3]=cr*cp*sy-sr*sp*cy;
-  if(aircraftId()==1){float*channels[]={&radio_channel1_normalized,&radio_channel2_normalized,&radio_channel3_normalized,
-    &radio_channel4_normalized,&radio_channel5_normalized,&radio_channel6_normalized,&radio_channel7_normalized,&radio_channel8_normalized};
-    for(unsigned i=0;i<8;++i)*channels[i]=s.radio[i];}
   hilSetVirtualOutputPermit((s.flags&Hil::StateOutputPermit)!=0);
   updateAngularVelocityFilters();
   updateAngularAccelerationWithDt(first?0.0f:float(HilConfig::StepUs)*1.0e-6f);
   for(unsigned i=0;i<3;++i)if(!Hil::finite(ang_vel_filtered[i])||!Hil::finite(ang_acc[i]))return false;
   return true;
+}
+
+void hilApplyRadioInput(const Hil::State &state) {
+  float *channels[] = {&radio_channel1_normalized, &radio_channel2_normalized,
+                       &radio_channel3_normalized, &radio_channel4_normalized,
+                       &radio_channel5_normalized, &radio_channel6_normalized,
+                       &radio_channel7_normalized, &radio_channel8_normalized};
+  for (unsigned i = 0; i < 8; ++i) *channels[i] = state.radio[i];
 }
 #endif

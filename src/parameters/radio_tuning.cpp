@@ -1,6 +1,7 @@
 #include "parameters/radio_tuning.h"
 #include "parameters/parameter_text.h"
-#include "parameters/parameter_service.h"
+#include "parameters/parameter_sd.h"
+#include "system/rtos_sync.h"
 #include "radio_comm/radio_comm.h"
 #include <math.h>
 #include <stdio.h>
@@ -15,6 +16,19 @@ struct Channel {
   bool active = false;
 };
 Channel channels[Count];
+
+struct Input {
+  float value = 0;
+  bool valid = false;
+};
+Input processed[Count]{};
+
+// 一次锁存 CH5～8，计算映射和参数校验时不占用临界区。
+void captureInputs(Input (&inputs)[Count]) {
+  TaskCriticalSection guard;
+  for (unsigned i = 0; i < Count; ++i)
+    inputs[i].valid = readTuningChannel(FirstChannel + i, inputs[i].value);
+}
 
 bool supported(unsigned slot) {
 #if defined USE_SBUS_RX
@@ -72,6 +86,8 @@ float mappedValue(const FlightParameter &p, const Binding &b, float input) {
 
 const char *stageBindings(const FlightParameter *table, size_t count, char *const *fields,
                           Binding *result, char *const *levels, double *snapshot) {
+  Input inputs[Count];
+  captureInputs(inputs);
   for (unsigned slot = 0; slot < Count; ++slot, fields += 3) {
     auto &b = result[slot];
     b = {};
@@ -97,9 +113,8 @@ const char *stageBindings(const FlightParameter *table, size_t count, char *cons
       if (result[j].key == b.key) return "CONFLICT";
 
     // Commit a valid receiver position and the binding in the same SD transaction.
-    float input;
-    if (readTuningChannel(FirstChannel + slot, input))
-      snapshot[index] = mappedValue(table[index], b, input);
+    if (inputs[slot].valid)
+      snapshot[index] = mappedValue(table[index], b, inputs[slot].value);
   }
   return nullptr;
 }
@@ -130,12 +145,17 @@ void clearActivity() {
   for (auto &ch : channels) ch.active = false;
 }
 
-void update() {
+bool update() {
+  Input inputs[Count];
+  captureInputs(inputs);
+  bool apply[Count]{};
+  float values[Count]{};
+  bool changed = false;
   for (unsigned i = 0; i < Count; ++i) {
     auto &ch = channels[i];
     if (!ch.target) continue;
-    float input;
-    if (!readTuningChannel(FirstChannel + i, input)) {
+    const float input = inputs[i].value;
+    if (!inputs[i].valid) {
       ch.active = false;
       continue;
     }
@@ -149,21 +169,68 @@ void update() {
     const float value = mappedValue(*ch.target, b, input);
     if (ch.active && isSwitch(*ch.target) && value == mappedValue(*ch.target, b, ch.previous))
       continue;
-    if (ch.target->read() == value || saveParameterValue(ch.target->name, value)) {
-      ch.previous = input;
-      ch.active = true;
-    }
+    if (!validParameterValue(*ch.target, value)) continue;
+    ch.previous = input;
+    ch.active = true;
+    values[i] = value;
+    apply[i] = ch.target->read() != value;
+    changed |= apply[i];
   }
+
+  // resolve 只允许立即生效、独立可调的 SD 字段。Parameters 一次提交整帧。
+  TaskCriticalSection guard;
+  for (unsigned i = 0; i < Count; ++i) {
+    if (apply[i]) channels[i].target->write(values[i]);
+    processed[i] = inputs[i];
+  }
+  return changed;
 }
 
-void describe(unsigned slot, char *text, size_t capacity) {
-  const auto &ch = channels[slot];
-  const auto &b = bindings[slot];
-  if (!ch.target) {
-    snprintf(text, capacity, "%s", b.key ? "INVALID" : "OFF");
+static Status captureStatus() {
+  Status status{};
+  for (unsigned i = 0; i < Count; ++i) {
+    const auto &ch = channels[i];
+    status.slots[i] = {bindings[i], ch.target ? ch.target->name : nullptr,
+                       ch.target ? ch.target->read() : 0, ch.active};
+  }
+  status.sdSave = ParameterSD::saveEnabled;
+  return status;
+}
+
+static Status published;
+// 比较 Parameters 实际消费的通道。若等待期间又收到新帧，按最新值重新判断。
+bool inputChanged() {
+  TaskCriticalSection guard;
+  for (unsigned i = 0; i < Count; ++i) {
+    if (!published.slots[i].name) continue;
+    float input = 0;
+    const bool valid = readTuningChannel(FirstChannel + i, input);
+    if (valid != processed[i].valid || (valid && input != processed[i].value)) return true;
+  }
+  return false;
+}
+
+void publishStatus() {
+  const Status status = captureStatus();
+  TaskCriticalSection guard;
+  published = status;
+}
+
+Status readStatus() {
+#if COFLY_BUILD_HIL
+  return captureStatus(); // The HIL session owns both configuration and observation.
+#else
+  TaskCriticalSection guard;
+  return published;
+#endif
+}
+
+void Status::Slot::describe(char *text, size_t capacity) const {
+  if (!name) {
+    snprintf(text, capacity, "%s", binding.key ? "INVALID" : "OFF");
     return;
   }
-  snprintf(text, capacity, "%s,%.9g,%.9g,%.9g,%u", ch.target->name,
-           b.low, b.high, ch.target->read(), unsigned(ch.active));
+  snprintf(text, capacity, "%s,%.9g,%.9g,%.9g,%u", name,
+           binding.low, binding.high, value, unsigned(active));
 }
 } // namespace RadioTuning

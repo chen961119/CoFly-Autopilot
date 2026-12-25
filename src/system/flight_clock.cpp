@@ -21,7 +21,7 @@ float dt = 0.0f;
 unsigned long current_time = 0;
 namespace {
 FlightTimingStats timing{};
-uint32_t periodUs = MixerPeriodUs;
+uint32_t periodUs = 1000000u / CONTROL_LOOP_RATE_HZ;
 bool clockStarted = false;
 uint32_t previousCycles;
 }
@@ -49,8 +49,8 @@ void finishFlightCycle(uint32_t imuToPwmUs, uint32_t executionUs, uint32_t misse
   ++timing.cycles;
   timing.totalPeriodUs += periodUs;
   timing.missedReleases += missed;
-  if (periodUs >= 2 * MixerPeriodUs) ++timing.intervalsAtLeast2ms;
-  if (executionUs > MixerPeriodUs) ++timing.executionsOver1ms;
+  if (periodUs >= 2000u) ++timing.intervalsAtLeast2ms;
+  if (executionUs > 1000u) ++timing.executionsOver1ms;
   if (periodUs > timing.maxPeriodUs) timing.maxPeriodUs = periodUs;
   if (executionUs > timing.maxExecutionUs) timing.maxExecutionUs = executionUs;
   timing.lastImuToPwmUs = imuToPwmUs;

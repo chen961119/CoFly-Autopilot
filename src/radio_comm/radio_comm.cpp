@@ -3,12 +3,15 @@
 // 原始实现来自 Nicholas Rehm 的 dRehmFlight 项目，后续按本项目硬件接线调整。
 #include <Arduino.h>
 #include "radio_comm/radio_comm.h"
+#include "system/frame_rx.h"
 #if !defined(COFLY_BUILD_SIL)
 #include <SBUS.h>  // SBUS 接收机驱动。
 #include "system/rtos_sync.h"
 #include <FreeRTOS.h>
 #include <task.h>
+#if defined USE_PPM_RX || defined USE_PWM_RX
 #include <util/atomic.h>
+#endif
 #include <atomic>
 // 以下引脚用于 PWM 接收机；SBUS 实际使用 SbusSerial。
 const int ch1Pin = 15; // 通道 1：滚转
@@ -27,8 +30,18 @@ struct ReceiverFrame {
   bool failsafe = false;
   uint32_t sequence = 0;
 };
-ReceiverFrame publishedRadio, controlRadio;
-std::atomic<uint32_t> lostFrameCount{0};
+ReceiverFrame pendingRadio, controlRadio;
+bool newRadioInput = false;
+constexpr uint32_t radioTimeoutUs = 250000u;
+
+bool validRadioFrame(const ReceiverFrame &frame, uint32_t now) {
+  if (frame.failsafe) return false;
+  for (unsigned i = 0; i < 4; ++i) {
+    if (!frame.received[i] || now - frame.receivedAt[i] > radioTimeoutUs ||
+        frame.channels[i] < 800 || frame.channels[i] > 2200) return false;
+  }
+  return true;
+}
 #if defined USE_PPM_RX || defined USE_PWM_RX
 unsigned long rising_edge_start_1, rising_edge_start_2, rising_edge_start_3, rising_edge_start_4, rising_edge_start_5, rising_edge_start_6;
 volatile unsigned long channel_1_raw, channel_2_raw, channel_3_raw, channel_4_raw, channel_5_raw, channel_6_raw;
@@ -53,19 +66,22 @@ SBUS sbus(SbusSerial);
 } // namespace
 
 uint32_t sbusLostFrameCount() {
-  return lostFrameCount.load(std::memory_order_relaxed);
+#if defined(USE_SBUS_RX) && !COFLY_BUILD_HIL
+  return FrameRx::lostFrames();
+#else
+  return 0;
+#endif
+}
+
+uint32_t radioExpiryDelayMs() {
+  if (!controlRadio.received[0]) return UINT32_MAX;
+  const uint32_t elapsed = micros() - controlRadio.receivedAt[0];
+  return elapsed > radioTimeoutUs ? 0u : (radioTimeoutUs - elapsed) / 1000u + 1u;
 }
 
 bool radioInputValid() {
-  const uint32_t now = micros();
-  for (unsigned i = 0; i < 4; ++i)
-    if (!controlRadio.received[i] || now - controlRadio.receivedAt[i] > 250000u) return false;
-  if (controlRadio.failsafe) return false;
-  const int values[] = {radio_channel1_raw, radio_channel2_raw, radio_channel3_raw, radio_channel4_raw};
-  for (int value : values) if (value < 800 || value > 2200) return false;
-  return true;
+  return validRadioFrame(controlRadio, micros());
 }
-
 
 // 按编译配置初始化 PPM、PWM 或 SBUS 接收机及相应中断。
 void radioSetup() {
@@ -149,7 +165,7 @@ bool readTuningChannel(unsigned channel, float &normalized) {
   return true;
 }
 
-void updateRadioNormalized() {
+static void updateRadioNormalized() {
   radio_channel1_normalized = normalizeRadioChannel(radio_channel1_raw, radioChannelParameters[0]);
   radio_channel2_normalized = normalizeRadioChannel(radio_channel2_raw, radioChannelParameters[1]);
   radio_channel3_normalized = normalizeRadioChannel(radio_channel3_raw, radioChannelParameters[2]);
@@ -160,7 +176,19 @@ void updateRadioNormalized() {
   radio_channel8_normalized = normalizeRadioChannel(radio_channel8_raw, radioChannelParameters[7]);
 }
 
-void pollRadioInput() {
+bool takeNewRadioInput() {
+  TaskCriticalSection guard;
+  const bool fresh = newRadioInput;
+  newRadioInput = false;
+  return fresh;
+}
+
+void refreshRadioNormalization() {
+  TaskCriticalSection guard;
+  if (radioInputValid()) updateRadioNormalized();
+}
+
+bool pollRadioInput() {
   ReceiverFrame frame{};
 #if defined USE_PPM_RX || defined USE_PWM_RX
   // GPIO edge ISRs may preempt FreeRTOS critical sections. Keep this hardware
@@ -178,32 +206,34 @@ void pollRadioInput() {
     }
   }
 #elif defined USE_SBUS_RX
-  uint16_t channels[16]{};
-  bool failsafe, lost;
-  if (!sbus.read(channels, &failsafe, &lost)) return;
-  // Count each receiver-reported RF loss once, even if Control skips this snapshot.
-  if (lost) lostFrameCount.fetch_add(1, std::memory_order_relaxed);
-  frame.failsafe = failsafe;
-  const float scale = 0.615f;
-  for (unsigned i = 0; i < 8; ++i) frame.channels[i] = channels[i] * scale + 895.0f;
-  const uint32_t now = micros();
+#if COFLY_BUILD_HIL
+  return false; // The simulation session injects the receiver channels directly.
+#else
+  uint8_t bytes[FrameRx::SbusSize];
+  uint32_t now;
+  if (!FrameRx::takeRadio(bytes, now)) return false;
+  frame.failsafe = bytes[23] & 8;
+  // SBUS packs sixteen little-endian 11-bit channels after the header.
+  for (unsigned i = 0; i < 8; ++i) {
+    const unsigned shift = (11 * i) % 8;
+    const auto *p = bytes + 1 + (11 * i) / 8;
+    const unsigned packed = p[0] | (p[1] << 8) | (p[2] << 16);
+    frame.channels[i] = ((packed >> shift) & 0x7ffu) * 0.615f + 895.0f;
+  }
   for (unsigned i = 0; i < 4; ++i) {
     frame.receivedAt[i] = now;
     frame.received[i] = true;
   }
 #endif
-  taskENTER_CRITICAL();
-  frame.sequence = publishedRadio.sequence + 1;
-  publishedRadio = frame;
-  taskEXIT_CRITICAL();
+#endif
+  frame.sequence = pendingRadio.sequence + 1;
+  pendingRadio = frame;
+  return true;
 }
 
-void latchRadioInput() {
-  ReceiverFrame frame;
-  taskENTER_CRITICAL();
-  frame = publishedRadio;
-  taskEXIT_CRITICAL();
-  // The existing 500 Hz filter uses the previous filtered input between
+bool latchRadioInput() {
+  const ReceiverFrame &frame = pendingRadio;
+  // The channel filter uses the previous filtered input between
   // SBUS frames; PWM/PPM instead use the latest measured pulse widths.
 #if defined USE_SBUS_RX
   const bool hasInput = controlRadio.sequence != frame.sequence;
@@ -214,13 +244,27 @@ void latchRadioInput() {
   int *const raw[] = {&radio_channel1_raw, &radio_channel2_raw, &radio_channel3_raw,
                       &radio_channel4_raw, &radio_channel5_raw, &radio_channel6_raw,
                       &radio_channel7_raw, &radio_channel8_raw};
-  for (unsigned i = 0; i < 4; ++i) {
-    const int sample = hasInput ? frame.channels[i] : *raw[i];
-    *raw[i] = (1.0 - b) * *raw[i] + b * sample;
+  // Mixer may preempt Radio. Publish one consistent set for logging and tuning.
+  TaskCriticalSection guard;
+  // 未收到可用的四通道输入时，不归一化初值，也不把无效数据写入滤波历史。
+  if (!validRadioFrame(frame, micros())) {
+    for (bool &received : pendingRadio.received) received = false;
+    controlRadio = frame;
+    return false;
   }
-  for (unsigned i = 4; i < 8; ++i) *raw[i] = frame.channels[i];
-  controlRadio = frame;
-  updateRadioNormalized();
+  if (hasInput) {
+    for (unsigned i = 0; i < 4; ++i) {
+      // 按收帧时间判断连续性，超时唤醒和恢复帧先后到达时结果相同。
+      const bool haveHistory = controlRadio.received[i] &&
+          frame.receivedAt[i] - controlRadio.receivedAt[i] <= radioTimeoutUs;
+      *raw[i] = haveHistory ? (1.0 - b) * *raw[i] + b * frame.channels[i] : frame.channels[i];
+    }
+    for (unsigned i = 4; i < 8; ++i) *raw[i] = frame.channels[i];
+    controlRadio = frame;
+    updateRadioNormalized();
+    newRadioInput = true;
+  }
+  return hasInput;
 }
 
 #if defined USE_PPM_RX || defined USE_PWM_RX

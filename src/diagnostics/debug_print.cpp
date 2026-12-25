@@ -1,6 +1,7 @@
 #include "math/units.h"
 #include "logging/flight_service_sample.h"
 #include "logging/logger.h"
+#include "diagnostics/rtos_trace.h"
 #include "radio_comm/radio_comm.h"
 #include "control/control_output.h"
 #include "control/control_modes.h"
@@ -12,6 +13,7 @@
 #include "control/command_generation.h"
 #include "system/flight_clock.h"
 #include "system/flight_tasks.h"
+#include "system/frame_rx.h"
 #include "interaircraft_comm/interaircraft_comm.h"
 #include "sensors/sensor_processing.h"
 #include <stdio.h>
@@ -47,6 +49,13 @@ int32_t &attitudeDebugSetting() { return attitude_debug; }
 int32_t &quaternionDebugSetting() { return quaternion_debug; }
 
 #if !defined(COFLY_BUILD_SIL)
+bool debugPrintsEnabled() {
+  return actuatorOutputDebugSetting() || controlModeDebugSetting() || airspeedDebugSetting() ||
+         radioDebugSetting() || desiredStateDebugSetting() || configurationDebugSetting() ||
+         pidOutputDebugSetting() || servoCommandsDebugSetting() || loopRateDebugSetting() ||
+         gyroDebugSetting() || accelDebugSetting() || attitudeDebugSetting() || quaternionDebugSetting();
+}
+
 void runDebugPrints() {
   printActuatorOutput(actuatorOutputDebugSetting());
   printControlMode(controlModeDebugSetting());
@@ -292,31 +301,51 @@ void printLoopRate(int enabled) {
     output.print(F(" missed:")); output.print(stats.missedReleases);
     output.print(F(" intervals_ge_2ms:")); output.print(stats.intervalsAtLeast2ms);
     output.print(F(" execution_gt_1ms:")); output.print(stats.executionsOver1ms);
+#if !COFLY_BUILD_HIL
+    output.print(F(" sbus_rx:")); output.print(FrameRx::radioFrames());
+    output.print(F(" sbus_rx_err:")); output.print(FrameRx::drops(FrameRx::Source::Radio));
+    output.print(F(" rx_drop(L/R/X6/USB):"));
+    output.print(FrameRx::drops(FrameRx::Source::Left)); output.print('/');
+    output.print(FrameRx::drops(FrameRx::Source::Right)); output.print('/');
+    output.print(FrameRx::drops(FrameRx::Source::X6)); output.print('/');
+    output.print(FrameRx::drops(FrameRx::Source::Usb));
+#endif
     output.print(F(" log_drops:")); output.print(droppedFlightLogSamples());
     output.print(F(" log_write_errors:")); output.print(flightLogWriteFailures());
+#if COFLY_RTOS_TRACE && !COFLY_BUILD_HIL
+    output.print(F(" trace_active:")); output.print(RtosTrace::active());
+    output.print(F(" trace_drops:")); output.print(RtosTrace::dropped());
+    output.print(F(" trace_error:")); output.print(RtosTrace::failed());
+#endif
     const FlightStackMargins stacks = flightStackMargins();
-    output.print(F(" stack_words(storage/params/aux/links/imu/pitch/yaw/roll/equivalentRoll/speed/mixer):"));
+    output.print(F(" stack_words(storage/params/airSensor/rotate/strain/baro/hmi/links/imu/stabilize/manual/speed/mixer/radio/flightModeManager/telemetry/logger):"));
     output.print(stacks.storage); output.print('/');
     output.print(stacks.parameter); output.print('/');
-    output.print(stacks.auxiliary); output.print('/');
+    output.print(stacks.airSensor); output.print('/');
+    output.print(stacks.rotate); output.print('/');
+    output.print(stacks.strain); output.print('/');
+    output.print(stacks.barometer); output.print('/');
+    output.print(stacks.hmi); output.print('/');
     output.print(stacks.links); output.print('/');
     output.print(stacks.imu); output.print('/');
-    output.print(stacks.pitch); output.print('/');
-    output.print(stacks.yaw); output.print('/');
-    output.print(stacks.roll); output.print('/');
-    output.print(stacks.equivalentRoll); output.print('/');
+    output.print(stacks.stabilize); output.print('/');
+    output.print(stacks.manual); output.print('/');
     output.print(stacks.airspeed); output.print('/');
-    output.print(stacks.mixer);
+    output.print(stacks.mixer); output.print('/');
+    output.print(stacks.radio); output.print('/');
+    output.print(stacks.flightModeManager); output.print('/');
+    output.print(stacks.telemetry); output.print('/');
+    output.print(stacks.logger);
     const auto pipe = imuPipelineStats();
     output.print(F(" gyr:")); output.print(pipe.gyroSamples);
     output.print(F(" acc:")); output.print(pipe.accelSamples);
     output.print(F(" fifo_reset:")); output.print(pipe.fifoResets);
     output.print(F(" imu_missed:")); output.print(pipe.imuMissed);
-    output.print(F(" pitch:")); output.print(pipe.pitchUpdates);
-    output.print(F(" yaw:")); output.print(pipe.yawUpdates);
-    output.print(F(" local_roll:")); output.print(pipe.rollUpdates);
-    output.print(F(" equivalentRoll:")); output.print(pipe.equivalentRollUpdates);
+    output.print(F(" stabilize:")); output.print(pipe.stabilizeUpdates);
+    output.print(F(" manual:")); output.print(pipe.manualUpdates);
+    output.print(F(" roll:")); output.print(pipe.rollUpdates);
     output.print(F(" pub:")); output.print(pipe.publications);
+    output.print(F(" air_read:")); output.print(pipe.airspeedReads);
     output.print(F(" air:")); output.print(pipe.airspeedUpdates);
     const auto links = linkFrameCounts();
     output.print(F(" rx(L/R/P):")); output.print(links.leftRx); output.print('/');

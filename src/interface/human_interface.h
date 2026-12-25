@@ -12,13 +12,13 @@ void initializeHumanInterface();
 void displayAircraftIdentity();
 void ProcessButtonState();
 void serviceDisplayTransfer();
-void loopBlink();
-void setupBlink(int numBlinks, int upTime, int downTime);
 void displaythumbsup();
-void displayID(char *ss);
+void displayID(const char *ss);
 void displayfilenum();
 void displayAttitude();
 void displayRebootRequired();
+// 模式灯 GPIO 仅由 HMI 任务初始化和更新。
+void initializeFlightModeIndicators();
 void displayFlightModeIndicators(FlightMode mode);
 
 // [HIL CFG 2026-10-28 v2.0] 上电初始化一次；仅配置/运行边界刷新，运行拍内禁止调用。

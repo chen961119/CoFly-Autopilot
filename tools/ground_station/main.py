@@ -16,6 +16,7 @@ from auto_connect import FlightControllerDetector
 from radio_calibration import RadioCalibrationDialog
 from radio_tuning import RadioTuningPanel
 from terminal_filter import AutomaticQueryFilter
+from telemetry_monitor import STREAM_KINDS, TelemetryMonitor, record_event
 from sd_files import SdFileDialog
 
 SETTINGS_PATH = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "CoFly" / "ground_station.json"
@@ -25,6 +26,9 @@ class GroundStation(ParameterConsole):
     hitl = False
     def __init__(self, root, settings_path=None):
         self.settings_path = Path(settings_path) if settings_path else SETTINGS_PATH
+        self.event_path = self.settings_path.with_name("telemetry.jsonl")
+        self.monitor = TelemetryMonitor()
+        self.was_online = None
         try:
             settings = json.loads(self.settings_path.read_text(encoding="utf-8"))
             if not isinstance(settings, dict):
@@ -64,7 +68,6 @@ class GroundStation(ParameterConsole):
         self.last_configuration = 0
         self.config_supported = True
         self.auto_probe = True
-        self.parameter_read_connection = None
         self.page = "飞行"
         self.metric_vars = {}
         self.action_buttons = []
@@ -89,6 +92,8 @@ class GroundStation(ParameterConsole):
         ttk.Label(top, text="  HITL / USB · 虚拟输出" if self.hitl else "  地面站 / USB · 3DR X6", style="Muted.TLabel").pack(side="left")
         self.link_label = tk.StringVar(value="● 未连接")
         ttk.Label(top, textvariable=self.link_label, style="Accent.TLabel").pack(side="right")
+        self.heartbeat_label = tk.StringVar()
+        ttk.Label(top, textvariable=self.heartbeat_label, style="Muted.TLabel").pack(side="right", padx=16)
         ttk.Label(shell, textvariable=self.status, padding=(20, 10), wraplength=1150).pack(side="bottom", fill="x")
         body = ttk.Frame(shell)
         body.pack(fill="both", expand=True)
@@ -127,7 +132,7 @@ class GroundStation(ParameterConsole):
         self.sd_download_button.pack(side="right")
         parameter_actions = ttk.Frame(self.parameter_parent)
         parameter_actions.pack(before=self.parameter_parent.winfo_children()[0], fill="x", padx=12, pady=(8, 0))
-        self.parameter_read = self.read_button = ttk.Button(parameter_actions, text="读取参数", command=self.read_parameters)
+        self.parameter_read = self.read_button = ttk.Button(parameter_actions, text="刷新参数", command=self.read_parameters)
         self.parameter_read.pack(side="left")
         self.parameter_load_file = ttk.Button(parameter_actions, text="从文件读取", command=self.load_parameters_from_file)
         self.parameter_load_file.pack(side="left", padx=8)
@@ -135,6 +140,8 @@ class GroundStation(ParameterConsole):
         self.parameter_save_file.pack(side="left")
         self.parameter_reset_sd = ttk.Button(parameter_actions, text="恢复 SD 默认参数…", command=self.reset_sd_parameters)
         self.parameter_reset_sd.pack(side="right")
+        self.link_summary = tk.StringVar()
+        self.link_details = tk.StringVar()
         self._build_flight()
         self._build_calibration()
         self._build_radio()
@@ -146,6 +153,13 @@ class GroundStation(ParameterConsole):
         self.reboot_button.pack(anchor="w", padx=12, pady=6)
         ttk.Label(self.pages["通讯连接"], text="重启前需锁定飞机；设备重启后请重新连接。").pack(anchor="w", padx=12)
         self.probe_button.pack(anchor="w", padx=12)
+        if not self.hitl:
+            panel = ttk.LabelFrame(self.pages["通讯连接"], text="数传质量", padding=12)
+            panel.pack(fill="x", padx=12, pady=12)
+            ttk.Label(panel, textvariable=self.link_summary, wraplength=760).pack(anchor="w")
+            ttk.Label(panel, textvariable=self.link_details, wraplength=760).pack(anchor="w", pady=6)
+            self.log_note = tk.StringVar(value=f"连接事件记录在 {self.event_path}")
+            ttk.Label(panel, textvariable=self.log_note, style="Muted.TLabel", wraplength=760).pack(anchor="w")
         ttk.Label(self.pages["通讯连接"], text="连接后自动识别固件。旧固件仍可使用参数页；数据与传感器页需要新版固件。", wraplength=740).pack(anchor="w", padx=12, pady=18)
 
     def _select_link_type(self, _=None):
@@ -173,6 +187,8 @@ class GroundStation(ParameterConsole):
         self._heading(page, "飞行数据", "各机姿态与翼尖连接构型 · 远端偏航未传输，以 — 显示")
         self.freshness = tk.StringVar(value="等待连接")
         ttk.Label(page, textvariable=self.freshness, style="Accent.TLabel").pack(anchor="w", pady=(0, 6))
+        if not self.hitl:
+            ttk.Label(page, textvariable=self.link_summary, style="Muted.TLabel", wraplength=810).pack(anchor="w", pady=(0, 6))
         self.attitude_grid = ttk.Frame(page)
         self.attitude_grid.pack(fill="x")
         self._sync_attitude_cards(("本机",))
@@ -464,7 +480,7 @@ class GroundStation(ParameterConsole):
             self.command_box.configure(state="disabled")
             self._cancel_edit()
         self.link_type_box.configure(state="disabled" if self.worker else "readonly")
-        self.link_label.set(f"● {self.link_type.get()} 已连接" if self.connected else
+        self.link_label.set(f"● {self.link_type.get()} 串口已连接" if self.connected else
                             "● 自动检测飞控" if self.auto_connect.get() and not self.auto_paused else "● 未连接")
 
     def reset_sd_parameters(self):
@@ -519,8 +535,6 @@ class GroundStation(ParameterConsole):
             self.status.set("正在接收串口数据，请稍后再试")
             return
         super()._start_request(*args)
-        if self.pending and self.pending["kind"] == "READ":
-            self.parameter_read_connection = self.connection_id
 
     def _defer_for_poll(self, callback, *args):
         if self.deferred_action is not None:
@@ -594,7 +608,7 @@ class GroundStation(ParameterConsole):
             return
         if self.sd_browser or not self.connected or self.pending or self.gcs_pending or self.file_import is not None:
             return
-        self.request_id = (self.request_id + 1) & 0xffffffff
+        self.request_id = self.request_id % 0xffffffff + 1
         self.gcs_pending = {"id": self.request_id, "verb": verb, "automatic": automatic,
                             "deadline": time.monotonic() + (10 if verb in ("RC_SAVE", "RC_MAP") else 3)}
         if automatic:
@@ -653,10 +667,92 @@ class GroundStation(ParameterConsole):
         self.sensor_note.set(text)
         self.status.set(text)
 
+    def _streaming(self):
+        return not self.hitl and (self.caps.get("stream") == "1" or self.monitor.seq is not None)
+
+    def _link_event(self, event, detail=""):
+        if self.hitl:
+            return
+        if not record_event(self.event_path, self.port.get(), self.link_type.get(), event, detail):
+            self.log_note.set(f"无法写入连接记录，请检查 {self.event_path}")
+
+    def _apply_sample(self, kind, values):
+        if kind == "DATA":
+            self.radio_tuning.sync_values(values)
+            self.data = values
+            self.last_data = time.monotonic()
+            self._render_data()
+            if self.radio_calibration:
+                self.radio_calibration.feed(values, self.last_data)
+        elif kind == "CONFIG":
+            self.configuration = values
+            self.last_configuration = time.monotonic()
+            if "aircraft_id" in values:
+                identity = chr(64 + values["aircraft_id"]) if values["config_valid"] else "未配置"
+                self.device_label.set(f"当前生效身份：{identity} · {values['count']} 机 · 串口协议 v1")
+            identity = values.get("aircraft_id", 1 if values["master"] else 0)
+            self.local_aircraft = chr(64 + identity) if identity else "本机"
+            self._sync_attitude_cards(ORDERS[values["count"]] if identity else ("本机", *ORDERS[values["count"]]))
+            self._draw_horizon()
+            self._draw_configuration()
+
+    def _receive_stream(self, kind, fields):
+        now = time.monotonic()
+        try:
+            values = decode_fields(kind, fields)
+            if "seq" not in values or not self.monitor.accept(kind, values, now):
+                return
+            if kind in ("DATA", "CONFIG"):
+                self._apply_sample(kind, values)
+                if kind == "DATA":
+                    self._update_controls()
+                    if not self.gcs_pending or self.gcs_pending["verb"] != "RC_MAP":
+                        self.radio_tuning.sent.clear()
+        except (ValueError, IndexError, KeyError, OverflowError) as exc:
+            self._link_event("invalid_frame", f"{kind} {exc}")
+
+    def _monitor_tick(self, now):
+        if self.hitl:
+            return
+        if not self.connected or not self._streaming():
+            self.heartbeat_label.set("等待心跳" if self.connected and not self.caps else "")
+            self.link_summary.set("旧版固件 · 请求模式" if self.connected and self.caps else "")
+            self.link_details.set("")
+            return
+        monitor = self.monitor
+        online = monitor.online(now)
+        if online is not None and online != self.was_online:
+            if online:
+                self._link_event("heartbeat_restored" if self.was_online is False else "heartbeat")
+            else:
+                self._link_event("heartbeat_timeout")
+            self.was_online = online
+        self.heartbeat_label.set("● 飞控在线" if online else
+                                 "● 心跳超时" if online is False else "等待心跳")
+        if monitor.expire_ping(now):
+            self._link_event("timeout", "PING")
+        if not monitor.ping and now >= monitor.next_ping and not self.sd_browser:
+            self.request_id = self.request_id % 0xffffffff + 1
+            slow = monitor.start_ping(self.request_id, now)
+            self.terminal_filter.register(self.request_id, "PING")
+            self.worker.send(f"GCS PING {self.request_id} {slow}\n".encode("ascii"))
+        self.link_summary.set(monitor.summary(now))
+        self.link_details.set(monitor.details(now))
+
     def _handle_reply(self, reply):
+        request_id, kind, fields = reply
+        if not self.hitl and request_id == 0 and kind in STREAM_KINDS:
+            self._receive_stream(kind, fields)
+            return
+        if kind == "PING":
+            try:
+                decode_fields(kind, fields)
+            except ValueError:
+                return
+            self.monitor.complete_ping(request_id, time.monotonic())
+            return
         if self.sd_browser and self.sd_browser.transport.handle(reply):
             return
-        request_id, kind, fields = reply
         pending = self.gcs_pending
         if not pending or request_id != pending["id"]:
             return super()._handle_reply(reply)
@@ -693,13 +789,13 @@ class GroundStation(ParameterConsole):
                 if kind == "RC_MAP":
                     self.status.set("映射已保存到飞控 SD 卡" if values["status"] == "SAVED"
                                     else "映射仅在内存生效，SD 参数保存已关闭")
-                    self._request("DATA", automatic=True)
+                    if not self._streaming():
+                        self._request("DATA", automatic=True)
                 if kind == "RC_SAVE":
                     self.parameters.clear()
                     self.parameter_file_version = None
                     self._render_table()
-                    self.read_parameters()
-                    messagebox.showinfo("遥控器校准", "新参数已写入 SD 卡并生效。", parent=self.root)
+                    messagebox.showinfo("遥控器校准", "新参数已写入 SD 卡并生效。可在参数页点击“刷新参数”查看。", parent=self.root)
                 if kind == "REBOOT":
                     self.disconnect()
                     self.status.set("飞控已接受重启指令；设备重启后请重新连接")
@@ -709,24 +805,8 @@ class GroundStation(ParameterConsole):
                     self.device_label.set(f"CoFly 串口协议 v1 · {values['imu']} · {values['radio']}")
                     self.radio_label.set(f"接收机：{values['radio']} · 原始 PWM 输入与归一化指令")
                     self.status.set("固件已识别，数据面板已启用")
-                elif kind == "DATA":
-                    self.radio_tuning.sync_values(values)
-                    self.data = values
-                    self.last_data = time.monotonic()
-                    self._render_data()
-                    if self.radio_calibration:
-                        self.radio_calibration.feed(values, self.last_data)
-                elif kind == "CONFIG":
-                    self.configuration = values
-                    self.last_configuration = time.monotonic()
-                    if "aircraft_id" in values:
-                        identity = chr(64 + values["aircraft_id"]) if values["config_valid"] else "未配置"
-                        self.device_label.set(f"当前生效身份：{identity} · {values['count']} 机 · 串口协议 v1")
-                    identity = values.get("aircraft_id", 1 if values["master"] else 0)
-                    self.local_aircraft = chr(64 + identity) if identity else "本机"
-                    self._sync_attitude_cards(ORDERS[values["count"]] if identity else ("本机", *ORDERS[values["count"]]))
-                    self._draw_horizon()
-                    self._draw_configuration()
+                elif kind in ("DATA", "CONFIG"):
+                    self._apply_sample(kind, values)
         except (ValueError, IndexError, KeyError) as exc:
             if pending["verb"] == "RC_MAP":
                 self.radio_tuning.cancel_changes()
@@ -738,7 +818,7 @@ class GroundStation(ParameterConsole):
             self.radio_tuning.sent.clear()
         if self._run_deferred_action() or self.radio_tuning.submit():
             return
-        if kind == "DATA" and self.page == "飞行" and self.config_supported:
+        if kind == "DATA" and not self._streaming() and self.page == "飞行" and self.config_supported:
             self._request("CONFIG", automatic=True)
 
     def _render_sensors(self):
@@ -868,9 +948,14 @@ class GroundStation(ParameterConsole):
         if self.sd_browser:
             self.sd_browser.tick()
         self._auto_connect_tick(now)
+        self._monitor_tick(now)
         if self.gcs_pending and now > self.gcs_pending["deadline"]:
             verb = self.gcs_pending["verb"]
+            self._link_event("timeout", "GCS " + verb)
             self.gcs_pending = None
+            if verb == "CAPS" and not self.caps and not self.hitl:
+                self.auto_probe = True
+                self.next_link_check = now + 1
             if verb == "RC_MAP":
                 self.radio_tuning.cancel_changes()
                 self.data.clear()  # Reconcile with telemetry, never repeat an unconfirmed write.
@@ -890,12 +975,13 @@ class GroundStation(ParameterConsole):
                 and self.sd_browser is None and not self.reset_confirmation
                 and not (self.radio_calibration and self.radio_calibration.closed)):
             if self.sensor_calibration:
-                self._request("DATA" if now - self.last_data > 0.8 else "CAL_STATUS", automatic=True)
-            elif self.auto_probe:
+                poll_data = not self._streaming() and now - self.last_data > 0.8
+                self._request("DATA" if poll_data else "CAL_STATUS", automatic=True)
+            elif self.auto_probe and now >= self.next_link_check:
                 self.auto_probe = False
                 self._request("CAPS", automatic=True)
-            elif not self.hitl and self.parameter_read_connection != self.connection_id and not self.radio_calibration:
-                self.read_parameters()
+            elif self._streaming():
+                pass  # Live frames do not consume a request slot.
             elif self.caps and (self.page in ("飞行", "遥控器", "校准")
                                or (self.page == "参数" and self.caps.get("rc_map") in ("1", "2", "3"))
                                or (self.page == "串口助手" and self.link_type.get() == "USB" and self.caps.get("sd_files") == "USB_V1")
@@ -917,6 +1003,13 @@ class GroundStation(ParameterConsole):
         self.station_timer = self.root.after(200, self._station_tick)
 
     def disconnect(self):
+        if self.connected:
+            self._link_event("disconnected")
+        self.monitor = TelemetryMonitor()
+        self.was_online = None
+        self.heartbeat_label.set("")
+        self.link_summary.set("")
+        self.link_details.set("")
         if self.sd_browser:
             self.sd_browser.destroy()
         self.terminal_filter = AutomaticQueryFilter()
@@ -944,6 +1037,8 @@ class GroundStation(ParameterConsole):
         self.calibration_progress.set(0)
 
     def close(self):
+        if self.connected:
+            self._link_event("closed")
         if self.sd_browser:
             if self.connected and self.worker:
                 self.request_id = self.request_id % 0xffffffff + 1

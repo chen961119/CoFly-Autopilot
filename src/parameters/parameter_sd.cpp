@@ -15,7 +15,10 @@ const double *defaults;
 bool storageReady;
 const char *activePath;
 bool fileSeen[PARAMETER_COUNT_LIMIT];
-// Boot and storage task use these fixed buffers in sequence.
+// Boot and Storage reuse this RAM2 buffer. Only the bytes just read or encoded are valid.
+#ifdef DMAMEM
+DMAMEM alignas(32)
+#endif
 uint8_t fileData[ParameterText::FILE_CAPACITY];
 double previous[PARAMETER_COUNT_LIMIT];
 double verified[PARAMETER_COUNT_LIMIT];

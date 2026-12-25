@@ -16,14 +16,19 @@ struct ControlTargets {
   float configuration[6] = {}; // 构型角目标（rad），顺序 AB、AC、BD、CE、DF、EG。
 };
 
-using MasterControlTargets = ControlTargets;
-
 struct SlaveControlTargets {
   float pitch = 0; // 从机俯仰角目标，rad。
 };
 
 // 从机固定索引 0～5 对应 B～G；A 主机单独存储，不占从机槽位。
 constexpr unsigned CONTROL_AIRCRAFT_SLOTS = 6;
+
+// 按 B～G 排列，随本次控制输入一起冻结。
+struct AircraftPeerState {
+  float attitude[CONTROL_AIRCRAFT_SLOTS][3]{};
+  float rollRate[CONTROL_AIRCRAFT_SLOTS]{};
+};
+
 struct IndiPitchControlOutput {
   // INDI 符号：q=机体俯仰角速度，q_dot_ref=虚拟控制量，delta_e=升降舵偏角。
   // ref=参考值，f=滤波值，meas=测量值，hat=模型估计值，cmd=命令值。

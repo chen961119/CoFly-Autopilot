@@ -4,7 +4,7 @@
 
 RollFeedback readRollFeedback(const ImuFeedback &imu, const AircraftPeerState &peers) {
   RollFeedback feedback;
-  // EquivalentRoll runs only after a new local sample and both sides have arrived.
+  // Use the latest complete wing snapshots at this local IMU update.
   feedback.valid = true;
   for (int i = 0; i < aircraftCount(); ++i) {
     feedback.angle[i] = i ? peers.attitude[i - 1][0] : imu.att[0];

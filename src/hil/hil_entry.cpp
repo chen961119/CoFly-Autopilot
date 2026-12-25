@@ -3,6 +3,7 @@
 #include "config/hil_config.h"
 #if COFLY_BUILD_HIL
 #include "hil/hil_entry.h"
+#include "logging/flight_storage.h"
 #include "hil/hil_firmware_backend.h"
 #include "hil/hil_network.h"
 #include "hil/hil_profile.h"
@@ -45,8 +46,8 @@ FLASHMEM void pollUsb(){if(hilParameterServiceBusy()||hilObservationBusy())retur
 }}
 }
 FLASHMEM void initializeHilSession(){
-  USBSerial.begin(500000);pinMode(32,OUTPUT);pinMode(33,OUTPUT);
-  hilLoadReadOnlyProfile();
+  USBSerial.begin(500000);
+  runStorageOperation([](void *) { hilLoadReadOnlyProfile(); return true; }, nullptr);
   USBSerial.printf("[CoFly HIL fw26102804] count=%d UDP lockstep; FreeRTOS; physical PWM disabled.\n", aircraftCount());
   if(!hilProfileRegistryValid())USBSerial.println("[HIL] invalid parameter registry/profile; startup blocked.");
   else if(!hilProfileReady())USBSerial.println("[HIL] configured aircraft ID required; no implicit A. Explicit startup-only RAM command: HIL NODE <id>.");

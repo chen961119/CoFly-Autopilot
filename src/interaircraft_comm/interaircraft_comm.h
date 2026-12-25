@@ -18,6 +18,7 @@ public:
   void receiveCommandData(int debug);
   void forwardReceivedChildCommands();
 
+  bool needsRetry() const { return blocked; }
   bool hasReceivedData() const { return dataReceived; }
   uint32_t sentCount() const { return sentFrames; }
   uint32_t receivedCount() const { return receivedGeneration; }
@@ -52,6 +53,7 @@ private:
   static_assert(sizeof(int16_t) == 2 && sizeof(CommandPayload) == 37, "Command wire layout changed");
 
   bool dataReceived = false;
+  bool blocked = false;
   Stream *transmitPort = nullptr;
   Stream *receivePort = nullptr;
   unsigned int localAircraftLevel = 1; // 链路层级：A=1，B/C=2，D/E=3，F/G=4；减 2 得到链内槽位。
@@ -68,11 +70,6 @@ int32_t &commandLinkDebugSetting();
 // 身份参数加载后绑定串口；单机保持命令链禁用。
 void initializeCommandLinks();
 
-// 链路任务组装的相邻机测量，按 B～G 顺序排列。
-struct AircraftPeerState {
-  float attitude[CONTROL_AIRCRAFT_SLOTS][3]{};
-  float rollRate[CONTROL_AIRCRAFT_SLOTS]{};
-};
 struct LocalLinkState {
   float attitude[3]{};
   float rollRate = 0;
@@ -86,6 +83,7 @@ public:
   void forwardReceivedChildSensors(const LocalLinkState &local, const AircraftPeerState &peers,
                                    uint32_t generation);
 
+  bool needsRetry() const { return blocked; }
   bool hasReceivedData() const { return dataReceived; }
   uint32_t sentCount() const { return sentFrames; }
   uint32_t receivedCount() const { return receivedFrameCount; }
@@ -114,6 +112,7 @@ private:
                 "Sensor payload must support byte copying");
   static constexpr size_t FRAME_SIZE = HEADER_SIZE + sizeof(SensorPayload) + CHECKSUM_SIZE;
   SensorPayload sensorPayload{};
+  bool blocked = false;
   Stream *transmitPort = nullptr;
   Stream *receivePort = nullptr;
   uint8_t receiveBuffer[FRAME_SIZE] = {};
@@ -138,7 +137,8 @@ constexpr uint8_t ReceiveState = 1, ReceiveCommand = 2, SendState = 4, SendComma
 }
 uint8_t serviceFlightLinks(uint8_t work, AircraftPeerState &peers);
 // Only Links accesses UARTs. Each publisher replaces a pending snapshot.
-uint8_t pollFlightLinks(bool collectSensors, AircraftPeerState &peers);
+uint8_t pollFlightLinks(AircraftPeerState &peers);
+bool flightLinkWritePending();
 SlaveCommand latestParentCommand();
 void latchInteraircraftInputs();
 bool publishLocalImuState();
@@ -157,13 +157,10 @@ struct LinkFrameCounts {
 };
 LinkFrameCounts linkFrameCounts();
 
-// 从相邻机体接收的三轴姿态，供控制器、显示和日志读取。
+// 最新链路测量供显示和无新输出时的日志使用。控制器使用冻结的 AircraftPeerState。
 // 各机姿态角，单位 rad，顺序滚转/俯仰/偏航。
 extern float att_B[3], att_C[3], att_D[3], att_E[3], att_F[3], att_G[3];
 // [0] 为发送机完成滤波的滚转反馈，单位 rad/s。协议仅传输这一轴。
 extern float ang_vel_B[3], ang_vel_C[3], ang_vel_D[3], ang_vel_E[3], ang_vel_F[3], ang_vel_G[3];
-
-// Local downstream joint, derived from the two IMU rolls; never MT6701.
-bool localWingRelativeAngle(float &angle);
 
 void beginInteraircraftLinks();

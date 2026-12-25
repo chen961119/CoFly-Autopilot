@@ -12,7 +12,6 @@
 #include "system/flight_clock.h"
 #if defined(COFLY_BUILD_SIL)
 #include <cstring>
-FC_Binary_Packet airdata;
 CalibrationAccGyroData calAccGyroData;
 namespace { CalibrationAccGyroData appliedImuCalibration; }
 int32_t imuCalibrationValidParameter = 0, imuCalibrationModelParameter = Imu::calibrationModel;
@@ -34,9 +33,6 @@ float relativeAngle_raw, relativeAngle_ready, relativeAngle_offset;
 #if defined USE_BAROMETER
 #include <Adafruit_BMP280.h>
 Adafruit_BMP280 bmp(&Wire2);
-// 滤波参数
-#define FILTER_ALPHA 0.2
-float filteredPressure = 101325.0f; // 初始海平面气压(Pa)
 float filteredAltitude = 0;
 float temp;
 float pressure;
@@ -57,7 +53,6 @@ void calibrateAttitude() {
 }
 
 // 传感器测量值由本模块更新，控制器与日志模块读取。
-FC_Binary_Packet airdata;
 CalibrationAccGyroData calAccGyroData;
 namespace { CalibrationAccGyroData appliedImuCalibration; }
 int32_t imuCalibrationValidParameter = 0, imuCalibrationModelParameter = Imu::calibrationModel;
@@ -68,16 +63,15 @@ float imuGyro[3];
 float airspeed;
 
 namespace {
-// Only the auxiliary task mutates working. Attitude latches one published copy.
+// 各传感器只发布自己的字段，Logger 在一次短临界区内获取整份快照。
 struct AuxiliarySample {
-  uint32_t sequence = 0, timeUs = 0, airspeedTimeUs = 0;
   AuxiliarySampleTimes lastValid;
   float airspeed = 0, angleDegrees = 0;
-  bool airspeedOk = false, angleOk = false;
+  bool angleOk = false;
   int32_t strain[5]{};
   AirspeedDiagnostics diagnostic{};
 };
-AuxiliarySample working, published, active;
+AuxiliarySample published, active;
 bool finiteReading(float value) {
   uint32_t bits;
   memcpy(&bits, &value, sizeof(bits));
@@ -120,8 +114,12 @@ void Strain_read_all() {
     sendStrainCommand(1, 0x03, 0x0000, 10);
   }
   for (unsigned budget = 64; budget && StrainSensorSerial.available(); --budget) {
-    if (decoder.push(static_cast<uint8_t>(StrainSensorSerial.read()), working.strain))
-      working.lastValid.strainMs = millis();
+    int32_t values[5];
+    if (decoder.push(static_cast<uint8_t>(StrainSensorSerial.read()), values)) {
+      TaskCriticalSection guard;
+      memcpy(published.strain, values, sizeof(values));
+      published.lastValid.strainMs = millis();
+    }
   }
 }
 
@@ -139,12 +137,6 @@ constexpr unsigned long ANGLE_RETRY_INTERVAL_US = 20000;
 // CUAV MEAS/MS4525 空速计：底板6号口，SCL2=24（TX6）、SDA2=25（RX6）。
 static AirspeedSensor airspeedSensor(Wire2);
 static bool airspeedZeroReady = false;
-#if !COFLY_BUILD_HIL
-bool airspeedValid() {
-  return active.airspeedOk && micros() - active.airspeedTimeUs <= 100000u;
-}
-
-#endif
 AirspeedDiagnostics airspeedDiagnostics() { return active.diagnostic; }
 
 static AirspeedDiagnostics readAirspeedDiagnostics() {
@@ -156,28 +148,31 @@ static AirspeedDiagnostics readAirspeedDiagnostics() {
           (sample.pressure - sample.pressure_drift) * PSI_to_Pa, sample.temperature};
 }
 
-// 转角零偏由统一参数服务恢复。
-void loadRotateSensorOffset() {
-  // Already restored and range checked by the unified parameter service.
-
-}
 void calibrateAirspeedSensor() {
   if (airspeedSensor.calibrateZero()) {
     airspeedZeroReady = true;
   } else {
     USBSerial.println(F("[AIRSPEED] Startup zero skipped: insufficient fresh samples"));
   }
+  published.diagnostic = readAirspeedDiagnostics(); // 其他采集与日志任务尚未启动。
 }
 
 bool readAirspeedCalibrationSample(float &pressure) {
-  return airspeedSensor.readFreshPressure(pressure);
+  const bool fresh = airspeedSensor.readFreshPressure(pressure);
+  const auto diagnostic = readAirspeedDiagnostics();
+  TaskCriticalSection guard;
+  published.diagnostic = diagnostic;
+  return fresh;
 }
 
 void applyAirspeedCalibration(float pressure) {
   airspeedSensor.MS4525_param.pressure_drift = pressure;
   airspeedZeroReady = true;
-  airspeedSensor.MS4525_param.airspeed = working.airspeed = 0;
-  working.airspeedOk = false; // Next normal read publishes a fresh corrected value.
+  airspeedSensor.MS4525_param.airspeed = 0;
+  const auto diagnostic = readAirspeedDiagnostics();
+  TaskCriticalSection guard;
+  published.diagnostic = diagnostic;
+  published.airspeed = 0;
 }
 
 namespace {
@@ -199,27 +194,19 @@ bool validImuOffsets(const CalibrationAccGyroData &data) {
 
 bool imuCalibrationValid() { TaskCriticalSection guard; return imuCalibrationReady; }
 
-// 每隔至少 20 ms 从空速驱动刷新一次 airspeed。
-bool getairspeed(AirspeedSample &sample) {
-  // Calibration owns the 50 Hz pressure reads; a second read can be marked stale.
-  if (airspeedCalibrationActive()) return false;
-  // 以 50 Hz 更新空速；其他控制周期沿用上次有效测量。
-  static unsigned long lastAirspeedRead = 0;
-  if (micros() - lastAirspeedRead >= AirspeedPeriodUs) {
-    lastAirspeedRead = micros();
-    working.airspeed = airspeedSensor.getAirspeed();
-    working.airspeedOk = airspeedZeroReady && airspeedSensor.lastReadOk && airspeedSensor.lastStatus == 0 &&
-        finiteReading(working.airspeed) && working.airspeed >= 0 && working.airspeed <= 100;
-    if (working.airspeedOk) {
-      working.airspeedTimeUs = micros();
-      working.lastValid.airspeedMs = millis();
-    }
-    sample = {micros(), working.airspeed, working.airspeedOk};
-    return true;
-  }
-  return false;
+// 由 AirSensor 唯一调度。周期内不再二次按 micros() 限频。
+AirspeedReading readAirspeedSensor() {
+  const float value = airspeedSensor.getAirspeed();
+  const bool valid = airspeedZeroReady && airspeedSensor.lastReadOk && airspeedSensor.lastStatus == 0 &&
+      finiteReading(value) && value >= 0 && value <= 100;
+  const AirspeedReading sample{micros(), value, valid};
+  const auto diagnostic = readAirspeedDiagnostics();
+  TaskCriticalSection guard;
+  published.airspeed = value;
+  published.diagnostic = diagnostic;
+  if (valid) published.lastValid.airspeedMs = millis();
+  return sample;
 }
-
 
 bool barometerAvailable() {
 #if defined USE_BAROMETER
@@ -233,17 +220,16 @@ bool barometerAvailable() {
 void getbarodata() {
   // 读取气压计温度、气压和按标准海平面气压换算的高度。
 #if defined USE_BAROMETER
-  static uint32_t lastReadMs = 0;
-  const uint32_t now = millis();
-  if (!barometerReady || now - lastReadMs < 500u) return;
-  lastReadMs = now;
+  if (!barometerReady) return;
   // 快速读取原始数据
   temp = bmp.readTemperature() + 273.15f;  // K
   pressure = bmp.readPressure(); // Pa
   // 计算海拔高度(国际标准大气模型)
   filteredAltitude = bmp.readAltitude(1013.25);
-  if (finiteReading(temp) && finiteReading(pressure) && pressure > 0 && finiteReading(filteredAltitude))
-    working.lastValid.barometerMs = millis();
+  if (finiteReading(temp) && finiteReading(pressure) && pressure > 0 && finiteReading(filteredAltitude)) {
+    TaskCriticalSection guard;
+    published.lastValid.barometerMs = millis();
+  }
 #endif
 }
 
@@ -275,7 +261,7 @@ void initializeAirDataBus() {
 void initializeRotateSensor() {
   Wire1.begin();
   Wire1.setClock(100000);
-  working.angleOk = false;
+  published.angleOk = false;
   angleReadAttempted = false;
   getRotateSensor1();
 }
@@ -285,29 +271,24 @@ bool rotateSensorValid() { return active.angleOk; }
 // 每周期读取绝对角，减去本机零点并处理跨越 0/360 度的夹角。
 void getRotateSensor1() {
   const unsigned long now = micros();
-  if (!working.angleOk && angleReadAttempted &&
+  if (!published.angleOk && angleReadAttempted &&
       now - angleReadAttemptTime < ANGLE_RETRY_INTERVAL_US) return;
   angleReadAttempted = true;
   angleReadAttemptTime = now;
   float angle;
-  working.angleOk = angleSensor.readAngle(angle);
-  if (working.angleOk) {
-    working.angleDegrees = angle;
-    working.lastValid.rotateMs = millis();
+  const bool valid = angleSensor.readAngle(angle);
+  TaskCriticalSection guard;
+  published.angleOk = valid;
+  if (published.angleOk) {
+    published.angleDegrees = angle;
+    published.lastValid.rotateMs = millis();
   }
 }
 
 bool readRotateCalibrationSample(float &degrees) {
-  degrees = working.angleDegrees;
-  return working.angleOk;
-}
-
-void publishAuxiliarySensors() {
-  ++working.sequence;
-  working.timeUs = micros();
-  working.diagnostic = readAirspeedDiagnostics();
   TaskCriticalSection guard;
-  published = working;
+  degrees = published.angleDegrees;
+  return published.angleOk;
 }
 
 AuxiliarySampleTimes lastAuxiliarySampleTimes() {
@@ -358,29 +339,6 @@ void initializeInitialAttitude() {
 }
 #endif
 
-#if COFLY_BUILD_HIL
-namespace {
-bool airspeedReadValid = false;
-uint32_t lastValidAirspeedTime = 0;
-}
-
-// HIL 注入不能仅覆盖 airspeed，否则控制器会一直走无有效反馈的回退分支。
-#include "hil/hil_clock.h"
-bool airspeedValid() {
-  return airspeedReadValid &&
-      static_cast<uint32_t>(interaircraftClockUs() - lastValidAirspeedTime) <= 100000UL;
-}
-// 模型替代传感器成功采样；保留实飞 0..100 m/s 有效包线与 100 ms 新鲜度判断。
-// 每个 PREPARE 恰好发布一次，墙钟等待不改变逻辑新鲜度。
-void publishHilAirspeed(float value) {
-  airspeed = value;
-  uint32_t bits;
-  memcpy(&bits, &value, sizeof(bits));
-  airspeedReadValid = (bits & 0x7f800000u) != 0x7f800000u && value >= 0 && value <= 100;
-  if (airspeedReadValid) lastValidAirspeedTime = interaircraftClockUs();
-}
-#endif
-
 namespace {
 PX4LowPassFilter2p angularAccLowpass[3];
 float previousRate[3] = {};
@@ -398,7 +356,6 @@ void initializeAngularAccelerationFilters(float hz) {
   constexpr float cutoffHz[] = {100.0f, 20.0f, 100.0f};
   for (unsigned int axis = 0; axis < 3; ++axis) {
     angularAccLowpass[axis].set_cutoff_frequency(hz, cutoffHz[axis]);
-    angularAccLowpass[axis].reset(0.0f);
   }
   havePreviousRate = false;
 }
@@ -414,6 +371,8 @@ void updateAngularAccelerationWithDt(float interval) {
       const float acceleration = angularAccLowpass[axis].apply(derivative);
       ang_acc[axis] = constrain(acceleration, -limitRadS2, limitRadS2);
     } else {
+      // 无有效差分时只记录角速度，后续用第一对连续样本初始化低通。
+      angularAccLowpass[axis].clear();
       ang_acc[axis] = 0.0f;
     }
     previousRate[axis] = rate;

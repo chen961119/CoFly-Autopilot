@@ -6,10 +6,10 @@
 
 CH1 给滚转角，CH2 给俯仰角。单机保留原 PID，手动保留直通。分段增稳下，现用策略 1 将同一俯仰目标发给各从机，五机和七机不再叠加旧的滚转杆到从机俯仰偏置。各机继续独立计算俯仰、交联和阻尼。原有偏航和油门通道不变，没有引入参考工程的航迹、高度、速度或迎角控制。
 
-- **等效滚转** 由 [EquivalentRollController](../src/control/equivalent_roll/equivalent_roll_controller.cpp) 计算等效滚转角和各机 p 的平均值，启用时运行一次 PID。
-- **分段滚转** 沿用 TonyAircraftReality 的相邻区段划分。用两端 IMU 滚转角的短弧中点近似梁段平均滚转角，机体滚转角速度 p 取两端均值。每段调用同一份 [RollPid::updateMeasured](../src/control/roll_common/roll_pid.cpp)，独立存储积分、差分和滤波历史。
+- **等效滚转** 由 [EquivalentRollController](../src/control/equivalent_roll/equivalent_roll_controller.cpp) 用 `atan2(Σsin φ, Σcos φ)` 计算整机滚转角，以最短角差进入外环。角速度反馈取各机 p 的平均值。
+- **分段滚转** 沿用 TonyAircraftReality 的相邻区段划分。用两端 IMU 滚转角的短弧中点近似梁段平均滚转角，机体滚转角速度 p 取两端均值。每段调用同一份 [RollPid](../src/control/roll_common/roll_pid.cpp)，独立存储积分、差分和滤波历史。
 - **分段目标** 由 [readControlIntent()](../src/control/control_modes.cpp) 写入 `targets.segmentedRoll[]`。每段跟踪自己的绝对滚转角。主机 SD 参数 `configurationAngle` 使用度，默认 0，生成目标时转换为弧度。CH5～8 默认不改变目标，也可在地面站将其中一路绑定到 `configurationAngle`。
-- **等效滚转内部的构型 PID** 读取 `targets.configuration[]`，跟踪子机减父机的滚转角差。倍率 `configurationControlScale=0` 时保留测量，清除构型积分与输出，分段偏置仍然有效。倍率大于 0 时，构型 PID 的输出会另外叠加到副翼上。
+- **等效滚转内部的构型 PID** 读取 `targets.configuration[]`，跟踪子机减父机的滚转角差。倍率 `configurationControlScale=0` 时保留测量，构型输出为零，积分历史失效。恢复首拍积分为零。分段偏置仍然有效。倍率大于 0 时，构型 PID 的输出会另外叠加到副翼上。
 
 ## 对称上反与下反
 
@@ -63,9 +63,9 @@ B、C 沿用策略 1 的原滚转系数。两端机身各自两片副翼的平�
 
 日志 `segmentedRollControlOutput` 中 `selected` 和 `valid` 分别表示已选中和本拍有效，`angleTarget/angleMean`、`rateTarget/rateMean` 是各段目标与反馈，`pidOutputs` 是分配前的 n−1 路输出。分段模式下 `equivalentRollControlOutput.pidOutput` 和 `rateTarget` 均为零。
 
-多机主机在等效滚转任务触发时采集一次 [RollFeedback](../src/control/roll_common/roll_feedback.cpp)。两个控制器读取同一份测量数据，各自只写自己的输出，调用顺序互不影响。等效 PID 启用时沿用原反馈计算。多机分段或手动模式下，等效控制器在反馈有效时用圆均值和各机 p 的平均值刷新 `equivalentRollAngle` 和 `equivalentRollRate`，反馈无效时这两项记零。有效测量的记录独立于分段 PID 的目标与时间步校验。
+编队主机在增稳任务的外环阶段按本次本机 IMU 和最近的左右快照生成一份 [RollFeedback](../src/control/roll_common/roll_feedback.cpp)。两个控制器读取同一份测量数据，各自只写自己的输出，调用顺序互不影响。等效 PID 启用时沿用原反馈计算。多机分段或手动模式下，等效控制器在反馈有效时用圆均值和各机 p 的平均值刷新 `equivalentRollAngle` 和 `equivalentRollRate`，反馈无效时这两项记零。有效测量的记录独立于分段 PID 的目标与时间步校验。
 
-任一侧上行链未通过原新鲜度判据、滚转输入非有限或时间步异常时，分段滚转本拍贡献为零，恢复时重新初始化各段 PID。新鲜度按整侧收帧判断，无法区分每个转发机的样本年龄。其他控制通道保留各自处理。
+首次等待两侧都有有效状态，此后每次本机 IMU 发布时使用各侧最近的测量。滚转输入非有限或时间步异常时，分段滚转本拍贡献为零，恢复时重新初始化各段 PID。接收时间只表示相邻链路的整侧收帧时刻。其他控制通道保留各自处理。
 
 ## 离线对照
 

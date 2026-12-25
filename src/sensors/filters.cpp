@@ -12,6 +12,7 @@ PX4LowPassFilter2p gyroLowpass[3];
 
 // 按采样频率和截止频率（Hz）计算二阶低通系数；非正参数时改为直接透传。
 void PX4LowPassFilter2p::set_cutoff_frequency(float sample_freq, float cutoff_freq) {
+  clear();
   if (sample_freq <= 0.0f || cutoff_freq <= 0.0f) {
     _b0 = 1.0f; _b1 = 0.0f; _b2 = 0.0f;
     _a1 = 0.0f; _a2 = 0.0f;
@@ -29,34 +30,34 @@ void PX4LowPassFilter2p::set_cutoff_frequency(float sample_freq, float cutoff_fr
 
 // 输入一个新样本，更新二阶滤波器内部状态并返回滤波结果。
 float PX4LowPassFilter2p::apply(float sample) {
-  float delay_element_0 = sample - _delay_element_1 * _a1 - _delay_element_2 * _a2;
+  if (_b1 == 0.0f) return sample; // 未配置或禁用低通时精确透传。
+  if (!initialized) {
+    // 以首个样本为直流基准。恒定输入的内部状态精确为零，
+    // 避免稳态舍入误差被下一步角加速度差分放大。
+    initialSample = sample;
+    _delay_element_1 = _delay_element_2 = 0.0f;
+    initialized = true;
+    return sample;
+  }
+  float delay_element_0 = (sample - initialSample) - _delay_element_1 * _a1 - _delay_element_2 * _a2;
   float output = delay_element_0 * _b0 + _delay_element_1 * _b1 + _delay_element_2 * _b2;
   _delay_element_2 = _delay_element_1;
   _delay_element_1 = delay_element_0;
-  return output;
-}
-
-// 将滤波器延迟状态重置到指定样本对应的稳态值。
-void PX4LowPassFilter2p::reset(float sample) {
-  _delay_element_1 = _delay_element_2 = sample / (1.0f + _a1 + _a2);
+  return initialSample + output;
 }
 
 // 各机在本地采样频率下生成所有控制器共用的角速度反馈。
 void initializeControlFilters(float hz) {
   constexpr float feedbackCutoffHz = 40.0f;
-  for (auto &lowpass : gyroLowpass) {
+  for (auto &lowpass : gyroLowpass)
     lowpass.set_cutoff_frequency(hz, feedbackCutoffHz);
-    lowpass.reset(0.0f);
-  }
-  for (float &value : ang_vel_filtered) value = 0.0f;
   initializeAngularAccelerationFilters(hz);
 }
 
 // 每个陀螺仪样本推进一次，控制器仅读取结果，不重复推进滤波状态。
 void updateAngularVelocityFilters() {
-  for (unsigned int axis = 0; axis < 3; ++axis) {
+  for (unsigned int axis = 0; axis < 3; ++axis)
     ang_vel_filtered[axis] = gyroLowpass[axis].apply(ang_vel[axis]);
-  }
 }
 
 float B_madgwick_adaptive = 0.04; // 动态权重
@@ -140,19 +141,19 @@ void Madgwick6DOF(float gx, float gy, float gz, float ax, float ay, float az,
     s2 = 4.0f * q0q0 * quat[2] + _2q0 * ax + _4q2 * q3q3 - _2q3 * ay - _4q2 +
          _8q2 * q1q1 + _8q2 * q2q2 + _4q2 * az;
     s3 = 4.0f * q1q1 * quat[3] - _2q1 * ax + 4.0f * q2q2 * quat[3] - _2q2 * ay;
-    recipNorm = invSqrt(s0 * s0 + s1 * s1 + s2 * s2 +
-                        s3 * s3); // 归一化校正梯度。
-    s0 *= recipNorm;
-    s1 *= recipNorm;
-    s2 *= recipNorm;
-    s3 *= recipNorm;
-
-    // 用自适应权重修正陀螺仪积分结果。
-
-    qDot1 -= B_madgwick_adaptive * s0;
-    qDot2 -= B_madgwick_adaptive * s1;
-    qDot3 -= B_madgwick_adaptive * s2;
-    qDot4 -= B_madgwick_adaptive * s3;
+    // 仅四个分量全为零时跳过修正。先按最大绝对值缩放，避免小梯度平方下溢。
+    const float scale = fmaxf(fmaxf(fabsf(s0), fabsf(s1)), fmaxf(fabsf(s2), fabsf(s3)));
+    if (scale != 0.0f) {
+      s0 /= scale;
+      s1 /= scale;
+      s2 /= scale;
+      s3 /= scale;
+      recipNorm = invSqrt(s0 * s0 + s1 * s1 + s2 * s2 + s3 * s3);
+      qDot1 -= B_madgwick_adaptive * (s0 * recipNorm);
+      qDot2 -= B_madgwick_adaptive * (s1 * recipNorm);
+      qDot3 -= B_madgwick_adaptive * (s2 * recipNorm);
+      qDot4 -= B_madgwick_adaptive * (s3 * recipNorm);
+    }
   }
 
   // 积分并归一化四元数。

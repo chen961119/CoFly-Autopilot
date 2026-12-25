@@ -1,6 +1,6 @@
 #include "math/units.h"
 #include "control/pitch_indi/pitch_indi_controller.h"
-#include "math/math_constants.h"
+#include "control/pitch_common/pitch_kinematics.h"
 #include "control/control_output.h"
 #include "parameters/control_parameters.h"
 #include "system/flight_clock.h"
@@ -11,7 +11,7 @@ using namespace ControlParameters;
 // 单机俯仰 INDI（Incremental Nonlinear Dynamic Inversion，增量非线性动态逆）。
 // 主机和从机都复用本控制器；它只求本机升降舵，不在这里做机间混控。
 //
-// 一次 update 的计算链：
+// 角度外环和角速度内环的计算链：
 //   theta_ref_rad -> theta_dot_cmd_rad_s -> q_ref_rad_s -> q_dot_ref_rad_s2
 //   -> delta_delta_e_rad -> delta_e_cmd_rad -> indiOutput（抬头为正的归一化俯仰控制量）。
 //   q_dot_ref 是虚拟控制量（目标俯仰角加速度）；delta_delta_e 是 Delta(delta_e)，即舵偏增量。
@@ -41,23 +41,36 @@ float elevatorTravelRad(float measured_rad, float span_us) {
 }
 }
 
-void PitchIndiController::prepare(float theta_ref_rad, bool controlModeChanged) {
-  if (!controlModeChanged) return;
-  // 下次有效 update 重填延迟队列并重置舵机估计。
-  initialized = false;
-  pwm_delay_write_index = 0;
-  theta_ref_dot_filter_initialized = false;
-  // 用切换时的目标作为差分起点，避免首周期把整个目标角当成目标变化率。
-  // 这只消除切换造成的目标斜率跳变，角度误差本身仍会进入后面的控制律。
-  theta_ref_prev_rad = theta_ref_rad;
-  theta_ref_dot_f_rad_s = 0;
+float PitchIndiController::delayedPwm(uint32_t now, float command, float trim) {
+  history[next] = {now, command};
+  next = (next + 1) % capacity;
+  if (count < capacity) ++count;
+  const uint32_t delayUs = static_cast<uint32_t>(indi_pitch_servo_delay_s * 1.e6f + 0.5f);
+  // 零阶保持。无符号时间差允许 micros() 回绕，刚好命中时取该条命令。
+  for (unsigned age = 1; age <= count; ++age) {
+    const Entry &entry = history[(next + capacity - age) % capacity];
+    if (now - entry.timeUs >= delayUs) return entry.pwmUs;
+  }
+  return trim;
 }
-void PitchIndiController::update(float theta_ref_rad, bool enabled, const ImuFeedback &imu, IndiPitchControlOutput &out) {
-  // 1. 未启用时只清空发布结果。模式切换的历史重置由 prepare() 处理。
+
+void PitchIndiController::updateAttitude(float theta_ref_rad, const ImuFeedback &imu, bool restart) {
+  // 延迟队列的有效长度同时标记首拍。切换时只丢弃历史，不逐条清空队列。
+  if (restart && count != 0) {
+    count = 0;
+    delta_e_hat_rad = delta_e_cmd_prev_rad = 0.0f;
+  }
+  // 1. 目标斜率先限幅再低通，首次只有一个目标角，前馈为零。
+  const float theta_ref_dot_f_rad_s = targetDerivative.update(theta_ref_rad, imu.dt,
+      pitch_des_local_rate_lpf_fc, count == 0, Units::toRadians(10.0f));
+  // 2. 俯仰角外环增益为 3 /s，与 PID 共用机体 q 换算，保留 INDI 的限幅。
+  const float theta_dot_cmd_rad_s = (theta_ref_rad - imu.att[1]) * 3.0f + theta_ref_dot_f_rad_s;
+  q_ref_rad_s = pitchBodyRateTarget(theta_dot_cmd_rad_s, imu, Units::toRadians(120.0f));
+}
+
+void PitchIndiController::updateRate(const ImuFeedback &imu, uint32_t sampleUs, IndiPitchControlOutput &out) {
   const float dt = imu.dt;
-  out = {};
-  if (!enabled) return;
-  // 2. 两侧分别使用实测角行程。某侧未标定时按该侧的 PWM 行程和旧斜率换算。
+  // 3. 两侧分别使用实测角行程。某侧未标定时按该侧的 PWM 行程和旧斜率换算。
   const float pwm_trim_us = actuatorNeutralPwm(pwm_servo3_min_us, pwm_channel3_trim,
       pwm_servo3_max_us, pwm_channel3_mode);
   const float low_span_us = pwm_trim_us - pwm_servo3_min_us;
@@ -65,67 +78,8 @@ void PitchIndiController::update(float theta_ref_rad, bool enabled, const ImuFee
   const bool reversed = pwm_channel3_rev < 0;
   const float up_rad = elevatorTravelRad(indi_pitch_up_rad, reversed ? high_span_us : low_span_us);
   const float down_rad = elevatorTravelRad(indi_pitch_down_rad, reversed ? low_span_us : high_span_us);
-  if (!initialized)
-  {
-    // 配平零舵角为0 rad；命令/估计从0开始，物理PWM历史填充配平中位。
-    // 这里只假定舵机处于配平点，并没有读取舵面位置传感器。
-    for (int i = 0; i < pwm_delay_buffer_length; i++)
-    {
-      pwm_delay_buffer_us[i] = pwm_trim_us;
-    }
-    delta_e_hat_rad = 0.0f;
-    delta_e_cmd_prev_rad = 0.0f;
-    delta_e_cmd_f_prev_rad = 0.0f;
-    initialized = true;
-  }
+  // 4. 重启时舵机估计和限速基准均从配平开始。
   const float q_f_rad_s = imu.ang_vel_filtered[1];
-  // 3. 俯仰角目标变化率前馈，单位 rad/s。
-  //    对 theta_ref_rad 差分，不是对测量俯仰角差分；dt 为秒。
-  //    dt 太小时本次差分置零，目标斜率随后限到 +/-0.1745329252 rad/s。
-  float theta_ref_dot_raw_rad_s;
-  if (dt > 1.0e-6f)
-  {
-    theta_ref_dot_raw_rad_s = (theta_ref_rad - theta_ref_prev_rad) / dt;
-  }
-  else
-  {
-    theta_ref_dot_raw_rad_s = 0.0f;
-  }
-  theta_ref_prev_rad = theta_ref_rad;
-  theta_ref_dot_raw_rad_s = constrain(theta_ref_dot_raw_rad_s, -Units::toRadians(10.0f), Units::toRadians(10.0f));
-  if (!theta_ref_dot_filter_initialized)
-  {
-    theta_ref_dot_f_rad_s = theta_ref_dot_raw_rad_s;
-    theta_ref_dot_filter_initialized = true;
-  }
-  else if (pitch_des_local_rate_lpf_fc > 0.0f && dt > 1.0e-6f)
-  {
-    // 目标斜率的一阶低通：tau_theta_ref_dot_s=1/(2*pi*fc)，alpha=dt/(tau_theta_ref_dot_s+dt)。
-    // 初次直接采用本次斜率，之后才按该公式递推；fc 非正则走下面的直通分支。
-    float tau_theta_ref_dot_s =
-    1.0f / ((2 * PI) * pitch_des_local_rate_lpf_fc);
-    float alpha_theta_ref_dot = dt / (tau_theta_ref_dot_s + dt);
-    theta_ref_dot_f_rad_s = theta_ref_dot_f_rad_s +
-    alpha_theta_ref_dot * (theta_ref_dot_raw_rad_s -
-        theta_ref_dot_f_rad_s);
-  }
-  else
-  {
-    theta_ref_dot_f_rad_s = theta_ref_dot_raw_rad_s;
-  }
-  // 4. 角度外环：theta_dot_cmd = 3 * (theta_ref-theta) + theta_ref_dot_f。
-  //    固定系数 3.0 的单位为 1/s，表示每差 1 rad 给 3 rad/s 的修正；
-  //    后一项让控制器主动跟随移动目标。这一环不使用俯仰 PID 的积分或增益。
-  float e_theta_rad = theta_ref_rad - imu.att[1];
-  float theta_dot_cmd_rad_s = e_theta_rad * 3.0f + theta_ref_dot_f_rad_s;
-  // 欧拉俯仰角变化率不总等于机体 q。按当前坐标关系：
-  //   theta_dot = q*cos(phi) - r*sin(phi)
-  // 所以 q_ref=(theta_dot_cmd+r_f*sin(phi))/cos(phi)，r_f 取本周期的 Z 轴反馈。
-  // 当前式直接使用 rad 滚转角并除以 cos(phi)，没有最小分母保护。
-  float q_ref_rad_s = (theta_dot_cmd_rad_s + sin(imu.att[0]) *
-      imu.ang_vel_filtered[2]) /cos(imu.att[0]);
-  // 限制机体 q 目标为 +/-2.094395102 rad/s，目标斜率上限为 +/-0.1745329252 rad/s。
-  q_ref_rad_s = constrain(q_ref_rad_s, -Units::toRadians(120.0f), Units::toRadians(120.0f));
   // 5. 角速度误差转为角加速度参考：q_dot_ref=K_q*(q_ref-q_f)。
   //    q_dot_ref 表示角加速度参考值，与反馈 q_dot_meas 区分。
   //    K_q 单位 1/s；例如默认 25 时，1 rad/s 的误差要求 25 rad/s^2 的修正。
@@ -153,19 +107,13 @@ void PitchIndiController::update(float theta_ref_rad, bool enabled, const ImuFee
   delta_e_step_rad = constrain(delta_e_step_rad, -delta_e_step_max_rad, delta_e_step_max_rad);
   delta_e_cmd_rad = delta_e_cmd_prev_rad + delta_e_step_rad;
   delta_e_cmd_rad = constrain(delta_e_cmd_rad, -up_rad, down_rad);
-  if (indi_pitch_cmd_lpf_fc_hz > 0.0f && dt > 1.0e-6f)
-  {
-    // 只在角度域低通一次，保持舵面运动的物理含义。
-    float tau_delta_e_cmd_s = 1.0f / ((2 * PI) * indi_pitch_cmd_lpf_fc_hz);
-    float alpha_delta_e_cmd = dt / (tau_delta_e_cmd_s + dt);
-    delta_e_cmd_rad = delta_e_cmd_f_prev_rad +
-        alpha_delta_e_cmd * (delta_e_cmd_rad - delta_e_cmd_f_prev_rad);
-  }
+  // 首次仍从配平限速、限行程。用受限后的首条命令建立低通历史。
+  delta_e_cmd_rad = filterControlValue(delta_e_cmd_rad, delta_e_cmd_prev_rad,
+                                       indi_pitch_cmd_lpf_fc_hz, dt, count == 0);
   // 低通前限制目标；低通后确保 trim 在线修改导致范围变化时，旧滤波状态也不会越界。
   // 边界固定且上一状态合法时，一阶低通为凸组合，这第二次限幅通常不改变结果。
   delta_e_cmd_rad = constrain(delta_e_cmd_rad, -up_rad, down_rad);
   delta_e_cmd_prev_rad = delta_e_cmd_rad;
-  delta_e_cmd_f_prev_rad = delta_e_cmd_rad;
   // 物理行程坐标始终为 -1（上端点）到 +1（下端点），0 是该模式的零舵角。
   const float travel_rad = delta_e_cmd_rad < 0.0f ? up_rad : down_rad;
   const float deflection = travel_rad > 0.0f ? delta_e_cmd_rad / travel_rad : 0.0f;
@@ -174,24 +122,7 @@ void PitchIndiController::update(float theta_ref_rad, bool enabled, const ImuFee
   // 8. 估计舵机实际到达的位置，供下一个控制周期作为增量反演基准。
   //    模型是“纯延迟 + 一阶响应”，并非读取了实际舵角，也不等同于命令瞬时到位。
   //    队列保存限幅后的浮点物理PWM，不在控制器内部量化为整数us。
-  pwm_delay_buffer_us[pwm_delay_write_index] = pwm_cmd_float_us;
-  pwm_delay_write_index = (pwm_delay_write_index + 1) % pwm_delay_buffer_length;
-  int actuator_delay_steps = 0;
-  if (dt > 1.0e-6f)
-  {
-    // 将延迟秒数折算为最近整数个采样周期；默认 0.03 s、dt=0.002 s 时为15。
-    actuator_delay_steps = (int)(indi_pitch_servo_delay_s / dt + 0.5f);
-  }
-  // 固定64个队列元素最多保留63个周期的延迟，实际时间随 dt 改变。
-  actuator_delay_steps = constrain(actuator_delay_steps, 0, pwm_delay_buffer_length - 1);
-  // 写入后pwm_delay_write_index指向下个写位置：减1回到本次命令，再减延迟步数。
-  // actuator_delay_steps=0 时读本次命令；大于0时读更早的命令。
-  int pwm_delay_read_index = pwm_delay_write_index - 1 - actuator_delay_steps;
-  if (pwm_delay_read_index < 0)
-  {
-    pwm_delay_read_index += pwm_delay_buffer_length;
-  }
-  const float pwm_delayed_us = pwm_delay_buffer_us[pwm_delay_read_index];
+  const float pwm_delayed_us = delayedPwm(sampleUs, pwm_cmd_float_us, pwm_trim_us);
   // 用相同的两段标定解读历史 PWM。在线收窄端点时，旧命令限制到新行程。
   const float delayed_deflection = constrain(actuatorPwmToCommand(pwm_delayed_us,
       pwm_channel3_rev, pwm_servo3_min_us, pwm_trim_us, pwm_servo3_max_us, 0), -1.0f, 1.0f);

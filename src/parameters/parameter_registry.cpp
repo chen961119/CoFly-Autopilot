@@ -164,7 +164,7 @@ const FlightParameter *flightParameterTable(size_t &count) {
        "Elevator downward travel from neutral (rad, default 20 deg, 0 uses PWM slope)"},
       // 中位由 trim 确定，范围统一由通道3定义。
       {"indi_pitch_servo_delay_s", &indi_pitch_servo_delay_s, 0, 0.2f, "INDI",
-       "Servo pure delay (s; delay line clamps at 63 samples)"},
+       "Servo pure delay (s, timestamped zero-order hold)"},
       {"indi_pitch_servo_tau_s", &indi_pitch_servo_tau_s, 0, 1, "INDI",
        "Servo time constant (s)"},
       {"indi_pitch_rate_limit_rad_s", &indi_pitch_rate_limit_rad_s, Units::toRadians(1.0f), Units::toRadians(5000.0f), "INDI",

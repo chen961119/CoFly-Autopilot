@@ -4,7 +4,6 @@
 #if COFLY_BUILD_HIL
 namespace Hil {
 void setStepTime(uint32_t step);
-void setMixerOffset(uint32_t offsetUs);
 uint64_t simulationUs();
 uint32_t communicationUs(); uint32_t communicationMs();
 }

@@ -88,7 +88,7 @@ class ParameterConsole:
         self.connect_button.pack(side="left", padx=10)
         self.read_button = self.help_button = None
         if not hasattr(self, "connection_parent"):
-            self.read_button = ttk.Button(connection, text="读取参数", command=self.read_parameters)
+            self.read_button = ttk.Button(connection, text="刷新参数", command=self.read_parameters)
             self.read_button.pack(side="left")
             self.help_button = ttk.Button(connection, text="命令说明", command=self.send_help)
             self.help_button.pack(side="left", padx=8)
@@ -434,8 +434,6 @@ class ParameterConsole:
 
     def _finish_request(self, message):
         importing = self.file_import
-        if self.pending and "reset_count" in self.pending:
-            message = f"已恢复并保存 {self.pending['reset_count']} 项 SD 默认参数；{message}"
         self.pending = None
         self.status.set(message)
         if importing is not None:
@@ -479,11 +477,7 @@ class ParameterConsole:
                         or not 0 < int(fields[0]) <= MAX_PARAMETERS):
                     raise ValueError("恢复确认无效，结果未确认；请重新读取参数，不要重复发送恢复命令")
                 restored_count = int(fields[0])
-                self._finish_request(f"已恢复并保存 {restored_count} 项 SD 默认参数；正在刷新参数表…")
-                self.read_parameters()
-                if self.pending and self.pending["kind"] == "READ":
-                    self.pending["reset_count"] = restored_count
-                    self.status.set(f"已恢复并保存 {restored_count} 项 SD 默认参数；正在刷新参数表…")
+                self._finish_request(f"已恢复并保存 {restored_count} 项 SD 默认参数。点击“刷新参数”查看。")
             elif self.pending["kind"] == "READ":
                 if kind == "BEGIN" and len(fields) in (4, 7, 8):
                     count = int(fields[1])
@@ -648,6 +642,9 @@ class ParameterConsole:
             except OSError as exc:
                 messagebox.showerror("记录失败", str(exc))
 
+    def _link_event(self, event, detail=""):
+        pass  # Optional ground station event log.
+
     def _poll(self):
         terminal_chunks = []
         poll_start = time.monotonic()
@@ -662,6 +659,7 @@ class ParameterConsole:
                 continue
             if kind == "connected":
                 self.connected = True
+                self._link_event("connected")
                 self.status.set("已连接")
                 self._update_controls()
             elif kind == "rx":
@@ -679,6 +677,7 @@ class ParameterConsole:
             elif kind == "tx":
                 terminal_chunks.append(self._remember_bytes("tx", payload))
             elif kind == "error":
+                self._link_event("serial_error", payload)
                 unconfirmed_write = self.pending and self.pending["kind"] in ("SET", "RESET_SD")
                 self.disconnect()
                 self.status.set(f"串口连接失败或中断：{payload}")
@@ -697,6 +696,7 @@ class ParameterConsole:
             self.last_display = time.monotonic()
         if self.pending and time.monotonic() > self.pending["deadline"]:
             operation = self.pending["kind"]
+            self._link_event("timeout", "PARAM " + operation)
             self._finish_request("恢复结果未确认，请重新读取参数；不要重复发送恢复命令" if operation == "RESET_SD" else
                                  "写入结果未确认，请重新读取参数；不要重复发送写入命令" if operation == "SET"
                                  else "读取超时，请检查固件版本和串口后重新读取")

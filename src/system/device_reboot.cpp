@@ -9,6 +9,7 @@
 
 namespace {
 std::atomic<bool> pending{false};
+std::atomic<bool> replyQueued{false};
 bool waiting = false;
 uint32_t replyTime = 0;
 }
@@ -23,8 +24,10 @@ bool requestDeviceReboot() {
   return true;
 }
 
+// Telemetry may preempt Parameters between accepting REBOOT and posting its ACK.
+void confirmRebootReplyQueued() { replyQueued = true; }
 void pollDeviceReboot(bool responsePending) {
-  if (!pending) return;
+  if (!replyQueued) return;
   if (responsePending) { waiting = false; return; }
   if (!waiting) { replyTime = millis(); waiting = true; return; }
   if (static_cast<uint32_t>(millis() - replyTime) < 250) return;

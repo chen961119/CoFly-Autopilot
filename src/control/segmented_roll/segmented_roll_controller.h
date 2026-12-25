@@ -7,12 +7,13 @@
 
 class SegmentedRollController {
 public:
-  void update(const float (&rollTargets)[CONTROL_AIRCRAFT_SLOTS], bool enabled,
-              bool modeChanged,
-              const RollFeedback &feedback, const ImuFeedback &imu,
-              SegmentedRollControlOutput &out);
+  void updateAttitude(const float (&rollTargets)[CONTROL_AIRCRAFT_SLOTS],
+                      const RollFeedback &feedback, const ImuFeedback &imu, bool restart,
+                      SegmentedRollControlOutput &out);
+  void updateRate(const ImuFeedback &imu, SegmentedRollControlOutput &out);
 
 private:
+  void invalidate(SegmentedRollControlOutput &out);
   RollPid channels[CONTROL_AIRCRAFT_SLOTS];
-  bool initialized = false;
+  bool recoveryPending = false;
 };

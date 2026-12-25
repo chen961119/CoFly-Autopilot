@@ -37,10 +37,8 @@ void Imu::filterBatch(const RawBatch &batch) {
       float values[] = {Units::acceleration(v.x * inv_acc_lsb - bias.accBias[0]),
                         Units::acceleration(v.y * inv_acc_lsb - bias.accBias[1]),
                         Units::acceleration(v.z * inv_acc_lsb - bias.accBias[2])};
-      for (unsigned i = 0; i < 3; ++i) {
-        if (!haveAccel) acceleration[i].reset(values[i]);
+      for (unsigned i = 0; i < 3; ++i)
         values[i] = acceleration[i].apply(values[i]);
-      }
       imuAccel[0] = values[0]; imuAccel[1] = values[1]; imuAccel[2] = values[2];
       haveAccel = accelPending = true;
     }

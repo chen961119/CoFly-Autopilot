@@ -7,7 +7,6 @@ struct ImuFeedback {
   float att[3]{}, ang_vel[3]{}, ang_vel_filtered[3]{}, ang_acc[3]{};
   float quat[4]{}, acc[3]{};
   float dt = 0.002f; // elapsed between the controller's two observations
-  float rollIntegralDt = 0.002f; // exclude periods without a complete set of peer measurements
 };
 
 struct ControlIntent {
@@ -23,10 +22,12 @@ struct ControlIntent {
 
 struct ControlSample {
   ImuFeedback imu;
+  AircraftPeerState peers;
   ControlIntent intent;
-  uint32_t sequence = 0, modeEpoch = 0, throttleEpoch = 0, readCycles = 0, sampleUs = 0;
-  // sequence counts IMU batches. revision also advances on each completed
-  // controller output and is used only to suppress duplicate link traffic.
+  // 记录两批 IMU 之间的切换，即使控制方法在下一拍前又切了回来。
+  uint32_t sequence = 0, modeEpoch = 0, pitchEpoch = 0, rollEpoch = 0, throttleEpoch = 0;
+  uint32_t readCycles = 0, sampleUs = 0;
+  // One revision per complete manual or stabilized result.
   uint32_t revision = 0;
   bool automaticThrottle = false;
 };
@@ -42,21 +43,6 @@ struct EquivalentRollResult {
   ConfigurationControlOutput configuration;
 };
 
-// Only the transition to all three inputs pending wakes EquivalentRoll. Repeated
-// publications from one side replace its value without paying for another run.
-class EquivalentRollGate {
-public:
-  enum : uint8_t { Left = 1, Right = 2, Local = 4, All = Left | Right | Local };
-  bool publish(uint8_t sources) {
-    const bool wasReady = pending == All;
-    pending |= sources;
-    return !wasReady && pending == All;
-  }
-  bool take() {
-    if (pending != All) return false;
-    pending = 0;
-    return true;
-  }
-private:
-  uint8_t pending = 0;
-};
+namespace LinkSide {
+constexpr uint8_t Left = 1, Right = 2, Both = Left | Right;
+}

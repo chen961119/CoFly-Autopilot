@@ -8,7 +8,11 @@
 #include "actuators/actuator_output.h"
 #include "parameters/control_parameters.h"
 #include "config/aircraft_config.h"
-namespace {bool permit=false;}
+namespace {
+bool permit=false;
+ControlSample mixedInput;
+}
+const ControlSample &hilMixedInput() { return mixedInput; }
 void hilSetVirtualOutputPermit(bool p){permit=p;}
 bool hilVirtualOutputLocked(){return !permit;}
 bool hilPwmContract(uint16_t low[5],uint16_t high[5],uint16_t locked[5]){
@@ -20,8 +24,7 @@ bool hilPwmContract(uint16_t low[5],uint16_t high[5],uint16_t locked[5]){
     low[i]=uint16_t(lo[i]);high[i]=uint16_t(hi[i]);locked[i]=uint16_t(static_cast<int>(center));}return true;
 }
 bool hilMixVirtualOutput(uint16_t pwm[5]) {
-  ControlSample input;
-  if (!mixAndMapControls(input, true)) return false;
+  if (!mixAndMapControls(mixedInput, true)) return false;
   const auto &c = commands.local;
   const float logic[] = {c.aileron1, c.aileron2, c.elevator, c.throttle, c.rudder};
   for (float v : logic) if (!Hil::finite(v)) return false;
@@ -32,7 +35,7 @@ bool hilMixVirtualOutput(uint16_t pwm[5]) {
     if (!Hil::finite(v) || v < 0 || v > 65535 || v != static_cast<int>(v)) return false;
     pwm[i] = uint16_t(v);
   }
-  if (aircraftId() == 1 && !aircraftIsSingle()) publishChildCommands(input.revision);
+  if (aircraftId() == 1 && !aircraftIsSingle()) publishChildCommands(mixedInput.revision);
   return true;
 }
 #endif

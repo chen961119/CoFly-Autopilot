@@ -34,5 +34,6 @@ void printAccelData(int enabled = 0);
 void printRollPitchYaw(int enabled = 0);
 void printQuaternion(int enabled = 0);
 
-// 参数任务按各 Debug 开关格式化最近一次控制周期发布的状态。
+// Telemetry 按各 Debug 开关格式化最近一次控制周期发布的状态。
+bool debugPrintsEnabled();
 void runDebugPrints();

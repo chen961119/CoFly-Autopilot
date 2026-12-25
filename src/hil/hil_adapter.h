@@ -4,3 +4,4 @@
 #pragma once
 #include "hil/hil_protocol.h"
 bool hilApplyLocalState(const Hil::State&,uint32_t step,bool first);
+void hilApplyRadioInput(const Hil::State &state);

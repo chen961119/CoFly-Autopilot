@@ -70,14 +70,32 @@ ReadResult recover() {
   startSampling();
   return ReadResult::Reset;
 }
-void configureRates() {
+bool registerMatches(int cs, uint8_t reg, uint8_t expected, uint8_t mask = 0xff) {
+  uint8_t value;
+  readBytes(cs, reg, &value, 1);
+  return (value & mask) == (expected & mask);
+}
+
+bool chipIdsMatch() {
+  return registerMatches(CS_ACC, 0x00, 0x1e) && registerMatches(CS_GYR, 0x00, 0x0f);
+}
+
+bool configureRates() {
   static_assert(gyroHz == 2000 && accelHz == 1600, "Update the BMI088 register values with the ODRs");
-  writeRegSPI(CS_ACC, 0x40, 0xac); // normal bandwidth, 1600 Hz
+  constexpr uint8_t accConf = 0xac, accRange = 0x01; // 1600 Hz, +/-6 g
+  constexpr uint8_t gyroRange = 0x00, gyroBw = 0x01; // +/-2000 dps, 2000 Hz, 230 Hz BW
+  writeRegSPI(CS_ACC, 0x40, accConf);
   delayMicroseconds(10);
-  writeRegSPI(CS_ACC, 0x41, 0x01); // +/-6 g
-  writeRegSPI(CS_GYR, 0x0f, 0x00); // +/-2000 dps
+  writeRegSPI(CS_ACC, 0x41, accRange);
+  writeRegSPI(CS_GYR, 0x0f, gyroRange);
   delayMicroseconds(10);
-  writeRegSPI(CS_GYR, 0x10, 0x01); // 2000 Hz, 230 Hz BW
+  writeRegSPI(CS_GYR, 0x10, gyroBw);
+  delayMicroseconds(10);
+  // ACC_RANGE uses bits [1:0]. GYRO_BANDWIDTH bit 7 always reads as one.
+  return registerMatches(CS_ACC, 0x40, accConf) &&
+         registerMatches(CS_ACC, 0x41, accRange, 0x03) &&
+         registerMatches(CS_GYR, 0x0f, gyroRange) &&
+         registerMatches(CS_GYR, 0x10, gyroBw, 0x7f);
 }
 
 } // namespace
@@ -100,24 +118,22 @@ bool initialize() {
   delayMicroseconds(2);
   digitalWrite(CS_ACC, HIGH);
   delay(1);
+  if (!chipIdsMatch()) return false;
+
   // 3. 唤醒加速度计 (必需序列)
   writeRegSPI(CS_ACC, 0x7D, 0x04); // ACC_PWR_CTRL: Active
   delay(10);
   writeRegSPI(CS_ACC, 0x7C, 0x00); // ACC_PWR_CONF: Active
   delay(10);
 
-  configureRates();
-  return true;
+  return registerMatches(CS_ACC, 0x7D, 0x04) &&
+         registerMatches(CS_ACC, 0x7C, 0x00) &&
+         configureRates();
 }
 
 bool readDirect(RawAxes &accel, RawAxes &gyro, bool verifyId) {
   uint8_t data[6];
-  if (verifyId) {
-    readBytes(CS_ACC, 0x00, data, 1);
-    if (data[0] != 0x1e) return false;
-    readBytes(CS_GYR, 0x00, data, 1);
-    if (data[0] != 0x0f) return false;
-  }
+  if (verifyId && !chipIdsMatch()) return false;
   readBytes(CS_ACC, 0x12, data, 6);
   accel = unpack(data);
   readBytes(CS_GYR, 0x02, data, 6);

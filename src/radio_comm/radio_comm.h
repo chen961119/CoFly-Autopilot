@@ -3,9 +3,15 @@
 #include "config/flight_config.h"
 #include <Arduino.h>
 void radioSetup();
-// 链路任务独占接收器，IMU 在发布控制快照前锁存一帧。
-void pollRadioInput();
-void latchRadioInput();
+// 主机 Radio 任务独占接收器并锁存八通道。
+bool pollRadioInput();
+// 仅在本次锁存了新的有效输入时返回 true。
+bool latchRadioInput();
+// Flight Mode Manager 在取得整帧映射后消费标志。多个新帧合并时使用最新的有效杆量。
+bool takeNewRadioInput();
+// 仅供 Parameters 在遥控标定参数改变时重算有效通道，不推进滤波。
+void refreshRadioNormalization();
+uint32_t radioExpiryDelayMs();
 
 // Eight SD-backed normalization parameter groups. PWM values are in microseconds.
 struct RadioChannelParameters {
@@ -16,7 +22,6 @@ extern int radio_channel1_raw, radio_channel2_raw, radio_channel3_raw, radio_cha
 extern int radio_channel5_raw, radio_channel6_raw, radio_channel7_raw, radio_channel8_raw;
 extern float radio_channel1_normalized, radio_channel2_normalized, radio_channel3_normalized, radio_channel4_normalized;
 extern float radio_channel5_normalized, radio_channel6_normalized, radio_channel7_normalized, radio_channel8_normalized;
-void updateRadioNormalized();
 // A lost-frame flag alone does not invalidate otherwise usable SBUS channels.
 bool radioInputValid();
 bool readTuningChannel(unsigned channel, float &normalized);

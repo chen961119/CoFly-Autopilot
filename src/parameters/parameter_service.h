@@ -4,11 +4,15 @@
 
 // Called after SD.begin(), before controller/filter initialization.
 void initializeParameterService(bool sdReady);
-// Called by the parameter task for USB RX/TX, deferred saves and reboot.
-// The storage task acknowledges durable operations before the protocol reply.
+// Event-driven RAM transactions. Durable commands require Storage's acknowledgement.
 void pollParameterService();
-// Same protocol on the X6 UART, with independent RX/TX and listing state.
-void pollTelemetryParameterService();
+#if !COFLY_BUILD_HIL
+// Flight Mode Manager 在映射待提交时保留新帧，Parameters 完成后再次通知。
+bool requestRadioTuning();
+void serviceRadioTuning(bool enabled);
+#endif
+// Only Telemetry consumes the diagnostic queue.
+bool takeDiagnosticOutput(char *text, size_t capacity, size_t &length, bool &usbOnly);
 // Best-effort complete diagnostic frame on each idle USB/X6 session.
 // Busy links drop independently; poll drains accepted frames without blocking.
 bool queueDiagnosticOutput(const char *text, size_t length);
@@ -34,9 +38,12 @@ bool flushParameterWrites();
 bool parameterWritesPending();
 // Latched immediately after changing any reboot-effective parameter in RAM.
 bool parameterRebootRequired();
+namespace ParameterStore { struct WriteVersion; }
+// Both return the revision on the medium selected by the parameter registry.
+bool saveRotateCalibrationParameter(float degrees, ParameterStore::WriteVersion &write);
 // Validate/apply the full IMU group in RAM; use ordinary delayed persistence.
 // All calibration fields must reside in the same medium. True means accepted.
-bool saveImuCalibrationParameters(const float *offsets);
+bool saveImuCalibrationParameters(const float *offsets, ParameterStore::WriteVersion &write);
 // Parse/validate all CH1-4 MIN/MAX/TRIM/REV values; persist one SD snapshot
 // before applying to RAM. Failure leaves the live radio parameters unchanged.
 bool saveRadioCalibrationParameters(const char *const *values);

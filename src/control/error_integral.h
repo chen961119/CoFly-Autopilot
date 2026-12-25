@@ -1,19 +1,17 @@
 #pragma once
 
-// Roll, pitch and configuration limit the error integral before applying Ki.
-// Clearing only this state leaves the other loop and the P/D/FF paths intact.
+// 滚转、俯仰和构型先限制误差积分，再乘 Ki。切换和 Ki 关闭共用同一清零入口。
 class ErrorIntegral {
 public:
-  float update(float error, float dt, float ki, float limit) {
-    if (ki == 0.0f) {
-      reset();
+  float update(float error, float dt, float ki, float limit, bool first) {
+    if (first || ki == 0.0f) {
+      if (sum != 0.0f) sum = 0.0f;
       return 0.0f;
     }
     const float next = sum + error * dt;
     sum = next < -limit ? -limit : (next > limit ? limit : next);
     return ki * sum;
   }
-  void reset() { sum = 0.0f; }
 
 private:
   float sum = 0.0f;

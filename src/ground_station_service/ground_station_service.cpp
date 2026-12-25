@@ -137,9 +137,14 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
 #else
     const char *radio = "DISABLED";
 #endif
+#if COFLY_BUILD_HIL
+    const char *stream = "";
+#else
+    const char *stream = "\tstream=1";
+#endif
     snprintf(response, capacity,
-      "@COFLY\t%lu\tCAPS\tversion=1\timu=%s\timu_sampled=1\tairspeed=MS4525\trotate=MT6701\tbarometer=%s\tradio=%s\tcalibration=SUPPORTED\tsensor_setting=STUB\tflight_modes=REMOVED\treboot=SUPPORTED\tradio_calibration=SUPPORTED\trc_map=3\tparam_reset_sd=1\tsd_files=USB_V1\tsd_block=4096\n",
-      static_cast<unsigned long>(id), Imu::name, barometer, radio);
+      "@COFLY\t%lu\tCAPS\tversion=1\timu=%s\timu_sampled=1\tairspeed=MS4525\trotate=MT6701\tbarometer=%s\tradio=%s\tcalibration=SUPPORTED\tsensor_setting=STUB\tflight_modes=REMOVED\treboot=SUPPORTED\tradio_calibration=SUPPORTED\trc_map=3\tparam_reset_sd=1\tsd_files=USB_V1\tsd_block=4096%s\n",
+      static_cast<unsigned long>(id), Imu::name, barometer, radio, stream);
     return;
   }
   if (!strcmp(tokens[1], "TIMES") && count == 3) {
@@ -160,59 +165,11 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
     return;
   }
   if (!strcmp(tokens[1], "DATA") && count == 3) {
-    FlightServiceSample sample;
-    copyFlightServiceSample(sample);
-    const char *mode = sample.currentFlightMode == MANUAL_MODE ? "MANUAL" : "STABILIZE";
-    // Snapshot existing measurements only. No invented ground speed/altitude.
-    const bool relativeValid = sample.rotateValid;
-    char tuning[RadioTuning::Count][MAX_PARAMETER_NAME + 64];
-    for (unsigned slot = 0; slot < RadioTuning::Count; ++slot)
-      RadioTuning::describe(slot, tuning[slot], sizeof(tuning[slot]));
-    const int written = snprintf(response, capacity,
-      "@COFLY\t%lu\tDATA\tms=%lu\troll=%.3f\tpitch=%.3f\tyaw=%.3f\tgx=%.3f\tgy=%.3f\tgz=%.3f\tax=%.3f\tay=%.3f\taz=%.3f\tairspeed=%.3f\tangle=%.3f\tangle_valid=%d\trc1=%d\trc2=%d\trc3=%d\trc4=%d\trc5=%d\trc6=%d\trc7=%d\trc8=%d\tn1=%.3f\tn2=%.3f\tn3=%.3f\tn4=%.3f\tn5=%.3f\tn6=%.3f\tn7=%.3f\tn8=%.3f\tmode=%s\tlocked=%d\tradio_valid=%d\tsd_param_save=%d\ttune5=%s\ttune6=%s\ttune7=%s\ttune8=%s\tlevels5=%d\tlevels6=%d\tlevels7=%d\tlevels8=%d\n",
-      static_cast<unsigned long>(id), sample.sampledMs, Units::toDegrees(sample.att[0]), Units::toDegrees(sample.att[1]), Units::toDegrees(sample.att[2]),
-      Units::toDegrees(sample.ang_vel[0]), Units::toDegrees(sample.ang_vel[1]), Units::toDegrees(sample.ang_vel[2]), Units::gravityUnits(sample.acc[0]), Units::gravityUnits(sample.acc[1]), Units::gravityUnits(sample.acc[2]),
-      sample.airspeed, Units::toDegrees(sample.relativeAngle_ready), relativeValid, sample.radioRaw[0],
-      sample.radioRaw[1], sample.radioRaw[2], sample.radioRaw[3], sample.radioRaw[4], sample.radioRaw[5], sample.radioRaw[6], sample.radioRaw[7],
-      sample.radioNormalized[0], sample.radioNormalized[1], sample.radioNormalized[2], sample.radioNormalized[3],
-      sample.radioNormalized[4], sample.radioNormalized[5], sample.radioNormalized[6], sample.radioNormalized[7],
-      mode, sample.locked, sample.radioValid, static_cast<int>(ParameterSD::saveEnabled), tuning[0], tuning[1], tuning[2], tuning[3],
-      int(RadioTuning::bindings[0].levels), int(RadioTuning::bindings[1].levels),
-      int(RadioTuning::bindings[2].levels), int(RadioTuning::bindings[3].levels));
-    if (written < 0 || static_cast<size_t>(written) >= capacity)
-      snprintf(response, capacity, "@COFLY\t%lu\tERROR\tDATA_TOO_LONG\tMeasurement exceeds frame capacity\n",
-               static_cast<unsigned long>(id));
+    formatGroundData(id, response, capacity);
     return;
   }
   if (!strcmp(tokens[1], "CONFIG") && count == 3) {
-    FlightServiceSample sample;
-    copyFlightServiceSample(sample);
-    const unsigned master = aircraftConfigurationValid() && aircraftId() == 1;
-    int written = snprintf(response, capacity,
-      "@COFLY\t%lu\tCONFIG\tcount=%u\tmaster=%u\troll_a=%.3f\tab=%.3f\tac=%.3f\tbd=%.3f\tce=%.3f\tdf=%.3f\teg=%.3f\tleft_valid=%d\tright_valid=%d\taircraft_id=%d\tconfig_valid=%d\n",
-      static_cast<unsigned long>(id), static_cast<unsigned>(aircraftCount()), master, Units::toDegrees(sample.att[0]),
-      Units::toDegrees(sample.wingAttitude[0][0]) - Units::toDegrees(sample.att[0]), Units::toDegrees(sample.wingAttitude[1][0]) - Units::toDegrees(sample.att[0]), Units::toDegrees(sample.wingAttitude[2][0]) - Units::toDegrees(sample.wingAttitude[0][0]),
-      Units::toDegrees(sample.wingAttitude[3][0]) - Units::toDegrees(sample.wingAttitude[1][0]), Units::toDegrees(sample.wingAttitude[4][0]) - Units::toDegrees(sample.wingAttitude[2][0]), Units::toDegrees(sample.wingAttitude[5][0]) - Units::toDegrees(sample.wingAttitude[3][0]),
-      sample.leftFresh, sample.rightFresh,
-      aircraftId(), aircraftConfigurationValid());
-    // Per-aircraft attitude comes from local IMU or valid downstream slots.
-    if (written > 0 && static_cast<size_t>(written) < capacity) {
-      --written; // Replace the preceding LF with additional fields.
-      for (int node = 1; node <= aircraftCount(); ++node) {
-        float roll = 0, pitch = 0;
-        const bool valid = readGroundAircraftAttitude(sample, node, roll, pitch);
-        const int appended = snprintf(response + written, capacity - written,
-          "\tr_%c=%.2f\tp_%c=%.2f\tv_%c=%d", 'a' + node - 1, roll, 'a' + node - 1, pitch, 'a' + node - 1, valid);
-        if (appended < 0 || static_cast<size_t>(appended) >= capacity - written) { written = capacity; break; }
-        written += appended;
-      }
-      if (static_cast<size_t>(written + 1) < capacity) {
-        response[written++] = '\n'; response[written] = 0;
-      } else written = capacity;
-    }
-    if (written < 0 || static_cast<size_t>(written) >= capacity)
-      snprintf(response, capacity, "@COFLY\t%lu\tERROR\tDATA_TOO_LONG\tConfiguration exceeds frame capacity\n",
-               static_cast<unsigned long>(id));
+    formatGroundConfiguration(id, response, capacity);
     return;
   }
 #if !COFLY_BUILD_HIL
@@ -232,4 +189,67 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
   }
 #endif
   snprintf(response, capacity, "@COFLY\t%lu\tERROR\t%s\t%s\n", static_cast<unsigned long>(id), code, message);
+}
+
+#if COFLY_BUILD_HIL
+FLASHMEM __attribute__((noinline))
+#endif
+void formatGroundData(uint32_t id, char *response, size_t capacity) {
+  FlightServiceSample sample;
+  copyFlightServiceSample(sample);
+  const char *mode = sample.currentFlightMode == MANUAL_MODE ? "MANUAL" : "STABILIZE";
+  // Snapshot existing measurements only. No invented ground speed/altitude.
+  const bool relativeValid = sample.rotateValid;
+  const auto status = RadioTuning::readStatus();
+  char tuning[RadioTuning::Count][MAX_PARAMETER_NAME + 64];
+  for (unsigned slot = 0; slot < RadioTuning::Count; ++slot)
+    status.slots[slot].describe(tuning[slot], sizeof(tuning[slot]));
+  const int written = snprintf(response, capacity,
+    "@COFLY\t%lu\tDATA\tms=%lu\troll=%.3f\tpitch=%.3f\tyaw=%.3f\tgx=%.3f\tgy=%.3f\tgz=%.3f\tax=%.3f\tay=%.3f\taz=%.3f\tairspeed=%.3f\tangle=%.3f\tangle_valid=%d\trc1=%d\trc2=%d\trc3=%d\trc4=%d\trc5=%d\trc6=%d\trc7=%d\trc8=%d\tn1=%.3f\tn2=%.3f\tn3=%.3f\tn4=%.3f\tn5=%.3f\tn6=%.3f\tn7=%.3f\tn8=%.3f\tmode=%s\tlocked=%d\tradio_valid=%d\tsd_param_save=%d\ttune5=%s\ttune6=%s\ttune7=%s\ttune8=%s\tlevels5=%d\tlevels6=%d\tlevels7=%d\tlevels8=%d\n",
+    static_cast<unsigned long>(id), sample.sampledMs, Units::toDegrees(sample.att[0]), Units::toDegrees(sample.att[1]), Units::toDegrees(sample.att[2]),
+    Units::toDegrees(sample.ang_vel[0]), Units::toDegrees(sample.ang_vel[1]), Units::toDegrees(sample.ang_vel[2]), Units::gravityUnits(sample.acc[0]), Units::gravityUnits(sample.acc[1]), Units::gravityUnits(sample.acc[2]),
+    sample.airspeed, Units::toDegrees(sample.relativeAngle_ready), relativeValid, sample.radioRaw[0],
+    sample.radioRaw[1], sample.radioRaw[2], sample.radioRaw[3], sample.radioRaw[4], sample.radioRaw[5], sample.radioRaw[6], sample.radioRaw[7],
+    sample.radioNormalized[0], sample.radioNormalized[1], sample.radioNormalized[2], sample.radioNormalized[3],
+    sample.radioNormalized[4], sample.radioNormalized[5], sample.radioNormalized[6], sample.radioNormalized[7],
+    mode, sample.locked, sample.radioValid, static_cast<int>(status.sdSave), tuning[0], tuning[1], tuning[2], tuning[3],
+    int(status.slots[0].binding.levels), int(status.slots[1].binding.levels),
+    int(status.slots[2].binding.levels), int(status.slots[3].binding.levels));
+  if (written < 0 || static_cast<size_t>(written) >= capacity)
+    snprintf(response, capacity, "@COFLY\t%lu\tERROR\tDATA_TOO_LONG\tMeasurement exceeds frame capacity\n",
+             static_cast<unsigned long>(id));
+}
+
+#if COFLY_BUILD_HIL
+FLASHMEM __attribute__((noinline))
+#endif
+void formatGroundConfiguration(uint32_t id, char *response, size_t capacity) {
+  FlightServiceSample sample;
+  copyFlightServiceSample(sample);
+  const unsigned master = aircraftConfigurationValid() && aircraftId() == 1;
+  int written = snprintf(response, capacity,
+    "@COFLY\t%lu\tCONFIG\tcount=%u\tmaster=%u\troll_a=%.3f\tab=%.3f\tac=%.3f\tbd=%.3f\tce=%.3f\tdf=%.3f\teg=%.3f\tleft_valid=%d\tright_valid=%d\taircraft_id=%d\tconfig_valid=%d\n",
+    static_cast<unsigned long>(id), static_cast<unsigned>(aircraftCount()), master, Units::toDegrees(sample.att[0]),
+    Units::toDegrees(sample.wingAttitude[0][0]) - Units::toDegrees(sample.att[0]), Units::toDegrees(sample.wingAttitude[1][0]) - Units::toDegrees(sample.att[0]), Units::toDegrees(sample.wingAttitude[2][0]) - Units::toDegrees(sample.wingAttitude[0][0]),
+    Units::toDegrees(sample.wingAttitude[3][0]) - Units::toDegrees(sample.wingAttitude[1][0]), Units::toDegrees(sample.wingAttitude[4][0]) - Units::toDegrees(sample.wingAttitude[2][0]), Units::toDegrees(sample.wingAttitude[5][0]) - Units::toDegrees(sample.wingAttitude[3][0]),
+    sample.leftFresh, sample.rightFresh,
+    aircraftId(), aircraftConfigurationValid());
+  // Per-aircraft attitude comes from local IMU or valid downstream slots.
+  if (written > 0 && static_cast<size_t>(written) < capacity) {
+    --written; // Replace the preceding LF with additional fields.
+    for (int node = 1; node <= aircraftCount(); ++node) {
+      float roll = 0, pitch = 0;
+      const bool valid = readGroundAircraftAttitude(sample, node, roll, pitch);
+      const int appended = snprintf(response + written, capacity - written,
+        "\tr_%c=%.2f\tp_%c=%.2f\tv_%c=%d", 'a' + node - 1, roll, 'a' + node - 1, pitch, 'a' + node - 1, valid);
+      if (appended < 0 || static_cast<size_t>(appended) >= capacity - written) { written = capacity; break; }
+      written += appended;
+    }
+    if (static_cast<size_t>(written + 1) < capacity) {
+      response[written++] = '\n'; response[written] = 0;
+    } else written = capacity;
+  }
+  if (written < 0 || static_cast<size_t>(written) >= capacity)
+    snprintf(response, capacity, "@COFLY\t%lu\tERROR\tDATA_TOO_LONG\tConfiguration exceeds frame capacity\n",
+             static_cast<unsigned long>(id));
 }

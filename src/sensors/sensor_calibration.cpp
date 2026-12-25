@@ -1,6 +1,7 @@
 #include "sensors/sensor_calibration.h"
 #include "sensors/imu_sampling.h"
 #include "parameters/parameter_service.h"
+#include "logging/parameter_storage.h"
 #include "system/flight_lock.h"
 #include "system/flight_tasks.h"
 #include "system/device_reboot.h"
@@ -12,9 +13,9 @@ namespace {
 SensorCalibrationSnapshot job{"NONE", "IDLE", "NONE", "NONE", 0};
 enum class Job { Idle, Imu, Airspeed, Rotate, SaveImu, SaveRotate };
 Job phase = Job::Idle;
+ParameterStore::WriteVersion calibrationWrite{};
 bool safeOutputApplied = false;
-bool buttonJob = false;
-uint32_t startedAt = 0, sampledAt = 0;
+uint32_t startedAt = 0;
 unsigned samples = 0;
 double sums[6]{}, pressureSquares = 0;
 float result[6]{};
@@ -31,7 +32,7 @@ void finish(const char *error, const char *storage = "NONE") {
   job.status = error ? "FAILED" : "APPLIED";
   job.storage = storage;
   if (!error) job.progress = 100;
-  if (buttonJob) {
+  if (job.fromButton) {
     const char *notice = error ? "IMU calibration failed\n" : "IMU calibration applied\n";
     queueUsbDiagnosticOutput(notice, strlen(notice));
   }
@@ -43,9 +44,8 @@ const char *beginJob(Job kind, bool fromButton = false) {
   if (!isFlightLocked()) return "LOCK_REQUIRED";
   if (parameterRebootRequired() || deviceRebootPending()) return "REBOOT_REQUIRED";
   const char *name = kind == Job::Airspeed ? "AIRSPEED" : kind == Job::Rotate ? "ROTATE" : "IMU";
-  job = {name, "RUNNING", "NONE", "NONE", 0};
+  job = {name, "RUNNING", "NONE", "NONE", 0, fromButton};
   phase = kind;
-  buttonJob = fromButton;
   safeOutputApplied = false;
 #if !COFLY_BUILD_HIL
   requestLockedOutput();
@@ -53,7 +53,7 @@ const char *beginJob(Job kind, bool fromButton = false) {
   samples = 0;
   memset(sums, 0, sizeof(sums));
   pressureSquares = 0;
-  startedAt = sampledAt = millis();
+  startedAt = millis();
   return nullptr;
 }
 }
@@ -63,7 +63,7 @@ bool airspeedCalibrationActive() { TaskCriticalSection guard; return phase == Jo
 
 SensorCalibrationSnapshot sensorCalibrationSnapshot() {
   TaskCriticalSection guard;
-  if (phase == Job::Idle && !strcmp(job.storage, "PENDING") && !parameterWritesPending())
+  if (phase == Job::Idle && !strcmp(job.storage, "PENDING") && ParameterStore::saved(calibrationWrite))
     job.storage = "SAVED";
   return job;
 }
@@ -76,13 +76,14 @@ const char *startSensorCalibration(const char *sensor) {
   return "UNSUPPORTED_SENSOR";
 }
 
-void requestButtonImuCalibration() {
+const char *requestButtonImuCalibration() {
   TaskCriticalSection guard;
   setFlightLocked(true);
-  if (!beginJob(Job::Imu, true)) {
-    constexpr char notice[] = "IMU calibration started; keep level and still\n";
-    queueUsbDiagnosticOutput(notice, sizeof(notice) - 1);
-  }
+  const char *error = beginJob(Job::Imu, true);
+  const char *notice = error ? "IMU calibration rejected\n" :
+                               "IMU calibration started; keep level and still\n";
+  queueUsbDiagnosticOutput(notice, strlen(notice));
+  return error;
 }
 
 void acknowledgeCalibrationLock() {
@@ -90,48 +91,60 @@ void acknowledgeCalibrationLock() {
   if (phase != Job::Idle && isFlightLocked()) safeOutputApplied = true;
 }
 
-// A job has exactly one sampling task. No bus transaction or save runs inside a critical section.
-void pollSensorCalibration(bool imuOwner) {
-  Job kind;
+// 只有当前作业对应的任务能推进采样。锁定输出确认由 Mixer 发送。
+static bool readyToSample(Job owner) {
+  bool confirmed;
   {
     TaskCriticalSection guard;
-    kind = phase;
-    if (!safeOutputApplied || kind == Job::Idle || kind == Job::SaveRotate || kind == Job::SaveImu)
-      return;
-    if (imuOwner != (kind == Job::Imu)) return;
+    if (phase != owner) return false;
+    confirmed = safeOutputApplied;
   }
-  const uint32_t now = millis();
   if (!isFlightLocked() || parameterRebootRequired() || deviceRebootPending()) {
     finish("CANCELLED");
-    return;
+    return false;
   }
-  if (now - startedAt > 15000u) { finish("SENSOR_TIMEOUT"); return; }
-  if (kind == Job::Rotate) {
-    if (!readRotateCalibrationSample(result[0])) { finish("SENSOR_INVALID"); return; }
-    TaskCriticalSection guard;
-    phase = Job::SaveRotate;
-    return;
+  if (millis() - startedAt > 15000u) {
+    finish("SENSOR_TIMEOUT");
+    return false;
   }
-  if (kind == Job::Imu) {
-    // Button and GCS share one raw average. The operator keeps the aircraft level and still.
-    float values[6]{};
-    for (unsigned n = 0; n < Imu::calibrationReadsPerPoll && samples < IMU_SAMPLES; ++n) {
-      if (!readImuCalibrationSample(values)) { finish("SENSOR_INVALID"); return; }
-      for (unsigned i = 0; i < 6; ++i) sums[i] += values[i];
-      ++samples;
-      if (n + 1 < Imu::calibrationReadsPerPoll) delayMicroseconds(100);
-    }
-    TaskCriticalSection guard;
-    job.progress = samples * 100u / IMU_SAMPLES;
-    if (samples == IMU_SAMPLES) {
-      for (unsigned i = 0; i < 6; ++i) result[i] = sums[i] / samples;
-      result[2] -= 1.0f;
-      phase = Job::SaveImu;
-    }
-    return;
+  return confirmed;
+}
+
+void pollRotateCalibration() {
+  if (!readyToSample(Job::Rotate)) return;
+  if (!readRotateCalibrationSample(result[0])) { finish("SENSOR_INVALID"); return; }
+  TaskCriticalSection guard;
+  phase = Job::SaveRotate;
+#if !COFLY_BUILD_HIL && !defined(COFLY_BUILD_SIL)
+  notifyParameterTask();
+#endif
+}
+
+void pollImuCalibration() {
+  if (!readyToSample(Job::Imu)) return;
+  // Button and GCS share one raw average. The operator keeps the aircraft level and still.
+  float values[6]{};
+  for (unsigned n = 0; n < Imu::calibrationReadsPerPoll && samples < IMU_SAMPLES; ++n) {
+    if (!readImuCalibrationSample(values)) { finish("SENSOR_INVALID"); return; }
+    for (unsigned i = 0; i < 6; ++i) sums[i] += values[i];
+    ++samples;
+    if (n + 1 < Imu::calibrationReadsPerPoll) delayMicroseconds(100);
   }
-  if (now - sampledAt < 20u) return;
-  sampledAt = now;
+  TaskCriticalSection guard;
+  job.progress = samples * 100u / IMU_SAMPLES;
+  if (samples == IMU_SAMPLES) {
+    for (unsigned i = 0; i < 6; ++i) result[i] = sums[i] / samples;
+    result[2] -= 1.0f;
+    phase = Job::SaveImu;
+#if !COFLY_BUILD_HIL && !defined(COFLY_BUILD_SIL)
+    notifyParameterTask();
+#endif
+  }
+}
+
+void pollAirspeedCalibration() {
+  if (!readyToSample(Job::Airspeed)) return;
+  // AirSensor 仅在 20 ms 发布时刻推进校零，遇到旧压力数据时等下次采样。
   float pressure;
   if (!readAirspeedCalibrationSample(pressure)) return;
   sums[0] += pressure;
@@ -160,8 +173,10 @@ void serviceCalibrationParameters() {
     finish("CANCELLED");
     return;
   }
-  const bool saved = kind == Job::SaveImu ? saveImuCalibrationParameters(result)
-                                         : saveParameterValue("mt6701_zero", result[0]);
-  if (saved) finish(nullptr, "PENDING");
+  // Only Parameters writes this revision. Readers consult it after finish publishes Idle.
+  const bool accepted = kind == Job::SaveImu
+      ? saveImuCalibrationParameters(result, calibrationWrite)
+      : saveRotateCalibrationParameter(result[0], calibrationWrite);
+  if (accepted) finish(nullptr, "PENDING");
   else finish("SAVE_FAILED");
 }

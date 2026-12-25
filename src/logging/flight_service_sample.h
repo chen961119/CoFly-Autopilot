@@ -3,7 +3,7 @@
 #include "control/control_types.h"
 #include "sensors/sensor_processing.h"
 
-// Published after the actuator write. Background readers copy one complete cycle.
+// Logger 的 50 Hz 快照。无新混控时保留命令，更新测量并置 dt = 0。
 struct FlightServiceSample {
   unsigned long current_time, sampledMs;
   float dt, quat[4], att[3], ang_vel[3], ang_vel_filtered[3], ang_acc[3], acc[3];
@@ -13,7 +13,7 @@ struct FlightServiceSample {
   AirspeedDiagnostics airspeedStatus;
   int radioRaw[8];
   float radioNormalized[8], ActuatorOutput[5], manual_input[4];
-  float wingAttitude[6][2], wingRollRate[6];
+  float wingAttitude[CONTROL_AIRCRAFT_SLOTS][2], wingRollRate[CONTROL_AIRCRAFT_SLOTS];
   FlightMode currentFlightMode, previousFlightMode;
   PitchController activePitchController, previousPitchController;
   float mixerStrategyCommand, configurationControlScale, configurationAngle;

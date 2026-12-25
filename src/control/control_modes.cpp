@@ -4,18 +4,21 @@
 #include "config/aircraft_config.h"
 #include "control/control_modes.h"
 #include "parameters/control_parameters.h"
-#include "interface/human_interface.h"
 
 FlightMode currentFlightMode = MANUAL_MODE;
 FlightMode previousFlightMode = MANUAL_MODE;
 PitchController activePitchController = PitchController::PID;
 PitchController previousPitchController = PitchController::PID;
-SlaveCommand slaveCommand{MANUAL_MODE, {}, {0, 0, 0, 0, 0}};
+SlaveCommand slaveCommand{};
 
 float mixerStrategyCommand = 1.0f;
 bool brakeEnabled = false;
 bool controlModeChanged = false;
 float manual_input[4]{};
+
+namespace {
+uint32_t lastPitchEpoch = 0, lastRollEpoch = 0;
+}
 
 bool isStabilizedMode(FlightMode mode) {
   return mode == STABILIZE_MODE;
@@ -23,17 +26,17 @@ bool isStabilizedMode(FlightMode mode) {
 
 
 void initializeInitialControlMode() {
-  currentFlightMode = MANUAL_MODE;
-  previousFlightMode = MANUAL_MODE;
-  activePitchController = PitchController::PID;
-  previousPitchController = PitchController::PID;
+  currentFlightMode = previousFlightMode = MANUAL_MODE;
+  activePitchController = previousPitchController = PitchController::PID;
+  slaveCommand = {};
   mixerStrategyCommand = 1.0f;
   brakeEnabled = false;
   controlModeChanged = false;
+  lastPitchEpoch = lastRollEpoch = 0;
   for (float &input : manual_input) input = 0.0f;
 }
 
-ControlIntent readControlIntent(const SlaveCommand &parent) {
+ControlIntent readControlIntent(const SlaveCommand &parent, bool haveRadio) {
   ControlIntent intent;
   intent.parent = parent;
   intent.pitch = ControlParameters::pitch_controller == 1 ? PitchController::INDI : PitchController::PID;
@@ -42,6 +45,9 @@ ControlIntent readControlIntent(const SlaveCommand &parent) {
     intent.mode = ControlParameters::flight_mode == 1 ? STABILIZE_MODE : MANUAL_MODE;
     intent.brake = ControlParameters::brake_enabled != 0;
     intent.segmented = !aircraftIsSingle() && ControlParameters::roll_controller == 1;
+
+    // 首个有效输入之前保留手动杆量和目标的初值，避免把归一化零映射为半油门。
+    if (!haveRadio) return intent;
 
     // 遥控直通量与物理目标分开保存，切换模式不改变各字段的尺度。
     intent.manual[0] = constrain(radio_channel1_normalized, -1.0f, 1.0f);
@@ -71,12 +77,16 @@ ControlIntent readControlIntent(const SlaveCommand &parent) {
 }
 
 // Mixer is the only writer of the mode, target and manual-input globals.
-void latchControlIntent(const ControlIntent &intent) {
+void latchControlIntent(const ControlSample &sample) {
+  const auto &intent = sample.intent;
   previousFlightMode = currentFlightMode;
   previousPitchController = activePitchController;
   currentFlightMode = intent.mode;
   activePitchController = intent.pitch;
-  controlModeChanged = currentFlightMode != previousFlightMode || activePitchController != previousPitchController;
+  // 模式切换会同时递增两个版本。日志与控制器使用同一切换记录。
+  controlModeChanged = sample.pitchEpoch != lastPitchEpoch || sample.rollEpoch != lastRollEpoch;
+  lastPitchEpoch = sample.pitchEpoch;
+  lastRollEpoch = sample.rollEpoch;
   mixerStrategyCommand = intent.strategy;
   brakeEnabled = intent.brake;
   for (unsigned i = 0; i < 4; ++i) manual_input[i] = intent.manual[i];
@@ -84,5 +94,4 @@ void latchControlIntent(const ControlIntent &intent) {
   slaveCommand = intent.parent;
   if (aircraftId() >= 2 && aircraftId() <= 7)
     slaveTargets[aircraftId() - 2] = slaveCommand.target;
-  displayFlightModeIndicators(currentFlightMode);
 }

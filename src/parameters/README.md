@@ -16,7 +16,8 @@
 | `parameter_save_debounce.h` | 每种介质独立的 2 秒延迟保存与失败重试计时 |
 | `imu_calibration_integrity.h` | 完整 IMU 校准组的指纹校验 |
 | `actuator_parameter_validation.h` | 五路 PWM 上下限的整份候选快照校验 |
-| `parameter_service.h/.cpp` | 初始化、参数修改校验、RAM 更新、保存调度、校准组提交和 USB 协议 |
+| `parameter_service.h/.cpp` | 初始化、参数校验、RAM 更新、校准组提交和 USB/X6 参数协议 |
+| `../logging/parameter_storage.h/.cpp` | Storage 任务对各介质独立调度保存、校验写入结果和处理失败重试 |
 
 添加或调整参数时，优先修改 `parameter_registry.cpp`。修改每行的 `storage` 可选择 SD 或 EEPROM；IMU 校准组必须整体使用同一介质。控制参数默认值在 `control_parameters.cpp`，飞机身份和传感器变量仍由对应硬件模块持有。
 
@@ -67,7 +68,7 @@ EEPROM 参数 `sd_param_save_enabled` 默认 1。设为 0 时照常加载 SD 参
 
 Debug 组保留 `usb_*_debug` 参数名以兼容已有 SD 文件，但所有诊断（含命令链、传感器链及 `debug_print` 函数）均同时提供给 USB 与 Serial8/X6，不依赖 USB 在线。诊断先组装完整帧，再交给对应会话的非阻塞发送游标，每周期最多发送 64 字节；等待中的命令、参数列表和存储通知优先，诊断不会插入协议回复中间。链路忙时独立丢弃新诊断帧，数传带宽不足时不保证完整采样率。
 
-`debug_print` 中所有打印函数均接收 `int enabled=0`，仅参数为 1 时打印；各函数独立按 10 Hz 节流。主控在写出最终 PWM 后发布状态快照，参数任务调用 `runDebugPrints()`，读取下表中的本机 SD 整数参数。所有开关默认 0、仅接受 0/1、立即生效并沿用 SD 延迟保存；地面站动态读取参数表，无需为新开关增加固定界面项。
+`debug_print` 中所有打印函数均接收 `int enabled=0`，仅参数为 1 时打印；各函数独立按 10 Hz 节流。主控在写出最终 PWM 后发布状态快照，`Telemetry` 调用 `runDebugPrints()`，读取下表中的本机 SD 整数参数。所有开关默认 0、仅接受 0/1、立即生效并沿用 SD 延迟保存；地面站动态读取参数表，无需为新开关增加固定界面项。
 
 | SD 参数 | 打印入口 / 内容 |
 | --- | --- |
@@ -79,7 +80,7 @@ Debug 组保留 `usb_*_debug` 参数名以兼容已有 SD 文件，但所有诊�
 | `usb_configuration_debug` | `printConfigurationData`，IMU 构型角与角速度 |
 | `usb_pid_debug` | `printPIDoutput`，PID 输出 |
 | `usb_servo_commands_debug` | `printServoCommands`，执行器 PWM 的简要格式 |
-| `usb_loop_rate_debug` | `printLoopRate`，周期及 IMU 至 PWM 的耗时（μs）、错过的调度次数、日志队列满次数、日志写入错误及五个任务的最小剩余栈（32 位字） |
+| `usb_loop_rate_debug` | `printLoopRate`，周期及 IMU 至 PWM 的耗时（μs）、错过的调度次数、日志队列满次数、日志写入错误及十三个任务的最小剩余栈（32 位字） |
 | `usb_gyro_debug` | `printGyroData`，角速度（rad/s） |
 | `usb_accel_debug` | `printAccelData`，加速度（m/s²） |
 | `usb_attitude_debug` | `printRollPitchYaw`，姿态角（rad） |
@@ -93,7 +94,7 @@ CH5～8 默认均不绑定。主机以 SD 参数 `flight_mode` 选择手动（0�
 
 LEVELS 为 0 时使用参数原来的调节方式。指定档数 N（2～65535）时，先把通道输入从 [−1,1] 转为 [0,1] 的位置 t，再用 `round(t × (N−1)) / (N−1)` 选择最近的档位。两个端点都包括在内，正好在两档中间时选择靠近 +1 的一档。实际可达档数受接收机分辨率限制。浮点保留该档的小数，整数再四舍五入。0/1 开关保留固定阈值。
 
-保存映射时按当前有效通道值计算参数，和映射一起写入同一份快照。关闭 SD 保存时只更新内存。开机、保存时无信号或信号恢复后，第一帧有效输入立即生效，不需要重新拨杆。之后连续参数以归一化输入在两端之间线性插值，变化小于 0.006 时忽略抖动，中点和端点仍可精确到达。多值整数参数先线性插值再四舍五入，恰好半整数时向远离零的方向取整。反向端值同样适用。范围为 0～1 的整数开关沿用原阈值，刹车为 0.2，其余为 0。后续摇杆引起的变化通过 `saveParameterValue` 走普通参数校验与延迟保存流程。使用示例见[地面站说明](../../tools/ground_station/README.md#通过遥控器修改参数)。
+地面站只有在锁定时才能改动映射。固件持有维护锁直至本次保存及应用结束，失败时也会释放维护锁。解锁后仍可使用原有映射。保存映射时按当前有效通道值计算参数，和映射一起写入同一份快照。关闭 SD 保存时只更新内存。开机、保存时无信号或信号恢复后，第一帧有效输入立即生效，不需要重新拨杆。之后连续参数以归一化输入在两端之间线性插值，变化小于 0.006 时忽略抖动，中点和端点仍可精确到达。多值整数参数先线性插值再四舍五入，恰好半整数时向远离零的方向取整。反向端值同样适用。范围为 0～1 的整数开关沿用原阈值，刹车为 0.2，其余为 0。后续拨杆变化由 Parameters 对同一份 CH5～8 快照进行校验和换算，整批提交并只登记一次 SD 延迟保存。Flight Mode Manager 等提交完成后再发布本次控制目标。使用示例见[地面站说明](../../tools/ground_station/README.md#通过遥控器修改参数)。
 
 ## 当前控制参数单位
 

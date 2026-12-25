@@ -42,18 +42,21 @@ theta_ref_dot_raw = clamp((theta_ref - theta_ref_prev)/dt, -Units::toRadians(10.
 theta_ref_dot_f   = LPF(theta_ref_dot_raw)
 e_theta          = theta_ref - theta
 theta_dot_cmd    = 3 * e_theta + theta_ref_dot_f
-q_ref            = clamp((theta_dot_cmd + r_f*sin(phi))/cos(phi), -Units::toRadians(120.0f), Units::toRadians(120.0f))
+denominator      = clamp(cos(phi), 0.5, 1)
+q_ref            = clamp((theta_dot_cmd + r_f*sin(phi))/denominator, -Units::toRadians(120.0f), Units::toRadians(120.0f))
 q_dot_ref        = K_q * (q_ref - q_f)
 delta_delta_e    = 0.7 * (q_dot_ref - q_dot_meas) / G_qe
 delta_e_cmd      = delta_e_hat + delta_delta_e
 ```
 
-三角函数直接使用弧度滚转角。之后依次：
+三角函数直接使用弧度滚转角。PID 与 INDI 调用同一个 [pitchBodyRateTarget](../src/control/pitch_common/pitch_kinematics.h)。当滚转角绝对值超过 60° 时，将分母固定为 0.5，避免目标角速度在 ±90° 附近因分母变号而翻转。PID 保留 ±240°/s 的目标限幅，INDI 保留 ±120°/s。
+
+升降舵命令依次经过以下处理。
 
 1. 相对上次最终命令按 `indi_pitch_rate_limit_rad_s * dt` 限速。
 2. 按上、下两侧的可用舵角限幅，在角度域低通一次，再按同一范围限幅。
 3. 反算浮点物理 PWM，并按通道3范围限幅；控制器内不量化为整数 μs。
-4. 将物理 PWM 写入 `pwm_delay_buffer_us`；读取延迟命令，换算舵角并推进一阶舵机模型。
+4. 将物理 PWM 和时间戳写入环形队列；读取延迟命令，换算舵角并推进一阶舵机模型。
 5. 将限幅后的本机 PWM 逆映射并取负，发布抬头正的 `indiOutput`；主/从 mixer 选用时再取负，恢复下偏正的舵面量。交联、前馈、通信、融合及最终 PWM 映射均使用恢复后的舵面坐标。
 
 增量公式使用进入本次更新时的 `delta_e_hat`；发布的 `delta_e_hat` 是模型更新后的值，供下次反演使用。目标变化率前馈不等于含角度误差修正的 `theta_dot_cmd`。`q_dot_meas` 取自传感器层对同一俯仰角速度反馈的差分，差分后的 20 Hz 低通会引入额外相位滞后。
@@ -82,9 +85,9 @@ delta_e_cmd      = delta_e_hat + delta_delta_e
 
 ## 状态与延迟模型
 
-`prepare(当前目标, controlModeChanged)` 在模式切换时设置目标差分起点并标记重新初始化。下一次有效 update 将 64 个 PWM 历史填为零舵角脉宽，命令与估计置零。传感器层在所有模式下持续更新角速度反馈，INDI 启用后直接读取当期的 q 和 r。`enabled=false` 时清空本周期发布结果。
+`updateAttitude()` 在收到切换标记时使延迟队列的有效长度归零，舵机模型与限速基准回到配平位置。首拍外环记录本拍目标角，变化率前馈为零。第二拍用第一段有效斜率限幅后初始化前馈低通。内环从配平位置限速并限制行程，用限幅后的首条舵偏命令初始化低通。`delta_e_cmd_prev_rad` 同时记录限速与低通所需的上次最终命令。舵机估计仍按延迟和时间常数推进。传感器层在所有模式下持续更新角速度反馈，INDI 启用后直接读取当期的 q 和 r。
 
-延迟步数为 `round(indi_pitch_servo_delay_s/dt)`，限制到 0～63；0 读取本周期命令，其他值读取此前命令。默认 30 ms 延迟在 dt=2 ms 时为 15 周期。延迟舵角经过时间常数 `indi_pitch_servo_tau_s` 的一阶响应；默认 15 ms。队列存储当时的物理 PWM。读取时按当前标定换算，在线收窄行程后，旧脉宽按当前端点限幅。
+队列保留最近 128 条命令。按零阶保持选取时间戳不晚于当前采样时刻减去设定延迟的最后一条，历史不足时使用零舵角脉宽。零延迟使用当前命令。延迟舵角经过时间常数 `indi_pitch_servo_tau_s` 的一阶响应；默认 15 ms。队列存储当时的物理 PWM。读取时按当前标定换算，在线收窄行程后，旧脉宽按当前端点限幅。
 
 ## 模型与使用限制
 
@@ -92,4 +95,4 @@ delta_e_cmd      = delta_e_hat + delta_delta_e
 
 例如，按通道 3 的默认值，本机目标和反馈为零时，INDI 可保持零舵偏估计。若主机持续加入 +0.1 的升降舵前馈，最终指令对应下打 2°，PWM 为 1500 + 0.1 × (2000 − 1500) = 1550 μs，模型估计仍可保持 0°。
 
-当前运动学计算直接除以 cos(phi)。在线改变配平、方向、角行程或后备斜率会立即改变 PWM 与舵角的换算关系。边界收缩时物理范围约束可能优先于相邻周期限速。历史数值检查的范围与证据状态见 [研究与历史](archive/CONTROL_ARCHITECTURE_ANALYSIS.md#历史检查的证据边界)。
+分母保护在大滚转角下采用近似换算，不能据此推断倒飞姿态的控制能力。在线改变配平、方向、角行程或后备斜率会立即改变 PWM 与舵角的换算关系。边界收缩时物理范围约束可能优先于相邻周期限速。历史数值检查的范围与证据状态见 [研究与历史](archive/CONTROL_ARCHITECTURE_ANALYSIS.md#历史检查的证据边界)。

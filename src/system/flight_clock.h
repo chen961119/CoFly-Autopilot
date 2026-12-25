@@ -1,8 +1,6 @@
 #pragma once
 #include <stdint.h>
 
-constexpr uint32_t MixerPeriodUs = 1000;
-
 struct FlightTimingStats {
   uint32_t cycles, missedReleases, maxPeriodUs, maxExecutionUs;
   uint32_t maxImuToPwmUs, lastImuToPwmUs;

@@ -3,12 +3,12 @@
 #include "interaircraft_comm/interaircraft_comm.h"
 #include "sensors/sensor_processing.h"
 #include "hil/hil_clock.h"
-#include "radio_comm/radio_comm.h"
 #include "control/command_generation.h"
 #include "control/control_sample.h"
 #include "parameters/parameter_service.h"
 #include "system/device_reboot.h"
 #include "system/rtos_sync.h"
+#include "system/frame_rx.h"
 #include <cstring>
 
 namespace {
@@ -68,6 +68,17 @@ void initializeCommandLinks() {
 void initializeSensorLinks() {
   SensorLinks::left = nullptr;
   SensorLinks::right = nullptr;
+#if !COFLY_BUILD_HIL
+  using FrameRx::Protocol;
+  if (aircraftIsSingle() || !aircraftConfigurationValid())
+    FrameRx::configureLinks(Protocol::Disabled, Protocol::Disabled);
+  else if (aircraftId() == 1)
+    FrameRx::configureLinks(Protocol::LeftState, Protocol::RightState);
+  else if (aircraftIsLeft())
+    FrameRx::configureLinks(Protocol::LeftState, Protocol::Command);
+  else
+    FrameRx::configureLinks(Protocol::Command, Protocol::RightState);
+#endif
   if (aircraftIsSingle() || !aircraftConfigurationValid())
     return;
   Stream *parentOutput = aircraftId() == 1 ? nullptr :
@@ -155,13 +166,20 @@ bool publishChildCommands(uint32_t revision) {
 }
 
 #if !COFLY_BUILD_HIL
-uint8_t pollFlightLinks(bool collectSensors, AircraftPeerState &peers) {
-  pollRadioInput();
+bool flightLinkWritePending() {
+  if (parameterRebootRequired() || deviceRebootPending()) return false;
+  return (CommandLinks::left && CommandLinks::left->needsRetry()) ||
+         (CommandLinks::right && CommandLinks::right->needsRetry()) ||
+         (SensorLinks::left && SensorLinks::left->needsRetry()) ||
+         (SensorLinks::right && SensorLinks::right->needsRetry());
+}
+
+uint8_t pollFlightLinks(AircraftPeerState &peers) {
   if (aircraftIsSingle() || !aircraftConfigurationValid() ||
       parameterRebootRequired() || deviceRebootPending()) return 0;
 
   return serviceFlightLinks(LinkWork::ReceiveCommand | LinkWork::SendCommand | LinkWork::SendState |
-                            (collectSensors ? LinkWork::ReceiveState : 0), peers);
+                            LinkWork::ReceiveState, peers);
 }
 #endif
 
@@ -179,7 +197,7 @@ uint8_t serviceFlightLinks(uint8_t work, AircraftPeerState &peers) {
   if (work & LinkWork::ReceiveState) {
     for (unsigned side = 0; side < 2; ++side) {
       if (!sensors[side] || !sensors[side]->receiveSensorData(rx.peers, sensorLinkDebugSetting())) continue;
-      updated |= side == 0 ? EquivalentRollGate::Left : EquivalentRollGate::Right;
+      updated |= side == 0 ? LinkSide::Left : LinkSide::Right;
       rx.received[side] = true;
       rx.receivedAtMs[side] = sensors[side]->lastReceivedAtMs();
     }
@@ -211,32 +229,6 @@ uint8_t serviceFlightLinks(uint8_t work, AircraftPeerState &peers) {
   return updated;
 }
 
-// 用于地面站和屏幕显示
-bool localWingRelativeAngle(float &angle) {
-  if (aircraftIsSingle()) {
-    angle = 0;
-    return false;
-  }
-  if ((aircraftId() == 1)) {
-    angle = att_B[0] - att[0];
-    return isSensorDataFresh(true);
-  } else if ((aircraftId() == 2)) {
-    angle = att_D[0] - att[0];
-    return isSensorDataFresh(true);
-  } else if ((aircraftId() == 4)) {
-    angle = att_F[0] - att[0];
-    return isSensorDataFresh(true);
-  } else if ((aircraftId() == 3)) {
-    angle = att_E[0] - att[0];
-    return isSensorDataFresh(false);
-  } else if ((aircraftId() == 5)) {
-    angle = att_G[0] - att[0];
-    return isSensorDataFresh(false);
-  } else {
-    angle = 0;
-    return false;
-  }
-}
 // 固定初始化两个物理端口；翼尖也保留下级端口绑定，沿用原收发判断。
 #if COFLY_BUILD_HIL
 void beginInteraircraftLinks() {
@@ -246,11 +238,9 @@ void beginInteraircraftLinks() {
 #else
 void beginInteraircraftLinks() {
   // Teensyduino's default TX ring has 39 usable bytes; a command frame needs 40.
-  static uint8_t leftTx[64], rightTx[64], leftRx[128], rightRx[128];
+  static uint8_t leftTx[64], rightTx[64];
   LeftLinkSerial.addMemoryForWrite(leftTx, sizeof(leftTx));
   RightLinkSerial.addMemoryForWrite(rightTx, sizeof(rightTx));
-  LeftLinkSerial.addMemoryForRead(leftRx, sizeof(leftRx));
-  RightLinkSerial.addMemoryForRead(rightRx, sizeof(rightRx));
   RightLinkSerial.begin(921600);
   LeftLinkSerial.begin(921600);
 }

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CoFly · FreeRTOS 调度时间轴</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f9;color:#172d40;font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1820px;margin:auto;padding:24px 3.2vw}h1{margin:0;font-size:24px;letter-spacing:-.5px}header,nav,.row,.keys,.controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.row{justify-content:space-between}small,.sub{color:#52687d;font-size:13px}.brand{font:700 11px Consolas,monospace;color:#087970;letter-spacing:2px;margin:0 0 4px}
+button,select,.open{border:1px solid #cfdae3;background:white;color:#1e384c;font:inherit;padding:7px 13px;cursor:pointer;border-radius:7px}button:hover,select:hover{background:#edf5f7}
+.open,#play{background:#006e6c;color:white;border-color:#006e6c}.open:hover,#play:hover{background:#005d5b}button:disabled{opacity:.5;cursor:wait}
+.panel{border:1px solid #d8e2e9;background:white;border-radius:13px;overflow:hidden;margin:16px 0;box-shadow:0 4px 14px #15395405}
+#summary{font-size:13px;margin-top:15px}.badge{padding:3px 9px;border-radius:5px;background:#deefec;color:#00675c;font-weight:600;margin-right:10px}
+#alert{color:#933911;background:#fff0df;border-radius:6px;padding:9px 13px;margin-top:10px}#alert:empty{display:none}
+nav{padding:14px 16px;border-bottom:1px solid #e2e9ef}.push{margin-left:auto}#position{font:600 14px Consolas,monospace;color:#006864;min-width:94px}
+#scrub{display:block;width:100%;accent-color:#007e75;margin:0}#scroller{padding:10px 16px;background:#f8fafb}
+#canvasBox{position:relative;max-height:65vh;overflow:auto}canvas{display:block;cursor:crosshair;touch-action:none;width:100%}
+.keys{font-size:12px;color:#476078;gap:17px;padding:12px 18px;border-top:1px solid #e4ebef}.keys b{display:inline-block;width:12px;height:10px;margin-right:5px;border-radius:2px;vertical-align:middle}
+#detail{display:grid;grid-template-columns:1.4fr repeat(5,1fr);padding:17px 22px;gap:10px;align-items:center}
+#detail span{color:#657587;font-size:12px}#detail strong{display:block;margin-top:4px;font:600 16px "Segoe UI",sans-serif;overflow-wrap:anywhere}
+#detail strong:first-child{color:#006864}#info{padding:12px 19px;background:#f8fafb;font-size:13px;color:#455965;border-top:1px solid #e4ebef}
+#hint{color:#577087;font-size:12px;margin-left:auto}#tooltip{display:none;position:fixed;z-index:4;background:#132f43;color:#fff;font-size:12px;border-radius:6px;padding:8px 12px;white-space:pre;pointer-events:none;line-height:1.65}
+@media(max-width:900px){#detail{grid-template-columns:repeat(3,1fr)}.push{margin-left:0}#hint{display:none}header{gap:16px}main{padding:14px}.keys{gap:8px}}
+</style>
+<main>
+<header>
+<div><div class="brand">COFLY &nbsp; / &nbsp; FREERTOS</div><h1>线程调度时间轴</h1></div>
+<div class="controls"><button id="example">载入示例</button><button id="export">导出激活记录 CSV</button><label class="open">打开 .bin 文件<input id="file" type="file" accept=".bin" hidden></label></div>
+</header>
+<div class="row" id="summary"><div><span class="badge" id="source"></span><span id="status"></span></div><small id="window"></small></div>
+<div id="alert" role="alert"></div>
+<section class="panel">
+<nav>
+<button id="play">▶ 回放</button><button id="prev" title="上一个切入">上一次切入</button><button id="next" title="下一个切入">下一次切入</button>
+<select id="speed" aria-label="回放速度"><option value=".0001">0.0001×</option><option value=".001" selected>0.001×</option><option value=".01">0.01×</option><option value=".1">0.1×</option><option value="1">1×</option></select>
+<span id="position"></span><span id="current" class="badge"></span>
+<button class="push" id="zoomOut" title="缩小">−</button><button id="zoomIn" title="放大">＋</button>
+<button data-span="2000">2 ms</button><button data-span="20000">20 ms</button><button id="all">全程</button>
+</nav>
+<div id="scroller"><input type="range" aria-label="全程时间位置" min="0" max="1000000" step="1" value="0" id="scrub"></div>
+<div id="canvasBox"><canvas id="canvas"></canvas></div>
+<div class="keys"><span><b style="background:#07867c"></b>运行</span><span><b style="background:#e9b451"></b>就绪等待</span><span style="color:#2677c1">◆ 创建</span><span style="color:#c44946">× 删除</span><span><b style="background:#ffc9c6"></b>数据缺口</span><span id="hint">滚轮缩放 · 拖动平移 · 点击线程名看生命周期，点击切片看激活详情</span></div>
+</section>
+<section class="panel"><div id="detail"></div><div id="info"></div></section>
+<div class="sub">支持拖入 traceNNN.bin，数据仅在本机处理。时间相对首个事件。运行时长按调度切片相加，包含切片内的中断时间。就绪等待包含首次运行前及被切出后的等待。</div>
+<div id="tooltip"></div>
+</main>
+<script src="trace.js"></script><script src="viewer.js"></script>
+</html>

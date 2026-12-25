@@ -1,4 +1,6 @@
 #include "parameters/parameter_service.h"
+#include "system/flight_tasks.h"
+#include "telemetry/parameter_channel.h"
 #if COFLY_BUILD_HIL
 #include "interaircraft_comm/interaircraft_comm.h"
 #endif
@@ -10,9 +12,10 @@
 #include "parameters/parameter_eeprom.h"
 #include "parameters/parameter_indices.h"
 #include "parameters/parameter_registry.h"
+#include "parameters/control_parameters.h"
 #include "parameters/radio_tuning.h"
 #include "parameters/actuator_parameter_validation.h"
-#include "parameters/parameter_save_debounce.h"
+#include "logging/parameter_storage.h"
 #include "parameters/parameter_sd.h"
 #include "parameters/parameter_text.h"
 #include "sensors/imu_config.h"
@@ -32,7 +35,7 @@
 
 namespace {
 constexpr size_t MAX_PARAMETERS = PARAMETER_COUNT_LIMIT;
-constexpr size_t LINE_SIZE = 768;
+constexpr size_t LINE_SIZE = ParameterChannel::capacity;
 constexpr size_t VALUE_SIZE = PARAMETER_VALUE_SIZE;
 
 bool eepromLoaded[MAX_PARAMETERS];
@@ -58,14 +61,14 @@ QueuedDiagnostic diagnosticQueue[diagnosticDepth];
 unsigned diagnosticRead = 0, diagnosticCount = 0;
 enum class StorageNotice { None, Saved, Failed };
 
-// Each physical link owns its parser, reply cursor and parameter snapshot.
+// Each link has a private transaction and parameter snapshot.
 // No USB traffic is forwarded onto the radio (or vice versa).
 struct ParameterSession {
+#if COFLY_BUILD_HIL
   char rxLine[LINE_SIZE] = {};
-  size_t rxLength = 0;
-  bool rxOverflow = false;
-  uint32_t lastRxTime = 0;
-  char txLine[SD_FILE_RESPONSE_SIZE] = {};
+#endif
+  uint32_t epoch = 0;
+  char txLine[1536] = {};
   size_t txLength = 0;
   size_t txOffset = 0;
   size_t listIndex = 0;
@@ -79,8 +82,8 @@ struct ParameterSession {
   void queueReply(uint32_t id, const char *format, ...);
   void error(uint32_t id, const char *code, const char *message);
   void handleCommand(char *line);
-  void poll(Stream &port, bool receive = true);
-  bool queueDiagnostic(Stream &port, const char *text, size_t length);
+  void prepareNext();
+  void service(ParameterChannel &channel);
 };
 ParameterSession usbSession, radioSession;
 
@@ -94,7 +97,6 @@ void storageNotice(ParameterStorage medium, StorageNotice notice) {
 double defaults[MAX_PARAMETERS];
 // Only the parameter task mutates candidate and the protocol sessions.
 double candidate[MAX_PARAMETERS];
-ParameterSaveDebounce sdSave, eeSave;
 const char *loadState = "DEFAULTS";
 
 ParameterSD::MigrationStats loadStats;
@@ -111,27 +113,23 @@ void formatValue(size_t index, double value, char *text, size_t capacity) {
   ParameterRecord::formatValue(table[index], value, text, capacity);
 }
 
-bool retireMigratedSources(const double *values) {
-  for (size_t i = 0; i < count; ++i)
-    if (table[i].storage == ParameterStorage::SD && hasEEPROMMigrationSource(table[i]))
-      return saveEEPROMParameters(values, true);
-  return true;
-}
+#if !COFLY_BUILD_HIL
+bool tuningPending = false;
 
-bool persist(const double *values, ParameterStorage medium) {
-  if (medium == ParameterStorage::EEPROM)
-    return saveEEPROMParameters(values);
-  if (!ParameterSD::save(values))
-    return false;
-  loadState = "SAVED";
-  if (!retireMigratedSources(values)) {
-    loadState = "MIGRATION_PENDING";
-    return false;
-  }
-  return true;
+bool affectsFlightMode(const FlightParameter &p) {
+  using namespace ControlParameters;
+  return p.integer == &flight_mode || p.integer == &brake_enabled ||
+         p.integer == &pitch_controller || p.integer == &roll_controller ||
+         p.integer == &airspeed_control_enabled || p.value == &maxRoll ||
+         p.value == &maxPitch || p.value == &maxYawRate ||
+         p.value == &Trim_pitch_angle || p.value == &configurationAngle;
 }
+#endif
 
-void applyCandidateParameters(bool reloadImu = false) {
+void applyCandidateParameters(bool reloadImu = false, bool rebinding = false) {
+#if !COFLY_BUILD_HIL
+  bool normalize = false, refreshMode = false;
+#endif
   TaskCriticalSection guard;
   for (size_t i = 0; i < count; ++i) {
 #if COFLY_BUILD_HIL
@@ -141,9 +139,12 @@ void applyCandidateParameters(bool reloadImu = false) {
     if (table[i].effect != ParameterEffect::Reboot || changed) table[i].write(candidate[i]);
     hilConfiguredValues[i] = candidate[i];
 #else
-    if (table[i].effect == ParameterEffect::Reboot && table[i].read() != candidate[i])
-      rebootRequired = true;
-    table[i].write(candidate[i]);
+    const auto &p = table[i];
+    if (p.read() == candidate[i]) continue;
+    if (p.effect == ParameterEffect::Reboot) rebootRequired = true;
+    normalize |= !strcmp(p.group, "Radio");
+    refreshMode |= affectsFlightMode(p);
+    p.write(candidate[i]);
 #endif
   }
 #if COFLY_BUILD_HIL
@@ -154,39 +155,31 @@ void applyCandidateParameters(bool reloadImu = false) {
     setFlightLocked(true);
   if (reloadImu)
     loadImuCalibration();
-}
-
-bool flushMedium(ParameterStorage medium) {
-  auto &pending = medium == ParameterStorage::SD ? sdSave : eeSave;
-  if (!pending.dirty || (medium == ParameterStorage::SD && !ParameterSD::saveEnabled))
-    return true;
-  if (medium == ParameterStorage::SD && sdFileSessionActive()) return false;
-  for (size_t i = 0; i < count; ++i)
-    candidate[i] = table[i].read();
-#if COFLY_BUILD_HIL
-  memcpy(candidate, hilConfiguredValues, count * sizeof(double));
+#if !COFLY_BUILD_HIL
+  if (normalize) refreshRadioNormalization();
+  // 映射整组替换时，等 resolve 和通道状态发布完成后再唤醒。
+  if (!rebinding && (normalize || refreshMode)) notifyFlightModeManager();
 #endif
-  const bool success = persist(candidate, medium);
-  pending.completed(success, millis());
-  storageNotice(medium, success ? StorageNotice::Saved : StorageNotice::Failed);
-  return success;
 }
 
-void pollParameterSaves() {
-  if (eeSave.due(millis()))
-    flushMedium(ParameterStorage::EEPROM);
-  if (ParameterSD::saveEnabled && !sdFileSessionActive() && sdSave.due(millis()))
-    flushMedium(ParameterStorage::SD);
+void collectStorageResults() {
+  for (const auto medium : {ParameterStorage::EEPROM, ParameterStorage::SD}) {
+    const auto result = ParameterStore::takeResult(medium);
+    if (result == ParameterStore::Result::None) continue;
+    const bool success = result == ParameterStore::Result::Saved;
+    if (medium == ParameterStorage::SD && success) loadState = "SAVED";
+    if (result == ParameterStore::Result::MigrationPending) loadState = "MIGRATION_PENDING";
+    storageNotice(medium, success ? StorageNotice::Saved : StorageNotice::Failed);
+  }
 }
 
 void markParameterWrites(bool sd, bool ee) {
-  const uint32_t now = millis();
   if (sd) {
-    sdSave.changed(now);
+    ParameterStore::changed(ParameterStorage::SD);
     storageNotice(ParameterStorage::SD, StorageNotice::None);
   }
   if (ee) {
-    eeSave.changed(now);
+    ParameterStore::changed(ParameterStorage::EEPROM);
     storageNotice(ParameterStorage::EEPROM, StorageNotice::None);
   }
 }
@@ -226,7 +219,7 @@ SaveResult saveOne(size_t index, double value) {
 #else
   if (table[index].read() == value)
 #endif
-    return (table[index].storage == ParameterStorage::SD ? sdSave.dirty : eeSave.dirty)
+    return ParameterStore::dirty(table[index].storage)
                ? SaveResult::Pending
                : SaveResult::Saved;
   // Both immediate values and next-boot settings enter RAM before delayed I/O.
@@ -241,8 +234,8 @@ SaveResult saveOne(size_t index, double value) {
   }
   // Initialization enforces one medium for the entire IMU group, including its marker.
   // Keep unsaved edits in RAM while disabled. Re-enable starts a fresh debounce interval.
-  if (table[index].integer == &ParameterSD::saveEnabled && ParameterSD::saveEnabled && sdSave.dirty)
-    sdSave.changed(millis());
+  if (table[index].integer == &ParameterSD::saveEnabled && ParameterSD::saveEnabled && ParameterStore::dirty(ParameterStorage::SD))
+    markParameterWrites(true, false);
   markParameterWrites(table[index].storage == ParameterStorage::SD,
                       table[index].storage == ParameterStorage::EEPROM);
   return SaveResult::Pending;
@@ -274,12 +267,8 @@ FLASHMEM __attribute__((noinline))
 void ParameterSession::handleCommand(char *line) {
 #if !COFLY_BUILD_HIL
   if (!strncmp(line, "SD ", 3) || !strncmp(line, "SD\t", 3)) {
-    if (this != &usbSession) {
-      error(0, "USB_REQUIRED", "SD files require USB");
-      return;
-    }
-    handleSdFileCommand(line, txLine, sizeof(txLine));
-    txLength = strlen(txLine);
+    // USB file requests go directly to Storage.
+    error(0, "USB_REQUIRED", "SD files require USB");
     return;
   }
   if (!strncmp(line, "GCS ", 4) || !strncmp(line, "GCS\t", 4)) {
@@ -375,13 +364,15 @@ void ParameterSession::handleCommand(char *line) {
     }
     // Persist and verify one complete snapshot before touching live values.
     // Do not use persist(): retiring migration sources would also write EEPROM.
-    if (!ParameterSD::save(candidate)) {
+    if (!ParameterStore::commitSD(candidate)) {
       error(id, "SAVE_FAILED", "SD default snapshot write failed; RAM unchanged");
       return;
     }
-    applyCandidateParameters(table[indices.imuValid].storage == ParameterStorage::SD);
+    applyCandidateParameters(table[indices.imuValid].storage == ParameterStorage::SD, true);
     RadioTuning::resolve(table, count);
-    sdSave.completed(true, millis());
+    RadioTuning::publishStatus();
+    notifyFlightModeManager();
+
     storageNotice(ParameterStorage::SD, StorageNotice::Saved);
     loadState = "SAVED";
     queueReply(id, "RESET_SD\t%u\tSAVED", static_cast<unsigned>(resetCount));
@@ -432,11 +423,14 @@ FLASHMEM __attribute__((noinline))
 static void initializeParametersWithPolicy(bool sdReady, bool allowWriteBack, HilParameterInitReport *report) {
   if (report) *report = HilParameterInitReport{};
   rebootRequired = false;
-  sdSave = {};
-  eeSave = {};
   usbSession.reset();
   radioSession.reset();
   table = flightParameterTable(count);
+#if COFLY_BUILD_HIL
+  ParameterStore::initialize(table, count, hilConfiguredValues);
+#else
+  ParameterStore::initialize(table, count);
+#endif
   storageReady = sdReady && count > 0 && count <= MAX_PARAMETERS;
   if (!count || count > MAX_PARAMETERS) {
     count = 0;
@@ -569,9 +563,9 @@ static void initializeParametersWithPolicy(bool sdReady, bool allowWriteBack, Hi
         missingSD = true;
     if (storageReady && (needsMigration || missingSD)) {
       if (!ParameterSD::saveEnabled) {
-        sdSave.changed(millis());
+        markParameterWrites(true, false);
         loadState = "MIGRATION_PENDING";
-      } else if (!ParameterSD::save(candidate, true) || !retireMigratedSources(candidate))
+      } else if (!ParameterStore::migrateSD(candidate))
         loadState = "MIGRATION_PENDING";
       else
         loadState = "MIGRATED";
@@ -609,11 +603,36 @@ bool initializeHilParameterProfile(bool sdReady, HilParameterInitReport &report)
 }
 #endif
 
+#if !COFLY_BUILD_HIL
+bool requestRadioTuning() {
+  TaskCriticalSection guard;
+  if (tuningPending) return true;
+  if (!RadioTuning::inputChanged()) return false;
+  tuningPending = true;
+  notifyParameterTask();
+  return true;
+}
+
+void serviceRadioTuning(bool enabled) {
+  {
+    TaskCriticalSection guard;
+    if (!tuningPending) return;
+  }
+  if (!enabled) RadioTuning::clearActivity();
+  else if (RadioTuning::update()) markParameterWrites(true, false);
+  // 即使开关位置被量化到原值，也要让本帧杆量继续传递。
+  TaskCriticalSection guard;
+  tuningPending = false;
+  notifyFlightModeManager();
+}
+#endif
+
 bool saveParameterValue(const char *name, double value) {
   return saveOne(findParameterIndex(table, count, name), value) != SaveResult::Rejected;
 }
 const char *saveRadioTuning(char *const *fields, char *const *levels) {
-  if (!isFlightLocked()) return "LOCK_REQUIRED";
+  LockedParameterMaintenance transaction;
+  if (!transaction) return isFlightLocked() ? "BUSY" : "LOCK_REQUIRED";
   if (sensorCalibrationBusy() || sdFileSessionActive()) return "BUSY";
   if ((!storageReady && ParameterSD::saveEnabled) || !count) return "NO_SD";
   RadioTuning::Binding proposed[RadioTuning::Count];
@@ -630,15 +649,17 @@ const char *saveRadioTuning(char *const *fields, char *const *levels) {
   }
   for (size_t i = 0; i < count; ++i)
     if (!validValue(i, candidate[i])) return "RANGE";
-  if (ParameterSD::saveEnabled && !ParameterSD::save(candidate)) return "SAVE_FAILED";
-  applyCandidateParameters();
+  if (ParameterSD::saveEnabled && !ParameterStore::commitSD(candidate)) return "SAVE_FAILED";
+  applyCandidateParameters(false, true);
   RadioTuning::resolve(table, count);
-  RadioTuning::update();
-  if (!ParameterSD::saveEnabled) {
-    markParameterWrites(true, false);
-    return nullptr;
-  }
-  sdSave.completed(true, millis());
+  const bool changedDuringSave = RadioTuning::update();
+  RadioTuning::publishStatus();
+#if !COFLY_BUILD_HIL
+  notifyFlightModeManager();
+#endif
+  if (changedDuringSave || !ParameterSD::saveEnabled) markParameterWrites(true, false);
+  if (!ParameterSD::saveEnabled || changedDuringSave) return nullptr;
+
   storageNotice(ParameterStorage::SD, StorageNotice::Saved);
   loadState = "SAVED";
   return nullptr;
@@ -663,28 +684,33 @@ bool saveRadioCalibrationParameters(const char *const *values) {
         group[1] - group[2] <= deadzone) return false;
   }
   // Write and read back the complete snapshot before changing live values.
-  if (!ParameterSD::save(candidate)) return false;
+  if (!ParameterStore::commitSD(candidate)) return false;
   applyCandidateParameters();
-  sdSave.completed(true, millis());
+
   storageNotice(ParameterStorage::SD, StorageNotice::Saved);
   loadState = "SAVED";
   return true;
 }
 bool flushParameterWrites() {
-  if (!table || !count)
-    return true;
-  // An explicit reboot flushes enabled media only. RAM-only changes expire here.
-  const bool eeSaved = flushMedium(ParameterStorage::EEPROM);
-  const bool sdSaved = flushMedium(ParameterStorage::SD);
-  return eeSaved && sdSaved;
+  return ParameterStore::flush();
 }
 bool parameterRebootRequired() {
   return rebootRequired;
 }
 
-bool parameterWritesPending() { return (ParameterSD::saveEnabled && sdSave.dirty) || eeSave.dirty; }
+bool parameterWritesPending() {
+  return (ParameterSD::saveEnabled && ParameterStore::dirty(ParameterStorage::SD)) ||
+         ParameterStore::dirty(ParameterStorage::EEPROM);
+}
 
-bool saveImuCalibrationParameters(const float *offsets) {
+bool saveRotateCalibrationParameter(float degrees, ParameterStore::WriteVersion &write) {
+  const size_t index = findParameterIndex(table, count, "mt6701_zero");
+  if (saveOne(index, degrees) == SaveResult::Rejected) return false;
+  write = ParameterStore::currentVersion(table[index].storage);
+  return true;
+}
+
+bool saveImuCalibrationParameters(const float *offsets, ParameterStore::WriteVersion &write) {
   if (!table || !count || !offsets || !isFlightLocked())
     return false;
   for (size_t i = 0; i < count; ++i)
@@ -714,52 +740,18 @@ bool saveImuCalibrationParameters(const float *offsets) {
   // Update the complete group in RAM before scheduling the ordinary snapshot.
   applyCandidateParameters(true);
   markParameterWrites(sd, ee);
+  write = ParameterStore::currentVersion(table[marker].storage);
   return true;
 }
 
 namespace {
 void ParameterSession::reset() {
-  rxLength = txLength = txOffset = listIndex = 0;
-  rxOverflow = listing = false;
+  txLength = txOffset = listIndex = 0;
+  listing = false;
   sdNotice = eeNotice = StorageNotice::None;
 }
 
-bool ParameterSession::queueDiagnostic(Stream &port, const char *text, size_t length) {
-  // A reply may span multiple control cycles. Share its cursor so a diagnostic
-  // can never be inserted in the middle of a protocol frame. Incoming commands,
-  // parameter listings and storage notices take priority over new diagnostics.
-  if (txLength || listing || rxLength || rxOverflow || port.available() ||
-      sdNotice != StorageNotice::None || eeNotice != StorageNotice::None)
-    return false;
-  memcpy(txLine, text, length);
-  txLength = length;
-  txOffset = 0;
-  return true;
-}
-
-void ParameterSession::poll(Stream &port, bool receive) {
-  if (!table || count == 0 || count > MAX_PARAMETERS) return;
-  // Drop abandoned partial commands after a radio interruption. Complete
-  // commands retain the same validation/locking as the USB service.
-  if ((rxLength || rxOverflow) && static_cast<uint32_t>(millis() - lastRxTime) > 2000) {
-    rxLength = 0;
-    rxOverflow = false;
-  }
-  if (txLength) {
-    // UART's normal TX buffer is smaller than a DATA frame. Never wait for
-    // an entire line to fit, and never block the 500 Hz loop in write().
-    const int available = port.availableForWrite();
-    if (available > 0) {
-      size_t amount = txLength - txOffset;
-      if (amount > static_cast<size_t>(available)) amount = available;
-      const size_t budget = this == &usbSession && sdFileSessionActive() ? 2048 : 64;
-      if (amount > budget) amount = budget;
-      txOffset += port.write(reinterpret_cast<const uint8_t *>(txLine) + txOffset, amount);
-      if (txOffset == txLength) txLength = txOffset = 0;
-    }
-    return;
-  }
-  if (deviceRebootPending()) return;
+void ParameterSession::prepareNext() {
   if (listing) {
     if (listIndex < count) {
       const auto &p = table[listIndex];
@@ -779,68 +771,75 @@ void ParameterSession::poll(Stream &port, bool receive) {
     }
     return;
   }
-  if ((!receive || !port.available()) &&
-      (sdNotice != StorageNotice::None || eeNotice != StorageNotice::None)) {
+  if (sdNotice != StorageNotice::None || eeNotice != StorageNotice::None) {
     auto &notice = eeNotice != StorageNotice::None ? eeNotice : sdNotice;
     queueReply(0, "STORAGE\t%s\t%s", eeNotice != StorageNotice::None ? "EEPROM" : "SD",
                notice == StorageNotice::Saved ? "SAVED" : "FAILED");
     notice = StorageNotice::None;
     return;
   }
-  if (!receive) return; // HIL唯一USB读者在hil_entry；此桥仅发送完整参数协议帧。
-  // No readStringUntil()/delay(): fragments arrive over successive cycles.
-  for (unsigned budget = 0; budget < 64 && port.available(); ++budget) {
-    int c = port.read();
-    if (c < 0) break;
-    lastRxTime = millis();
-    if (c == '\r')
-      continue;
-    if (c == '\n') {
-      if (rxOverflow)
-        error(0, "LINE_TOO_LONG", "Command exceeds 767 bytes");
-      else {
-        rxLine[rxLength] = '\0';
-        handleCommand(rxLine);
-      }
-      rxLength = 0;
-      rxOverflow = false;
+}
+
+#if !COFLY_BUILD_HIL
+void ParameterSession::service(ParameterChannel &channel) {
+  if (channel.replySize.load()) return; // Telemetry is still using txLine.
+  txLength = txOffset = 0;
+  const bool ready = channel.commandReady.load();
+  const uint32_t current = channel.epoch.load();
+  if (epoch != current) {
+    reset();
+    epoch = current;
+  }
+  if (deviceRebootPending()) return;
+  if (!listing && ready) {
+    const uint32_t origin = channel.commandEpoch;
+    if (!table || !count || count > MAX_PARAMETERS)
+      error(0, "REGISTRY_INVALID", "Parameter registry invalid");
+    else if (channel.overflow)
+      error(0, "LINE_TOO_LONG", "Command exceeds 767 bytes");
+    else
+      handleCommand(channel.command);
+    channel.commandReady.store(false);
+    // 断开连接不撤销完整命令。旧请求的回执和参数列表不能交给新会话。
+    if (origin != channel.epoch.load()) {
+      reset();
+      notifyTelemetryTask();
       return;
     }
-    if ((c < 32 && c != '\t') || c > 126) {
-      rxOverflow = true;
-      continue;
-    }
-    if (!rxOverflow && rxLength < sizeof(rxLine) - 1)
-      rxLine[rxLength++] = c;
-    else
-      rxOverflow = true;
+  } else {
+    if (!(current & 1u)) return;
+    prepareNext();
+  }
+  if (txLength) {
+    channel.reply = txLine;
+    channel.replyEpoch = current;
+    channel.replySize.store(txLength);
+    notifyTelemetryTask();
   }
 }
-
+#endif
 } // namespace
 
+#if !COFLY_BUILD_HIL
 void pollParameterService() {
-  pollSdFileService(static_cast<bool>(USBSerial));
-  if (table && count && count <= MAX_PARAMETERS) pollParameterSaves();
-  if (!USBSerial) usbSession.reset();
-  // A radio reply must drain before the existing delayed reboot starts.
-  pollDeviceReboot(usbSession.txLength != 0 || radioSession.txLength != 0);
-  if (USBSerial) usbSession.poll(USBSerial);
-  QueuedDiagnostic diagnostic;
-  {
-    TaskCriticalSection guard;
-    if (!diagnosticCount) return;
-    diagnostic = diagnosticQueue[diagnosticRead];
-    diagnosticRead = (diagnosticRead + 1) % diagnosticDepth;
-    --diagnosticCount;
-  }
-  if (USBSerial) usbSession.queueDiagnostic(USBSerial, diagnostic.text, diagnostic.length);
-  if (!diagnostic.usbOnly)
-    radioSession.queueDiagnostic(TelemetrySerial, diagnostic.text, diagnostic.length);
+  collectStorageResults();
+  usbSession.service(usbParameters);
+  radioSession.service(x6Parameters);
+  if (deviceRebootPending()) confirmRebootReplyQueued();
 }
+#endif
 
-void pollTelemetryParameterService() {
-  radioSession.poll(TelemetrySerial);
+bool takeDiagnosticOutput(char *text, size_t capacity, size_t &length, bool &usbOnly) {
+  TaskCriticalSection guard;
+  if (!diagnosticCount) return false;
+  const auto &frame = diagnosticQueue[diagnosticRead];
+  if (capacity < frame.length) return false;
+  memcpy(text, frame.text, frame.length);
+  length = frame.length;
+  usbOnly = frame.usbOnly;
+  diagnosticRead = (diagnosticRead + 1) % diagnosticDepth;
+  --diagnosticCount;
+  return true;
 }
 
 static bool enqueueDiagnostic(const char *text, size_t length, bool usbOnly) {
@@ -854,6 +853,9 @@ static bool enqueueDiagnostic(const char *text, size_t length, bool usbOnly) {
   frame.length = length;
   frame.usbOnly = usbOnly;
   ++diagnosticCount;
+#if !COFLY_BUILD_HIL
+  notifyTelemetryTask();
+#endif
   return true;
 }
 
@@ -884,7 +886,7 @@ bool hilParameterServiceBusy() {
 }
 bool hilParameterStartReady() {
   return hilConfiguration && table && count && !hilParameterServiceBusy() &&
-    !sdSave.dirty && !eeSave.dirty && !rebootRequired;
+    !ParameterStore::dirty(ParameterStorage::SD) && !ParameterStore::dirty(ParameterStorage::EEPROM) && !rebootRequired;
 }
 bool submitHilParameterCommand(const char *line) {
   if (!line || strncmp(line, "PARAM", 5) || hilParameterServiceBusy()) return false;
@@ -896,7 +898,19 @@ bool submitHilParameterCommand(const char *line) {
   return true;
 }
 void pollHilParameterService() {
-  if (hilConfiguration && table && count) pollParameterSaves();
-  if (USBSerial) usbSession.poll(USBSerial, false);
+  if (hilConfiguration) collectStorageResults();
+  if (!USBSerial) return;
+  if (!usbSession.txLength) {
+    usbSession.prepareNext();
+    return;
+  }
+  const int space = USBSerial.availableForWrite();
+  if (space <= 0) return;
+  size_t n = usbSession.txLength - usbSession.txOffset;
+  if (n > 64) n = 64;
+  if (n > size_t(space)) n = space;
+  usbSession.txOffset += USBSerial.write(
+      reinterpret_cast<const uint8_t *>(usbSession.txLine) + usbSession.txOffset, n);
+  if (usbSession.txOffset == usbSession.txLength) usbSession.txLength = usbSession.txOffset = 0;
 }
 #endif

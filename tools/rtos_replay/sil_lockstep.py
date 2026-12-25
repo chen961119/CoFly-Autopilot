@@ -98,7 +98,7 @@ def replay(nodes, session, steps, profiles=None):
             result = b.send(RUN, step=k)
             assert b.send(RUN, step=k) == result
             assert b.dll.sil_cycles() == k + 1
-            assert b.dll.sil_mixer_time_us() == k * 2000 + 1000
+            assert b.dll.sil_mixer_time_us() == k * 2000
             assert int.from_bytes(result[10:], 'little') == int(k == 0)
             if not k:
                 assert result[:10] == b.locked

@@ -2,20 +2,7 @@
 
 #include <Arduino.h>
 #include "sensors/filters.h"
-
-// 外置空速/迎角传感器的打包数据，字段顺序与串口协议保持一致。
-#pragma pack(push, 1)
-struct FC_Binary_Packet {
-  uint8_t head1;
-  uint8_t head2;
-  float aoa; // 线上 deg；全局 airdata 发布 rad。
-  float aos; // 线上 deg；全局 airdata 发布 rad。
-  float tas; // m/s。
-  uint8_t statA;
-  uint8_t statS;
-  uint8_t checksum;
-};
-#pragma pack(pop)
+#include "sensors/airspeed_filter.h"
 
 // EEPROM 顺序固定为加速度 XYZ（g）、角速度 XYZ（deg/s）。
 struct CalibrationAccGyroData {
@@ -24,7 +11,6 @@ struct CalibrationAccGyroData {
 };
 static_assert(sizeof(CalibrationAccGyroData) == 6 * sizeof(float), "IMU calibration layout");
 
-extern FC_Binary_Packet airdata;
 extern CalibrationAccGyroData calAccGyroData;
 extern int32_t imuCalibrationValidParameter, imuCalibrationModelParameter;
 extern int32_t imuCalibrationChecksumParameter;
@@ -41,7 +27,6 @@ void Strain_read_all();
 // MT6701 原始绝对角和归零后的相对角，均为 rad。
 extern float relativeAngle_raw, relativeAngle_ready;
 extern float airspeed; // 空速管换算值，m/s；保持未低通的数据用于日志/诊断。
-bool airspeedValid(); // 本次上电已完成校零，且最近一次测量有效、距今不超过 100 ms。
 // Snapshot of the last sensor read; retrieving this does not access I2C.
 struct AirspeedDiagnostics {
   uint8_t receivedBytes, status;
@@ -72,14 +57,8 @@ void beginStrainSensorLink();
 void loadImuCalibration();
 bool imuCalibrationValid();
 void initializeInitialAttitude();
-constexpr uint32_t AirspeedPeriodUs = 20000u;
-struct AirspeedSample {
-  uint32_t timeUs;
-  float value;
-  bool valid;
-};
-// 有新读取（含失败）才发布，空速标定期间不消费压力数据。
-bool getairspeed(AirspeedSample &sample);
+// 校零期间只读取标定压力，向空速滤波器提交无效值。
+AirspeedReading readAirspeedSensor();
 // 角加速度估计器的专用滤波初始化；由 initializeControlFilters() 调用。
 void initializeAngularAccelerationFilters(float hz);
 void getAngularACC();
@@ -89,14 +68,8 @@ void initializeAirDataBus();
 void initializeRotateSensor();
 bool rotateSensorValid();
 void getRotateSensor1();
-void publishAuxiliarySensors();
 void latchAuxiliarySensors();
-void loadRotateSensorOffset();
 void calibrateAirspeedSensor();
 void calibrateAttitude();
 
 void updateAngularAccelerationWithDt(float sampleDt);
-#if COFLY_BUILD_HIL
-// 仅 COFLY_BUILD_HIL 构建提供实现；普通模式不调用。
-void publishHilAirspeed(float value);
-#endif

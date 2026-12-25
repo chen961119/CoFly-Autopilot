@@ -14,6 +14,13 @@ def imu_sampled(caps):
     return caps.get("imu") == "BMI088_SPI"
 
 
+def _uint32(result, key):
+    value = result.get(key, "")
+    if not re.fullmatch(r"[0-9]{1,10}", value) or int(value) > 0xffffffff:
+        raise ValueError("数传整数字段无效")
+    result[key] = int(value)
+
+
 def decode_fields(kind, fields):
     result = {}
     for field in fields:
@@ -21,7 +28,16 @@ def decode_fields(kind, fields):
         if not separator or not key or key in result:
             raise ValueError("地面站响应字段无效或重复")
         result[key] = value
-    if kind == "CAPS":
+    if "seq" in result or kind in ("HEARTBEAT", "LINK"):
+        _uint32(result, "seq")
+    if kind in ("HEARTBEAT", "LINK", "PING"):
+        _uint32(result, "ms")
+        if kind == "LINK":
+            for key in ("config_hz", "stalls", "skipped"):
+                _uint32(result, key)
+            if result["config_hz"] not in (1, 2):
+                raise ValueError("构型上报频率无效")
+    elif kind == "CAPS":
         required = ("version", "imu", "airspeed", "rotate", "barometer", "radio",
                     "calibration", "sensor_setting", "flight_modes")
         if any(key not in result for key in required) or result["version"] != "1":

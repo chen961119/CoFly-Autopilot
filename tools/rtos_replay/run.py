@@ -1,8 +1,11 @@
 """Build and replay the production controllers and UART parsers without hardware."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import tempfile
+from telemetry_check import check_telemetry
 
 root = Path(__file__).resolve().parents[2]
 here = Path(__file__).resolve().parent
@@ -12,15 +15,61 @@ compiler = os.environ.get("CXX", "g++")
 if Path(compiler).is_absolute():
     os.environ["PATH"] = str(Path(compiler).parent) + os.pathsep + os.environ.get("PATH", "")
 src = root / "src"
-for option in (None, "USE_MPU6050_I2C", "USE_ICM42688P_I2C"):
-    exe = work / f"imu-{option or 'default'}.exe"
-    subprocess.run([compiler, "-std=c++17", "-O3", "-ffast-math",
-                    *([f"-D{option}"] if option else []), "-I", here / "stubs", "-I", src,
-                    here / "imu.cpp", src / "sensors/filters.cpp", src / "sensors/imu_filter.cpp",
-                    "-o", exe], check=True)
-    subprocess.run([exe], check=True)
 
-files = [here / "replay.cpp", src / "config/aircraft_config.cpp",
+# Override only the active IMU in a private include tree. Keep the firmware's
+# single-IMU check and all other settings intact, even if the default changes.
+imus = ("USE_BMI088_SPI", "USE_MPU6050_I2C", "USE_ICM42688P_I2C")
+config = (src / "config/flight_config.h").read_text(encoding="utf-8")
+selection = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(" + "|".join(imus) + r")\b", re.MULTILINE)
+active = selection.findall(config)
+if len(active) != 1:
+    raise ValueError("Expected exactly one active IMU in src/config/flight_config.h")
+
+with tempfile.TemporaryDirectory(dir=work) as include:
+    header = Path(include) / "config/flight_config.h"
+    header.parent.mkdir()
+    for option in imus:
+        header.write_text(selection.sub(f"#define {option}", config), encoding="utf-8")
+        if option == "USE_BMI088_SPI":
+            driver = work / "bmi088-init.exe"
+            subprocess.run([compiler, "-std=c++17", "-O2", "-I", include, "-I", here / "stubs/bmi088",
+                            "-I", here / "stubs", "-I", src, here / "bmi088_init.cpp",
+                            src / "sensors/bmi088_fifo.cpp", "-o", driver], check=True)
+            subprocess.run([driver], check=True)
+        exe = work / f"imu-{'default' if option == active[0] else option}.exe"
+        subprocess.run([compiler, "-std=c++17", "-O3", "-ffast-math",
+                        "-I", include, "-I", here / "stubs", "-I", src,
+                        here / "imu.cpp", src / "sensors/filters.cpp", src / "sensors/imu_filter.cpp",
+                        "-o", exe], check=True)
+        subprocess.run([exe], check=True)
+
+rx_sources = ["-DCOFLY_RX_REPLAY", src / "system/frame_rx.cpp", src / "system/uart_rx.cpp"]
+uart = work / "uart_rx.exe"
+subprocess.run([compiler, "-std=c++17", "-O2", "-I", here / "stubs", "-I", src,
+                here / "uart_rx.cpp", *rx_sources, "-o", uart], check=True)
+subprocess.run([uart], check=True)
+
+calibration = work / "calibration.exe"
+subprocess.run([compiler, "-std=c++17", "-O2", "-ffast-math",
+                "-I", here / "stubs/panel", "-I", here / "stubs", "-I", src,
+                here / "calibration.cpp", src / "sensors/sensor_calibration.cpp", src / "interface/human_interface.cpp",
+                "-o", calibration], check=True)
+subprocess.run([calibration], check=True)
+
+telemetry = work / "telemetry.exe"
+subprocess.run([compiler, "-std=c++17", "-O2", "-I", here / "stubs", "-I", src,
+                here / "telemetry.cpp", src / "telemetry/telemetry.cpp", *rx_sources,
+                src / "sensors/sensor_calibration.cpp",
+                src / "logging/parameter_storage.cpp", src / "logging/storage_files.cpp",
+                src / "ground_station_service/ground_station_service.cpp",
+                src / "parameters/parameter_record.cpp", src / "parameters/parameter_text.cpp",
+                src / "parameters/radio_tuning.cpp", src / "parameters/control_parameters.cpp",
+                src / "config/aircraft_config.cpp", src / "system/flight_lock.cpp",
+                "-o", telemetry], check=True)
+check_telemetry(telemetry)
+
+files = [here / "replay.cpp", *rx_sources, src / "config/aircraft_config.cpp",
+         src / "radio_comm/radio_comm.cpp", root / "lib/SBUS/SBUS.cpp",
          src / "sensors/filters.cpp", src / "parameters/control_parameters.cpp"]
 for folder in ("control", "allocation", "interaircraft_comm"):
     files.extend(sorted((src / folder).rglob("*.cpp")))
@@ -28,8 +77,11 @@ for count in (map(int, sys.argv[1:]) if sys.argv[1:] else (1, 3, 5, 7)):
     exe = work / f"replay-{count}.exe"
     subprocess.run([compiler, "-std=c++17", "-O3", "-ffast-math",
                     f"-DCOFLY_AIRCRAFT_COUNT={count}", "-I", here / "stubs",
+                    "-DARDUINO=10819", "-D__IMXRT1062__", "-I", root / "lib/SBUS",
                     "-I", src, *files, "-o", exe], check=True)
     subprocess.run([exe, "master"], check=True)
     if count > 1:
         for role in ("left", "right"):
             subprocess.run([exe, role], check=True)
+            if count == 7:
+                subprocess.run([exe, role, "startup"], check=True)

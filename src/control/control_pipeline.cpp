@@ -2,10 +2,11 @@
 #include "control/control_output.h"
 #include "control/command_generation.h"
 #include "control/master_controller.h"
-#include "control/slave_controller.h"
 #include "control/control_modes.h"
 #include "control/controller_instances.h"
+#include "allocation/command_fusion.h"
 #include "allocation/common_master_mixer.h"
+#include "allocation/slave_mixer.h"
 #include "config/aircraft_config.h"
 #include "interaircraft_comm/interaircraft_comm.h"
 #include "parameters/control_parameters.h"
@@ -25,238 +26,266 @@ void captureImu(ImuFeedback &imu) {
   std::memcpy(imu.ang_acc, ang_acc, sizeof(ang_acc));
 }
 
-PitchResult runPitch(const ControlSample &input, bool changed) {
+// Both stages use this same frozen set of inputs, including the remote wings.
+struct Inputs {
+  ControlSample sample;
+  uint8_t sides = 0;
+  bool rollReady() const {
+    return aircraftId() == 1 && (aircraftIsSingle() || sides == LinkSide::Both);
+  }
+};
+struct Outputs {
+  ControlSample sample;
+  PitchResult pitch;
+  YawRateControlOutput yaw;
+  RollDampingControlOutput damping;
+  EquivalentRollResult roll;
+};
+
+// Mixer 和会话初始化共用同一份发布字段列表，未启用的控制器由空白快照提供零输出。
+void publishControllerOutputs(const Outputs &out) {
+  pitchPidControlOutput = out.pitch.pid;
+  pitchIndiControlOutput = out.pitch.indi;
+  yawRateControlOutput = out.yaw;
+  rollDampingControlOutput = out.damping;
+  equivalentRollControlOutput = out.roll.roll;
+  segmentedRollControlOutput = out.roll.segmented;
+  configurationControlOutput = out.roll.configuration;
+}
+
+Inputs latest, pendingImu;
+Outputs completed;
+bool haveInput, haveRadio, haveResult, manualPending, stabilizePending;
+// Airspeed 发布完整油门结果，Flight Mode Manager 在直通时跟随杆量。
+ThrottleControlOutput throttleSnapshot;
+
+// Only Stabilize owns these fields and all angle/rate controller histories.
+struct StabilizeState {
+  uint32_t previousUs = 0, modeEpoch = 0, pitchEpoch = 0, rollEpoch = 0;
+  bool started = false;
+} state;
+
+void runOuterLoops(const Inputs &in, Outputs &out) {
+  const auto &input = in.sample;
   const auto &intent = input.intent;
   auto &controllers = controlControllers();
-  controllers.pitchPid.prepare(changed);
-  controllers.pitchIndi.prepare(intent.targets.pitch, changed);
-  const bool enabled = isStabilizedMode(intent.mode);
-  const bool pid = enabled && intent.pitch == PitchController::PID;
-  PitchResult out{};
-  controllers.pitchPid.updateAttitude(intent.targets.pitch, pid, input.imu, out.pid);
-  controllers.pitchPid.updateRate(pid, input.imu, out.pid);
-  controllers.pitchIndi.update(intent.targets.pitch, enabled && !pid, input.imu, out.indi);
-  return out;
+  const bool restartPitch = input.pitchEpoch != state.pitchEpoch;
+  if (intent.pitch == PitchController::PID)
+    controllers.pitchPid.updateAttitude(intent.targets.pitch, input.imu, restartPitch);
+  else
+    controllers.pitchIndi.updateAttitude(intent.targets.pitch, input.imu, restartPitch);
+  if (in.rollReady())
+    runRollAttitude(input, input.peers, input.rollEpoch != state.rollEpoch, out.roll);
 }
 
-// Writers calculate on their own stacks. Only bounded copies and event
-// bookkeeping take place under a critical section, never the control laws.
-ControlSample latest;
-bool haveInput = false;
-AircraftPeerState latestPeers;
-EquivalentRollGate gate;
-
-constexpr uint32_t localWork = ControlWork::Pitch | ControlWork::LocalRoll;
-uint32_t localControllerWork() {
-  return localWork | (aircraftId() == 1 ? ControlWork::Yaw : 0u);
+void runRateLoops(const Inputs &in, bool modeChanged, Outputs &out) {
+  const auto &input = in.sample;
+  auto &controllers = controlControllers();
+  if (input.intent.pitch == PitchController::PID)
+    controllers.pitchPid.updateRate(input.imu, out.pitch.pid);
+  else
+    controllers.pitchIndi.updateRate(input.imu, input.sampleUs, out.pitch.indi);
+  if (in.rollReady()) runRollRate(input.imu, modeChanged, out.roll);
+  if (aircraftId() == 1) runYawController(input, modeChanged, out.yaw);
 }
 
-template<typename T> struct Result {
-  T value{};
-  uint32_t epoch = 0;
-  void publish(const T &next, uint32_t version) {
-    TaskCriticalSection guard;
-    value = next;
-    epoch = version;
-    ++latest.revision;
-  }
-  T forEpoch(uint32_t version) const { return version == epoch ? value : T{}; }
-};
-Result<PitchResult> pitch;
-Result<YawRateControlOutput> yaw;
-Result<RollDampingControlOutput> damping;
-Result<EquivalentRollResult> equivalentRoll;
-Result<ThrottleControlOutput> speed;
+bool publishResult(const Inputs &in, Outputs &out) {
+  out.sample = in.sample;
+  // Local damping and joint measurements are also used in manual flight.
+  controlControllers().rollDamping.update(in.sample.imu, out.damping);
+  if (aircraftId() != 1 && in.sides)
+    EquivalentRollController::measureConfiguration(in.sample.imu, in.sample.peers, out.roll.configuration);
+  TaskCriticalSection guard;
+  if (out.sample.modeEpoch != latest.sample.modeEpoch) return false;
+  out.sample.revision = completed.sample.revision + 1;
+  completed = out;
+  haveResult = true;
+  return true;
+}
 
-struct Subscriber {
-  uint32_t sequence = 0, epoch = 0, previousUs = 0;
-  bool started = false, changed = false;
-  bool take(ControlSample &input, AircraftPeerState *peers = nullptr) {
-    {
-      TaskCriticalSection guard;
-      if (!haveInput || (started && sequence == latest.sequence)) return false;
-      if (peers) {
-        if (!gate.take()) return false;
-        *peers = latestPeers;
-      }
-      input = latest;
-    }
-    changed = input.modeEpoch != epoch;
-    // Each controller advances once per consumed publication. Duplicate
-    // notifications and coalesced updates cannot run a PID twice on one IMU.
-    const uint32_t elapsed = input.sampleUs - previousUs;
-    const float sampleDt = input.imu.dt;
-    if (started && elapsed && !changed) input.imu.dt = elapsed * 1.e-6f;
-    // A missing wing freezes the integrators. On resumption use just the
-    // observed local step for I, retaining the true elapsed time for D/LPF.
-    input.imu.rollIntegralDt = peers ? sampleDt : input.imu.dt;
-    previousUs = input.sampleUs;
-    started = true;
-    sequence = input.sequence;
-    epoch = input.modeEpoch;
-    return true;
-  }
-};
-Subscriber pitchSub, yawSub, rollSub, equivalentRollSub;
-EquivalentRollResult lastEquivalentRoll;
-uint32_t previousAirUs, airEpoch;
-bool haveAir;
+bool automaticThrottleEnabled(const ControlIntent &intent) {
+  return isStabilizedMode(intent.mode) && ControlParameters::airspeed_control_enabled;
+}
+
+// Caller holds the snapshot lock. Mode changes invalidate incompatible results
+// even during a gap in IMU publications.
+void setIntentLocked(const ControlIntent &intent, bool automatic) {
+  auto &control = latest.sample;
+  const bool modeChanged = intent.mode != control.intent.mode;
+  if (modeChanged) ++control.modeEpoch;
+  if (modeChanged || intent.pitch != control.intent.pitch) ++control.pitchEpoch;
+  if (modeChanged || intent.segmented != control.intent.segmented) ++control.rollEpoch;
+  const bool throttleChanged = modeChanged || automatic != control.automaticThrottle ||
+      ThrottleController::idle(intent.targets.throttle) != ThrottleController::idle(control.intent.targets.throttle);
+  if (throttleChanged) ++control.throttleEpoch;
+  // 切换时立即作废旧闭环结果。直通、失效和近零杆不必等待下一次空速采样。
+  if (aircraftId() == 1 && (throttleChanged || !throttleSnapshot.speedControlActive))
+    throttleSnapshot = ThrottleController::direct(intent.targets.throttle, automatic,
+                                                   throttleSnapshot.filteredAirspeed);
+  control.automaticThrottle = automatic;
+  control.intent = intent;
+}
 } // namespace
 
 void resetControlPipeline() {
   latest = {};
-  haveInput = false;
-  latestPeers = {};
-  gate = {};
-  pitch = {};
-  yaw = {};
-  damping = {};
-  equivalentRoll = {};
-  speed = {};
-  pitchSub = yawSub = rollSub = equivalentRollSub = {};
-  lastEquivalentRoll = {};
-  previousAirUs = airEpoch = 0;
-  haveAir = false;
+  pendingImu = {};
+  completed = {};
+  haveInput = haveRadio = haveResult = manualPending = stabilizePending = false;
+  state = {};
+  throttleSnapshot = {};
+
+  controlControllers() = {};
+  initializeInitialControlMode();
+  publishControllerOutputs(completed);
+  throttleControlOutput = {};
+  commands = {};
+  targets = {};
+  for (auto &target : slaveTargets) target = {};
+  for (auto &command : slaveCommands) command = {};
+}
+
+uint32_t updateFlightModeManager(bool newValidFrame) {
+  if (aircraftId() != 1) return 0;
+  // 主机由 Flight Mode Manager 发布。首帧后即使停帧，也沿用上一次有效的输入。
+  if (newValidFrame) haveRadio = true;
+  const auto intent = readControlIntent({}, haveRadio);
+  const bool automatic = automaticThrottleEnabled(intent);
+  TaskCriticalSection guard;
+  const auto &old = latest.sample.intent;
+  const bool changed = intent.mode != old.mode || intent.brake != old.brake ||
+      intent.strategy != old.strategy ||
+      std::memcmp(intent.manual, old.manual, sizeof(intent.manual)) != 0 ||
+      std::memcmp(&intent.targets, &old.targets, sizeof(intent.targets)) != 0;
+  setIntentLocked(intent, automatic);
+  if (intent.mode != MANUAL_MODE) {
+    manualPending = false;
+    return 0;
+  }
+  stabilizePending = false;
+  // An expiry wake with no new frame must not advance the manual path.
+  if (newValidFrame || changed) manualPending = true;
+  return manualPending ? ControlWork::Manual : 0u;
 }
 
 uint32_t publishImuWork(uint32_t readCycles, uint32_t sampleUs) {
-  const bool equivalentRollReady = publishControlSample(readCycles, sampleUs);
-  uint32_t work = localControllerWork();
-  if (equivalentRollReady) work |= ControlWork::EquivalentRoll;
-  return work;
-}
-
-bool publishControlSample(uint32_t readCycles, uint32_t sampleUs) {
-  ControlSample next;
-  next.intent = readControlIntent(latestParentCommand());
-  next.readCycles = readCycles;
-  next.sampleUs = sampleUs;
-  captureImu(next.imu);
-  next.automaticThrottle = isStabilizedMode(next.intent.mode) && ControlParameters::airspeed_control_enabled;
+  ImuFeedback imu;
+  captureImu(imu);
+  const bool master = aircraftId() == 1;
+  ControlIntent parent;
+  if (!master) parent = readControlIntent(latestParentCommand());
   TaskCriticalSection guard;
-  const bool changed = next.intent.mode != latest.intent.mode || next.intent.pitch != latest.intent.pitch;
-  next.modeEpoch = latest.modeEpoch + changed;
-  const bool resetSpeed = next.automaticThrottle != latest.automaticThrottle ||
-      (next.intent.targets.throttle <= 0.02f) != (latest.intent.targets.throttle <= 0.02f);
-  next.throttleEpoch = latest.throttleEpoch + resetSpeed;
-  next.sequence = latest.sequence + 1;
-  next.revision = latest.revision + 1;
-  const uint32_t elapsed = sampleUs - latest.sampleUs;
-  if (haveInput && elapsed) next.imu.dt = elapsed * 1.e-6f;
-  latest = next;
+  if (!master) setIntentLocked(parent, automaticThrottleEnabled(parent));
+  auto &sample = latest.sample;
+  const uint32_t elapsed = sampleUs - sample.sampleUs;
+  if (haveInput && elapsed) imu.dt = elapsed * 1.e-6f;
+  sample.imu = imu;
+  sample.readCycles = readCycles;
+  sample.sampleUs = sampleUs;
+  ++sample.sequence;
   haveInput = true;
-  return !aircraftIsSingle() && aircraftId() == 1 && gate.publish(EquivalentRollGate::Local);
-}
-
-bool publishPeerSamples(uint8_t sides, const AircraftPeerState &peers) {
-  TaskCriticalSection guard;
-  latestPeers = peers;
-  return aircraftId() == 1 && gate.publish(sides);
-}
-
-bool processPitch() {
-  auto &subscriber = pitchSub;
-  ControlSample input;
-  if (!subscriber.take(input)) return false;
-  const auto out = runPitch(input, subscriber.changed);
-  pitch.publish(out, input.modeEpoch);
-  return true;
-}
-
-bool processYaw() {
-  auto &subscriber = yawSub;
-  ControlSample input;
-  if (!subscriber.take(input)) return false;
-  YawRateControlOutput out{};
-  runYawController(input, subscriber.changed, out);
-  yaw.publish(out, input.modeEpoch);
-  return true;
-}
-
-bool processLocalRoll() {
-  auto &subscriber = rollSub;
-  ControlSample input;
-  if (!subscriber.take(input)) return false;
-  RollDampingControlOutput out{};
-  controlControllers().rollDamping.update(input.imu, out);
-  if (aircraftIsSingle()) {
-    runEquivalentRollController(input, AircraftPeerState{}, subscriber.changed, lastEquivalentRoll);
-    equivalentRoll.publish(lastEquivalentRoll, input.modeEpoch);
+  if (isStabilizedMode(sample.intent.mode)) {
+    pendingImu = latest;
+    stabilizePending = true;
+    manualPending = false;
+    return ControlWork::Stabilize;
   }
-  damping.publish(out, input.modeEpoch);
-  return true;
+  stabilizePending = false;
+  if (master) return 0;
+  manualPending = true;
+  return ControlWork::Manual;
 }
 
-bool processEquivalentRoll() {
-  auto &subscriber = equivalentRollSub;
-  auto &out = lastEquivalentRoll;
-  ControlSample input;
-  AircraftPeerState peers;
-  if (!subscriber.take(input, &peers)) return false;
-  runEquivalentRollController(input, peers, subscriber.changed, out);
-  equivalentRoll.publish(out, input.modeEpoch);
-  return true;
+void publishPeerSamples(uint8_t sides, const AircraftPeerState &peers) {
+  if (aircraftIsSingle() || !(sides & LinkSide::Both)) return;
+  TaskCriticalSection guard;
+  for (unsigned i = 0; i < CONTROL_AIRCRAFT_SLOTS; ++i) {
+    const auto side = (i & 1u) ? LinkSide::Right : LinkSide::Left;
+    if (!(sides & side)) continue;
+    std::memcpy(latest.sample.peers.attitude[i], peers.attitude[i], sizeof(peers.attitude[i]));
+    latest.sample.peers.rollRate[i] = peers.rollRate[i];
+  }
+  latest.sides |= sides & LinkSide::Both;
+}
+
+bool processStabilize(bool *rollUpdated) {
+  Inputs in;
+  {
+    TaskCriticalSection guard;
+    if (!stabilizePending || !isStabilizedMode(latest.sample.intent.mode)) return false;
+    in = pendingImu;
+    stabilizePending = false;
+  }
+  auto &input = in.sample;
+  const bool modeChanged = !state.started || input.modeEpoch != state.modeEpoch;
+  const uint32_t elapsed = input.sampleUs - state.previousUs;
+  if (!modeChanged && elapsed) input.imu.dt = elapsed * 1.e-6f;
+  Outputs out{};
+  runOuterLoops(in, out);
+  runRateLoops(in, modeChanged, out);
+  state.previousUs = input.sampleUs;
+  state.modeEpoch = input.modeEpoch;
+  state.pitchEpoch = input.pitchEpoch;
+  state.started = true;
+  const bool ranRoll = in.rollReady();
+  if (ranRoll) state.rollEpoch = input.rollEpoch;
+  if (rollUpdated) *rollUpdated = ranRoll;
+  return publishResult(in, out);
+}
+
+bool processManual() {
+  Inputs in;
+  {
+    TaskCriticalSection guard;
+    if (!manualPending || latest.sample.intent.mode != MANUAL_MODE) return false;
+    in = latest;
+    manualPending = false;
+  }
+  Outputs out{};
+  if (in.rollReady()) {
+    const auto feedback = readRollFeedback(in.sample.imu, in.sample.peers);
+    EquivalentRollController::measureRoll(feedback, false, out.roll.roll);
+    if (!aircraftIsSingle())
+      EquivalentRollController::measureConfiguration(in.sample.imu, in.sample.peers, out.roll.configuration);
+  }
+  return publishResult(in, out);
 }
 
 bool processAirspeed(const AirspeedSample &sample) {
-  ControlSample input;
+  float target;
+  bool automatic;
+  uint32_t epoch;
   {
     TaskCriticalSection guard;
-    if (!haveInput) return false;
-    input = latest;
+    const auto &input = latest.sample;
+    target = input.intent.targets.throttle;
+    automatic = input.automaticThrottle;
+    epoch = input.throttleEpoch;
   }
-  const uint32_t period = haveAir ? sample.timeUs - previousAirUs : AirspeedPeriodUs;
-  previousAirUs = sample.timeUs;
-  haveAir = true;
-  if (airEpoch != input.throttleEpoch) controlControllers().throttle.resetIntegral();
-  airEpoch = input.throttleEpoch;
-  speed.publish(runAirspeedController(input, sample, period * 1.e-6f), input.throttleEpoch);
+  const auto result = controlControllers().throttle.update(target, automatic, epoch, sample);
+  TaskCriticalSection guard;
+  if (epoch != latest.sample.throttleEpoch) return false;
+  throttleSnapshot = result;
   return true;
 }
 
-bool mixLatestControls(ControlSample &input) {
-  AircraftPeerState peers;
+bool mixLatestControls(ControlSample &input, const uint32_t *lastRevision) {
   {
     TaskCriticalSection guard;
-    // A mixer tick samples completed outputs, even between two IMU updates.
-    // Epochs reject incompatible modes, never a different IMU sequence.
-    if (!haveInput) return false;
-    input = latest;
-    const auto p = pitch.forEpoch(input.modeEpoch);
-    pitchPidControlOutput = p.pid;
-    pitchIndiControlOutput = p.indi;
-    yawRateControlOutput = yaw.forEpoch(input.modeEpoch);
-    rollDampingControlOutput = damping.forEpoch(input.modeEpoch);
-    const auto f = equivalentRoll.forEpoch(input.modeEpoch);
-    equivalentRollControlOutput = f.roll;
-    segmentedRollControlOutput = f.segmented;
-    configurationControlOutput = f.configuration;
-    throttleControlOutput = speed.forEpoch(input.throttleEpoch);
-    if (aircraftId() != 1 || aircraftIsSingle()) peers = latestPeers;
+    if (!haveResult || completed.sample.modeEpoch != latest.sample.modeEpoch) return false;
+    if (lastRevision && completed.sample.revision == *lastRevision) return false;
+    input = completed.sample;
+    publishControllerOutputs(completed);
+    throttleControlOutput = throttleSnapshot;
   }
-  if (aircraftId() != 1) {
-    // Apply a newer upstream allocation between IMU publications. Mode changes
-    // still enter through the IMU snapshot so a previous PID cannot leak in.
-    const auto parent = latestParentCommand();
-    if (parent.mode == input.intent.mode) {
-      input.intent.parent = parent;
-      input.intent.targets.pitch = parent.target.pitch;
-    }
-  }
-  latchControlIntent(input.intent);
+  latchControlIntent(input);
   commands = {};
-  if (aircraftId() != 1 || aircraftIsSingle())
-    EquivalentRollController::measureConfiguration(input.imu, peers, configurationControlOutput);
   if (aircraftId() == 1) {
-    if (!airspeedValid()) throttleControlOutput = {};
-    if (!throttleControlOutput.speedControlActive) {
-      const float stick = input.intent.targets.throttle;
-      throttleControlOutput.throttleCommand = input.automaticThrottle && stick <= 0.02f ? 0 : stick;
-    }
     mixMasterCommands();
     generateSlaveCommand();
   } else {
-    mixSlaveControl();
+    mixSlaveCommands();
+    fuseSlaveCommands();
   }
   return true;
 }

@@ -87,12 +87,17 @@ uint32_t crcUpdate(uint32_t crc, const uint8_t *data, size_t size) {
 
 bool sdFileSessionActive() { return active; }
 
+uint32_t sdIdleDelayMs() {
+  if (!active) return UINT32_MAX;
+  const uint32_t elapsed = millis() - lastActivity;
+  return elapsed >= IDLE_MS ? 0 : IDLE_MS - elapsed;
+}
+
 void pollSdFileService(bool connected) {
-  // Only the protocol task initiates requests. lastActivity is written before
-  // the storage operation acknowledges the previous command.
+  // Storage owns both the file and its inactivity deadline.
   if (active && (!connected || !isFlightLocked() ||
-      static_cast<uint32_t>(millis() - lastActivity) > IDLE_MS)) {
-    runStorageOperation([](void *) { release(); return true; }, nullptr);
+      sdIdleDelayMs() == 0)) {
+    release();
   }
 }
 

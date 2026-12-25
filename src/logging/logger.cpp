@@ -13,10 +13,15 @@
 #include "sensors/sensor_processing.h"
 #include "logging/flight_service_sample.h"
 #include "logging/flight_storage.h"
+#include "diagnostics/rtos_trace.h"
+#include "logging/parameter_storage.h"
 #include "system/flight_lock.h"
 #include "system/device_reboot.h"
 #include "system/rtos_sync.h"
 #include "interaircraft_comm/interaircraft_comm.h"
+#if COFLY_BUILD_HIL
+#include "hil/hil_output.h"
+#endif
 #include <FreeRTOS.h>
 #include <task.h>
 #include <queue.h>
@@ -35,28 +40,26 @@ namespace
   bool sdReady = false;
   std::atomic<LoggerStatus> status{LoggerStatus::NoCard};
   unsigned int fileNumber = 0;
-  constexpr unsigned logfreq = 50;
-  unsigned long lastLogTime = 0;
   unsigned long fileCycle = 0;
   String dataString = "";
   bool headerWritten = false;
   std::atomic<bool> logFileOpen{false};
   std::atomic<uint32_t> writeFailures{0};
-  bool storageStarted = false;
   std::atomic<TaskHandle_t> storageTask{nullptr};
   FlightServiceSample latestSample{};
   struct StorageRequest {
     StorageOperation operation;
     void *context;
     bool result;
+    SemaphoreHandle_t done;
   };
   constexpr unsigned logDepth = 8;
   StaticQueue_t logQueueState, requestQueueState;
   alignas(FlightServiceSample) uint8_t logBuffer[logDepth * sizeof(FlightServiceSample)];
   alignas(StorageRequest *) uint8_t requestBuffer[sizeof(StorageRequest *)];
   QueueHandle_t logQueue, requestQueue;
-  StaticSemaphore_t wakeState, completionState;
-  SemaphoreHandle_t wakeStorage, requestCompleted;
+  StaticSemaphore_t wakeState;
+  SemaphoreHandle_t storageWakeSignal;
   std::atomic<uint32_t> drops{0};
   void writeSample(const FlightServiceSample &sample);
   void stopFailedLog() {
@@ -125,11 +128,6 @@ namespace
 // 初始化 SD 卡，并创建带表头的新日志文件。
 void initializeLogger()
 {
-  logQueue = xQueueCreateStatic(logDepth, sizeof(FlightServiceSample), logBuffer, &logQueueState);
-  requestQueue = xQueueCreateStatic(1, sizeof(StorageRequest *), requestBuffer, &requestQueueState);
-  wakeStorage = xSemaphoreCreateBinaryStatic(&wakeState);
-  requestCompleted = xSemaphoreCreateBinaryStatic(&completionState);
-  configASSERT(logQueue && requestQueue && wakeStorage && requestCompleted);
   headerWritten = false;
   // Some cards need time to return to their startup state after a warm reset.
   // Retry only during setup; never stall the flight loop trying to remount SD.
@@ -183,6 +181,9 @@ LoggerStatus loggerStatus() {
 void flushLogger()
 {
   runStorageOperation([](void *) {
+#if COFLY_RTOS_TRACE && !COFLY_BUILD_HIL
+    RtosTrace::finish();
+#endif
     drainLogQueue();
     if (logFileOpen && !dataFile.sync()) stopFailedLog();
     return true;
@@ -237,7 +238,7 @@ namespace
     LOG_FIELD(current_time);
     LOG_FIELD(dt);
 
-    // 2. 本机传感器发布值和滤波值；不读取其他飞机的传感器状态。
+    // 2. 本机传感器发布值和滤波值。
     LOG_ARRAY(quat);
     LOG_ARRAY(att);
     LOG_ARRAY(ang_vel);
@@ -334,6 +335,17 @@ namespace
     writer.field("commands.local.throttle", sample.local.throttle);
     writer.field("commands.local.rudder", sample.local.rudder);
 
+    // 9. 保持原列顺序，追加 B～G 的滚转角、俯仰角和滚转角速度。
+    for (unsigned i = 0; i < CONTROL_AIRCRAFT_SLOTS; ++i) {
+      if (header) {
+        const String name = String("wingAttitude[") + String(i) + ']';
+        writer.array(name.c_str(), sample.wingAttitude[i]);
+      } else {
+        writer.array(nullptr, sample.wingAttitude[i]);
+      }
+    }
+    LOG_ARRAY(wingRollRate);
+
 #undef LOG_ARRAY
 #undef LOG_FIELD
   }
@@ -387,89 +399,114 @@ void copyFlightServiceSample(FlightServiceSample &destination) {
   destination = latestSample;
 }
 
-void captureFlightServices(const ImuFeedback *mixedImu) {
-  FlightServiceSample &s = latestSample;
-  {
-    // Only fixed-size copies run under the guard. No driver access or formatting.
-    TaskCriticalSection guard;
-    s.current_time = current_time;
-    s.sampledMs = millis();
-    s.dt = dt;
-    memcpy(s.quat, mixedImu ? mixedImu->quat : quat, sizeof(s.quat));
-    memcpy(s.att, mixedImu ? mixedImu->att : att, sizeof(s.att));
-    memcpy(s.ang_vel, mixedImu ? mixedImu->ang_vel : ang_vel, sizeof(s.ang_vel));
-    memcpy(s.ang_vel_filtered, mixedImu ? mixedImu->ang_vel_filtered : ang_vel_filtered, sizeof(s.ang_vel_filtered));
-    memcpy(s.ang_acc, mixedImu ? mixedImu->ang_acc : ang_acc, sizeof(s.ang_acc));
-    memcpy(s.acc, mixedImu ? mixedImu->acc : acc, sizeof(s.acc));
-    memcpy(s.strain_value, strain_value, sizeof(s.strain_value));
-    memcpy(s.ActuatorOutput, ActuatorOutput, sizeof(s.ActuatorOutput));
-    memcpy(s.manual_input, manual_input, sizeof(s.manual_input));
-    s.airspeed = airspeed;
-    s.relativeAngle_raw = relativeAngle_raw;
-    s.relativeAngle_ready = relativeAngle_ready;
-    s.currentFlightMode = currentFlightMode;
-    s.previousFlightMode = previousFlightMode;
-    s.activePitchController = activePitchController;
-    s.previousPitchController = previousPitchController;
-    s.mixerStrategyCommand = mixerStrategyCommand;
-    s.configurationControlScale = configurationControlScale;
-    s.configurationAngle = Units::toRadians(ControlParameters::configurationAngle);
-    s.brakeEnabled = brakeEnabled;
-    s.controlModeChanged = controlModeChanged;
-    s.targets = targets;
-    s.equivalentRollControlOutput = equivalentRollControlOutput;
-    s.segmentedRollControlOutput = segmentedRollControlOutput;
-    s.pitchPidControlOutput = pitchPidControlOutput;
-    s.pitchIndiControlOutput = pitchIndiControlOutput;
-    s.rollDampingControlOutput = rollDampingControlOutput;
-    s.yawRateControlOutput = yawRateControlOutput;
-    s.throttleControlOutput = throttleControlOutput;
-    s.configurationControlOutput = configurationControlOutput;
-    s.local = commands.local;
-    s.rotateValid = rotateSensorValid();
-    s.locked = isFlightLocked();
-    s.radioValid = radioInputValid();
-    s.leftFresh = isSensorDataFresh(true);
-    s.rightFresh = isSensorDataFresh(false);
-    s.airspeedStatus = airspeedDiagnostics();
-    const int raw[] = {radio_channel1_raw, radio_channel2_raw, radio_channel3_raw, radio_channel4_raw,
-                       radio_channel5_raw, radio_channel6_raw, radio_channel7_raw, radio_channel8_raw};
-    const float normalized[] = {radio_channel1_normalized, radio_channel2_normalized, radio_channel3_normalized, radio_channel4_normalized,
-                                radio_channel5_normalized, radio_channel6_normalized, radio_channel7_normalized, radio_channel8_normalized};
-    memcpy(s.radioRaw, raw, sizeof(raw));
-    memcpy(s.radioNormalized, normalized, sizeof(normalized));
-    const float *const attitudes[] = {att_B, att_C, att_D, att_E, att_F, att_G};
-    const float rates[] = {ang_vel_B[0], ang_vel_C[0], ang_vel_D[0], ang_vel_E[0], ang_vel_F[0], ang_vel_G[0]};
-    for (unsigned i = 0; i < 6; ++i) memcpy(s.wingAttitude[i], attitudes[i], sizeof(s.wingAttitude[i]));
-    memcpy(s.wingRollRate, rates, sizeof(rates));
+namespace {
+// 实飞由 Logger 在临界区内读取。HIL 在已提交的仿真步上同步读取。
+void captureFlightServices(FlightServiceSample &s, const ControlSample *mixed) {
+  const ImuFeedback *mixedImu = mixed ? &mixed->imu : nullptr;
+  s.current_time = mixedImu ? current_time : micros();
+  s.sampledMs = millis();
+  s.dt = mixedImu ? dt : 0.0f;
+  memcpy(s.quat, mixedImu ? mixedImu->quat : quat, sizeof(s.quat));
+  memcpy(s.att, mixedImu ? mixedImu->att : att, sizeof(s.att));
+  memcpy(s.ang_vel, mixedImu ? mixedImu->ang_vel : ang_vel, sizeof(s.ang_vel));
+  memcpy(s.ang_vel_filtered, mixedImu ? mixedImu->ang_vel_filtered : ang_vel_filtered, sizeof(s.ang_vel_filtered));
+  memcpy(s.ang_acc, mixedImu ? mixedImu->ang_acc : ang_acc, sizeof(s.ang_acc));
+  memcpy(s.acc, mixedImu ? mixedImu->acc : acc, sizeof(s.acc));
+  memcpy(s.strain_value, strain_value, sizeof(s.strain_value));
+  memcpy(s.ActuatorOutput, ActuatorOutput, sizeof(s.ActuatorOutput));
+  memcpy(s.manual_input, manual_input, sizeof(s.manual_input));
+  s.airspeed = airspeed;
+  s.relativeAngle_raw = relativeAngle_raw;
+  s.relativeAngle_ready = relativeAngle_ready;
+  s.currentFlightMode = currentFlightMode;
+  s.previousFlightMode = previousFlightMode;
+  s.activePitchController = activePitchController;
+  s.previousPitchController = previousPitchController;
+  s.mixerStrategyCommand = mixerStrategyCommand;
+  s.configurationControlScale = configurationControlScale;
+  s.configurationAngle = Units::toRadians(ControlParameters::configurationAngle);
+  s.brakeEnabled = brakeEnabled;
+  s.controlModeChanged = controlModeChanged;
+  s.targets = targets;
+  s.equivalentRollControlOutput = equivalentRollControlOutput;
+  s.segmentedRollControlOutput = segmentedRollControlOutput;
+  s.pitchPidControlOutput = pitchPidControlOutput;
+  s.pitchIndiControlOutput = pitchIndiControlOutput;
+  s.rollDampingControlOutput = rollDampingControlOutput;
+  s.yawRateControlOutput = yawRateControlOutput;
+  s.throttleControlOutput = throttleControlOutput;
+  s.configurationControlOutput = configurationControlOutput;
+  s.local = commands.local;
+  s.rotateValid = rotateSensorValid();
+  s.locked = isFlightLocked();
+  s.radioValid = radioInputValid();
+  s.leftFresh = isSensorDataFresh(true);
+  s.rightFresh = isSensorDataFresh(false);
+  s.airspeedStatus = airspeedDiagnostics();
+  const int raw[] = {radio_channel1_raw, radio_channel2_raw, radio_channel3_raw, radio_channel4_raw,
+                     radio_channel5_raw, radio_channel6_raw, radio_channel7_raw, radio_channel8_raw};
+  const float normalized[] = {radio_channel1_normalized, radio_channel2_normalized, radio_channel3_normalized, radio_channel4_normalized,
+                              radio_channel5_normalized, radio_channel6_normalized, radio_channel7_normalized, radio_channel8_normalized};
+  memcpy(s.radioRaw, raw, sizeof(raw));
+  memcpy(s.radioNormalized, normalized, sizeof(normalized));
+  const float *const attitudes[] = {att_B, att_C, att_D, att_E, att_F, att_G};
+  const float rates[] = {ang_vel_B[0], ang_vel_C[0], ang_vel_D[0], ang_vel_E[0], ang_vel_F[0], ang_vel_G[0]};
+  for (unsigned i = 0; i < CONTROL_AIRCRAFT_SLOTS; ++i) {
+    const float *angles = mixed ? mixed->peers.attitude[i] : attitudes[i];
+    memcpy(s.wingAttitude[i], angles, sizeof(s.wingAttitude[i]));
+    s.wingRollRate[i] = mixed ? mixed->peers.rollRate[i] : rates[i];
   }
-  if (!mixedImu || !logFileOpen || sdFileSessionActive() || deviceRebootPending()) return;
-  if (s.current_time - lastLogTime < 1000000UL / logfreq) return;
-  lastLogTime = s.current_time;
-  if (xQueueSend(logQueue, &s, 0) == pdTRUE)
-    xSemaphoreGive(wakeStorage);
+}
+} // namespace
+
+#if !COFLY_BUILD_HIL
+void sampleFlightServices(const ControlSample &mixed) {
+  static uint32_t lastRevision = 0;
+  latchAuxiliarySensors();
+  {
+    TaskCriticalSection guard;
+    latchInteraircraftInputs();
+    // 无新输出时保持命令，刷新当前测量。新输出只配对它实际使用的测量。
+    captureFlightServices(latestSample, mixed.revision != lastRevision ? &mixed : nullptr);
+    lastRevision = mixed.revision;
+  }
+  // Logger 是唯一写者。队列按值复制，SD 暂停时仍为数传和诊断更新快照。
+  if (!logFileOpen || sdFileSessionActive() || deviceRebootPending()) return;
+  if (xQueueSend(logQueue, &latestSample, 0) == pdTRUE)
+    xSemaphoreGive(storageWakeSignal);
   else
     ++drops;
 }
+#endif
 
 uint32_t droppedFlightLogSamples() { return drops.load(); }
 uint32_t flightLogWriteFailures() { return writeFailures.load(); }
 
-void startFlightStorage() { storageStarted = true; }
-
-bool runStorageOperation(StorageOperation operation, void *context) {
-  if (!storageStarted) return operation(context);
-  // Nested operations (e.g. OPEN -> flushLogger) execute on the owner.
-  if (xTaskGetCurrentTaskHandle() == storageTask.load()) return operation(context);
-  StorageRequest request{operation, context, false};
-  StorageRequest *pointer = &request;
-  // The parameter task is the sole synchronous client.
-  xQueueSend(requestQueue, &pointer, portMAX_DELAY);
-  xSemaphoreGive(wakeStorage);
-  xSemaphoreTake(requestCompleted, portMAX_DELAY);
-  return request.result;
+void initializeStorage() {
+#if !COFLY_BUILD_HIL
+  logQueue = xQueueCreateStatic(logDepth, sizeof(FlightServiceSample), logBuffer, &logQueueState);
+  configASSERT(logQueue);
+#endif
+  requestQueue = xQueueCreateStatic(1, sizeof(StorageRequest *), requestBuffer, &requestQueueState);
+  storageWakeSignal = xSemaphoreCreateBinaryStatic(&wakeState);
+  configASSERT(requestQueue && storageWakeSignal);
 }
 
+void wakeStorage() {
+  if (storageWakeSignal) xSemaphoreGive(storageWakeSignal);
+}
+
+bool runStorageOperation(StorageOperation operation, void *context) {
+  // A nested operation such as OPEN -> flushLogger must not wait on itself.
+  if (xTaskGetCurrentTaskHandle() == storageTask.load()) return operation(context);
+  StaticSemaphore_t completion;
+  StorageRequest request{operation, context, false, xSemaphoreCreateBinaryStatic(&completion)};
+  StorageRequest *pointer = &request;
+  if (xQueueSend(requestQueue, &pointer, portMAX_DELAY) != pdPASS) return false;
+  wakeStorage();
+  xSemaphoreTake(request.done, portMAX_DELAY);
+  return request.result;
+}
 
 namespace {
 void writeSample(const FlightServiceSample &sample) {
@@ -483,25 +520,46 @@ void writeSample(const FlightServiceSample &sample) {
 }
 }
 
-void serviceFlightLogger() {
+void serviceStorage() {
   storageTask.store(xTaskGetCurrentTaskHandle());
-  xSemaphoreTake(wakeStorage, portMAX_DELAY);
-  // Serve maintenance first. OPEN and REBOOT explicitly drain accepted rows.
+  uint32_t wait = ParameterStore::nextDelayMs();
+#if !COFLY_BUILD_HIL
+  const uint32_t fileWait = sdIdleDelayMs();
+  if (fileWait < wait) wait = fileWait;
+#if COFLY_RTOS_TRACE
+  if (RtosTrace::active() && wait > 20) wait = 20;
+#endif
+#endif
+  // A binary semaphore coalesces log samples, edits and explicit requests.
+  // Deadlines cover dirty media, open file sessions and opt-in trace draining.
+  xSemaphoreTake(storageWakeSignal, wait == UINT32_MAX ? portMAX_DELAY : pdMS_TO_TICKS(wait));
   StorageRequest *request;
   if (xQueueReceive(requestQueue, &request, 0) == pdTRUE) {
     request->result = request->operation(request->context);
-    xSemaphoreGive(requestCompleted);
+    xSemaphoreGive(request->done);
   }
+#if !COFLY_BUILD_HIL
+  serviceStorageFiles();
+#endif
+  ParameterStore::service();
+#if !COFLY_BUILD_HIL
   FlightServiceSample sample;
   if (xQueueReceive(logQueue, &sample, 0) == pdTRUE) writeSample(sample);
-  if (uxQueueMessagesWaiting(logQueue)) xSemaphoreGive(wakeStorage);
+#if COFLY_RTOS_TRACE
+  RtosTrace::service();
+#endif
+  if (uxQueueMessagesWaiting(logQueue)) wakeStorage();
+#endif
 }
 
 #if COFLY_BUILD_HIL
 // [HIL OBS 2026-10-28 v1.0] 只复用实飞CSV序列化，不初始化传感器、不改控制状态、不访问SD。
 // 返回不含换行的字节数；缓冲不足返回0。HIL专用模块负责快照元数据与逻辑50Hz采样。
 size_t formatHilFlightLog(bool header, char *buffer, size_t capacity) {
-  captureFlightServices(nullptr);
+  if (!header) {
+    latchInteraircraftInputs();
+    captureFlightServices(latestSample, &hilMixedInput());
+  }
   buildLoggerRecord(latestSample, header);
   const size_t length = dataString.length();
   if (length + 1 > capacity) return 0;

@@ -7,14 +7,17 @@ struct SensorCalibrationSnapshot {
   const char *error;
   const char *storage; // NONE, PENDING (ordinary delayed save), SAVED, VOLATILE
   uint8_t progress;
+  bool fromButton = false;
 };
 
 // One aircraft-wide job, shared by USB/X6. nullptr means accepted.
 const char *startSensorCalibration(const char *sensor);
-void pollSensorCalibration(bool imuOwner);
+void pollImuCalibration();
+void pollRotateCalibration();
+void pollAirspeedCalibration();
 void acknowledgeCalibrationLock();
 void serviceCalibrationParameters();
-void requestButtonImuCalibration();
+const char *requestButtonImuCalibration(); // nullptr on acceptance, otherwise the rejection reason
 bool airspeedCalibrationActive();
 bool sensorCalibrationBusy();
 SensorCalibrationSnapshot sensorCalibrationSnapshot();

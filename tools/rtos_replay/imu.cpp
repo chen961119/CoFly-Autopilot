@@ -19,6 +19,9 @@ void initializeAngularAccelerationFilters(float hz) { assert(hz == Imu::gyroHz);
 void getAngularACC() {}
 void updateAngularAccelerationWithDt(float step) {
   assert(step == (steps ? 1.0f / Imu::gyroHz : 0));
+  if (!steps) {
+    for (unsigned i = 0; i < 3; ++i) assert(ang_vel_filtered[i] == ang_vel[i]);
+  }
   ++steps;
 }
 bool Imu::readDirect(RawAxes &a, RawAxes &g, bool) {
@@ -28,7 +31,35 @@ bool Imu::readDirect(RawAxes &a, RawAxes &g, bool) {
   return true;
 }
 
+static void checkGradient() {
+  const float step = 1.0f / Imu::gyroHz;
+  // Level and stationary: zero correction must leave a finite unit quaternion.
+  for (unsigned i = 0; i < 100; ++i)
+    Madgwick6DOF(0, 0, 0, 0, 0, 1, step);
+  assert(std::abs(quat[0] - 1.f) < 1.e-6f);
+  assert(quat[1] == 0 && quat[2] == 0 && quat[3] == 0);
+  // A zero gradient must not suppress integration of measured yaw rate.
+  Madgwick6DOF(0, 0, 90, 0, 0, 1, step);
+  assert(std::abs(quat[3] - Units::toRadians(45.f) * step) < 1.e-7f);
+  // Both signs must still correct even when the unscaled square underflows.
+  for (float tilt : {1.e-4f, 1.e-25f, -1.e-25f}) {
+    quat[0] = 1; quat[1] = quat[2] = quat[3] = 0;
+    Madgwick6DOF(0, 0, 0, 0, tilt, 1, step);
+    assert(std::abs(quat[1] - std::copysign(0.04f * step, tilt)) < 1.e-8f);
+  }
+  quat[0] = 1; quat[1] = quat[2] = quat[3] = 0;
+}
+
 int main() {
+  checkGradient();
+  PX4LowPassFilter2p filter;
+  filter.set_cutoff_frequency(Imu::gyroHz, 20.f);
+  for (float value : {.523f, -.613f, 0.f}) {
+    filter.clear();
+    for (int n = 0; n < 100; ++n) assert(filter.apply(value) == value);
+    const float next = filter.apply(value + 1.f);
+    assert(next > value && next < value + 1.f);
+  }
   float raw[6];
   failRead = true;
   assert(!readImuCalibrationSample(raw) && !readImuMeasurements());
@@ -63,5 +94,17 @@ int main() {
   Imu::filterBatch(batch);
   assert(steps == batch.gyroCount && ang_vel[0] == -imuGyro[0] && ang_vel[2] == -imuGyro[2]);
   verify();
-  std::printf("OK %s calibration, axis mapping and filter timing\n", Imu::name);
+  // A fresh rate after a discontinuity must not ramp up from zero or the old rate.
+  steps = 0;
+  batch.discontinuity = true;
+  batch.gyroCount = 1;
+  batch.gyros[0] = {491, -491, 300};
+  Imu::filterBatch(batch);
+  batch.discontinuity = false;
+  for (unsigned n = 0; n < 100; ++n) {
+    Imu::filterBatch(batch);
+    for (unsigned i = 0; i < 3; ++i)
+      assert(std::abs(ang_vel_filtered[i] - ang_vel[i]) < 2.e-5f);
+  }
+  std::printf("OK %s calibration, axes, timing, Madgwick and rate filter restart\n", Imu::name);
 }

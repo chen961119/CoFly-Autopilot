@@ -9,7 +9,6 @@
 #include "actuators/actuator_flexpwm.h"
 #endif
 #include "control/control_pipeline.h"
-#include "interaircraft_comm/interaircraft_comm.h"
 
 // 最终物理 PWM（μs），顺序为副翼1、副翼2、升降舵、油门、方向舵。
 float ActuatorOutput[5] = {};
@@ -64,9 +63,8 @@ void commandSafeActuatorPositions()
 #endif
 
 // 只将融合后的归一化指令转换到本机物理 PWM；舵面均下偏为正，rev 仅适配安装方向。
-bool mixAndMapControls(ControlSample &input, bool enabled) {
-  latchInteraircraftInputs();
-  if (!enabled || !mixLatestControls(input)) return false;
+bool mixAndMapControls(ControlSample &input, bool enabled, const uint32_t *lastRevision) {
+  if (!enabled || !mixLatestControls(input, lastRevision)) return false;
 
   // 每周期使用当前参数计算行程，SD 加载和在线修改后无需刷新缓存。
   ActuatorOutput[0] = actuatorCommandToPwm(commands.local.aileron1, pwm_channel1_rev,

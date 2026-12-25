@@ -46,17 +46,17 @@ void generateSlaveCommand() {
       slaveTargets[1].pitch += -Units::toRadians(15.0f) * equivalentRollControlOutput.filteredPidOutput + Units::toRadians(3.0f) * (c1 + c2);
     }
   } else if (aircraftCount() == 5) {
-    slaveTargets[2].pitch += 0.3 * 1.2 * roll;
-    slaveTargets[0].pitch += 0.15 * 1.2 * roll;
-    slaveTargets[1].pitch += -0.15 * 1.2 * roll;
-    slaveTargets[3].pitch += -0.3 * 1.2 * roll;
+    // slaveTargets[2].pitch += 0.3 * 1.2 * roll;
+    // slaveTargets[0].pitch += 0.15 * 1.2 * roll;
+    // slaveTargets[1].pitch += -0.15 * 1.2 * roll;
+    // slaveTargets[3].pitch += -0.3 * 1.2 * roll;
   } else if (aircraftCount() == 7) {
-    slaveTargets[4].pitch += 0.5 * 1.8 * roll;
-    slaveTargets[2].pitch += 0.3 * 1.8 * roll;
-    slaveTargets[0].pitch += 0.15 * 1.8 * roll;
-    slaveTargets[1].pitch += -0.15 * 1.8 * roll;
-    slaveTargets[3].pitch += -0.3 * 1.8 * roll;
-    slaveTargets[5].pitch += -0.5 * 1.8 * roll;
+    // slaveTargets[4].pitch += 0.5 * 1.8 * roll;
+    // slaveTargets[2].pitch += 0.3 * 1.8 * roll;
+    // slaveTargets[0].pitch += 0.15 * 1.8 * roll;
+    // slaveTargets[1].pitch += -0.15 * 1.8 * roll;
+    // slaveTargets[3].pitch += -0.3 * 1.8 * roll;
+    // slaveTargets[5].pitch += -0.5 * 1.8 * roll;
   }
 
   const float brakeOffset = ::brakeEnabled ? ControlParameters::brake_aileron_offset : 0.0f;

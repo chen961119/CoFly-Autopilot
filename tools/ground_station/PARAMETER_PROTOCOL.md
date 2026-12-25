@@ -10,6 +10,12 @@
 
 请求为 ASCII 行，末尾 LF；请求 ID 为 uint32。日志中仅 `@COFLY` 前缀行按协议解析。
 
+地面站仅在点击“刷新参数”时请求完整参数表。连接、重连、切换页面、恢复 SD 默认参数和保存遥控校准均不自动发起 `PARAM READ`。
+
+飞控接收完整命令行（含换行符）后，即使 USB 断开，也会按原有格式、锁定状态和参数范围等规则处理已接收的命令。断开会丢弃未完成的半行，旧连接的回复不会发到新连接。若写入后没有收到确认，结果仍待核实。重连后手动刷新核对，避免重复写入。此规则要求飞控保持供电和运行，未进入接收队列或因溢出损坏的字节无法恢复。
+
+客户端应使用非零请求 ID。读取参数表期间可能收到 ID 为 0 的主动遥测、存储通知和独立请求 ID 的 PING 回复。按 ID 和类型分发，仅用本次 READ 的 BEGIN、VALUE、END 更新列表与进度计时。详见[地面站协议](README.md)。
+
 ```text
 PARAM READ 1
 PARAM SET 2 aircraft_id 2
@@ -58,7 +64,7 @@ GCS RC_MAP 42 flight_mode 1 0 brake_enabled 1 0 configurationAngle -5 5 OFF 0 0 
 
 ## 恢复 SD 默认参数
 
-`GCS CAPS` 通过 `param_reset_sd=1` 声明支持。USB 与 X6 均可发送 `PARAM RESET_SD id CONFIRM`；`CONFIRM` 是必需的显式确认参数。地面站在发送前显示默认取消的风险提示，并在成功后重新读取参数。该命令不拆成逐项 `SET`，不会自动重试。
+`GCS CAPS` 通过 `param_reset_sd=1` 声明支持。USB 与 X6 均可发送 `PARAM RESET_SD id CONFIRM`；`CONFIRM` 是必需的显式确认参数。地面站在发送前显示默认取消的风险提示，成功后可手动点击“刷新参数”核对。该命令不拆成逐项 `SET`，不会自动重试。
 
 飞控要求飞机锁定、SD 可用且没有 SD 文件会话或正在进行的传感器校准。候选快照将所有 `ParameterStorage::SD` 项（包括只读项）设为注册表 `defaultValue`，EEPROM 项保留当前值。默认值在固件注册表构造时从变量初始值捕获，不使用开机时混入 EEPROM 值的加载缓冲。校验通过后同步写入一份完整 SD 快照并读回验证；成功才应用 RAM，清除原有 SD 待保存状态，保留 EEPROM 的值及待保存状态。重启生效项仍遵循原有重启锁存规则；整组 IMU 字段若改为 SD 存储，也随整组恢复。
 

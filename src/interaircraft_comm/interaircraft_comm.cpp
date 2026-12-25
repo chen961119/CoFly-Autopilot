@@ -7,6 +7,7 @@
 #include "interaircraft_comm/interaircraft_comm.h"
 #include "config/aircraft_config.h"
 #include "config/serial_config.h"
+#include "system/frame_rx.h"
 #include <cstring>
 #include <cstddef>
 
@@ -77,6 +78,7 @@ void AircraftCommandLink::sendPreparedChildCommands(uint32_t generation) {
 #if COFLY_BUILD_HIL
   if (!Hil::serialTxAllowed(Hil::LinkKind::Command, this)) return;
 #endif
+  blocked = true;
   if (transmitPort->availableForWrite() < static_cast<int>(FRAME_SIZE)) {
 #if COFLY_BUILD_HIL
     Hil::serialFault(Hil::SerialFault::TxCapacity);
@@ -97,6 +99,7 @@ void AircraftCommandLink::sendPreparedChildCommands(uint32_t generation) {
   Hil::serialSubmitted(Hil::LinkKind::Command, this, buffer, sizeof(buffer), submitted);
 #endif
   if (submitted == sizeof(buffer)) {
+    blocked = false;
     lastTransmitGeneration = generation;
     ++sentFrames;
   }
@@ -109,42 +112,54 @@ void AircraftCommandLink::receiveCommandData(int debug) {
 #if COFLY_BUILD_HIL
   if (!Hil::serialRxAllowed(Hil::LinkKind::Command, this)) return;
 #endif
-  for (unsigned n = 0; n < 128 && receivePort->available(); ++n) {
-    const uint8_t byte = static_cast<uint8_t>(receivePort->read());
-#if COFLY_BUILD_HIL
-    if (!Hil::serialReadByte(Hil::LinkKind::Command, this)) return;
+  for (unsigned n = 0; n < 128; ++n) {
+    uint32_t receivedMs, sequence;
+#if !COFLY_BUILD_HIL
+    static_assert(FRAME_SIZE == FrameRx::CommandSize, "Flight UART framing changed");
+    if (receivePort == &LeftLinkSerial || receivePort == &RightLinkSerial) {
+      if (n || !FrameRx::takeLink(receivePort == &LeftLinkSerial, receiveBuffer, FRAME_SIZE,
+                                  receivedMs, sequence)) break;
+    } else
 #endif
-    if (receivePosition == 0 && byte != 0x55)
-      continue;
-    if (receivePosition == 1 && byte != 0x60) {
-      // 连续两个 0x55 时，第二个仍可作为下一帧起点。
-      receivePosition = byte == 0x55 ? 1 : 0;
-      continue;
+    {
+      if (!receivePort->available()) break;
+      const uint8_t byte = static_cast<uint8_t>(receivePort->read());
+#if COFLY_BUILD_HIL
+      if (!Hil::serialReadByte(Hil::LinkKind::Command, this)) return;
+#endif
+      if (receivePosition == 0 && byte != 0x55)
+        continue;
+      if (receivePosition == 1 && byte != 0x60) {
+        // 连续两个 0x55 时，第二个仍可作为下一帧起点。
+        receivePosition = byte == 0x55 ? 1 : 0;
+        continue;
+      }
+      receiveBuffer[receivePosition++] = byte;
+      if (receivePosition != FRAME_SIZE)
+        continue;
+      receivePosition = 0;
+      uint8_t checksum = 0;
+      for (unsigned int index = 0; index < FRAME_SIZE - 1; ++index)
+        checksum += receiveBuffer[index];
+      if (checksum != receiveBuffer[FRAME_SIZE - 1]) {
+#if COFLY_BUILD_HIL
+        Hil::serialFault(Hil::SerialFault::Checksum);
+#endif
+        continue;
+      }
+#if COFLY_BUILD_HIL
+      if (!Hil::serialAcceptFrame(Hil::LinkKind::Command, this, receiveBuffer, FRAME_SIZE)) return;
+#endif
+      receivedMs = interaircraftClockMs();
+      sequence = receivedGeneration + 1;
     }
-    receiveBuffer[receivePosition++] = byte;
-    if (receivePosition != FRAME_SIZE)
-      continue;
-    receivePosition = 0;
-    uint8_t checksum = 0;
-    for (unsigned int index = 0; index < FRAME_SIZE - 1; ++index)
-      checksum += receiveBuffer[index];
-    if (checksum != receiveBuffer[FRAME_SIZE - 1]) {
-#if COFLY_BUILD_HIL
-      Hil::serialFault(Hil::SerialFault::Checksum);
-#endif
-      continue;
-    }
-#if COFLY_BUILD_HIL
-    if (!Hil::serialAcceptFrame(Hil::LinkKind::Command, this, receiveBuffer, FRAME_SIZE)) return;
-#endif
-
     // An invalid mode must not replace a pending valid relay frame.
     if (localAircraftLevel < 2 || localAircraftLevel > CHILD_COUNT + 1 ||
         receiveBuffer[HEADER_SIZE] > static_cast<uint8_t>(STABILIZE_MODE)) continue;
     std::memcpy(&commandPayload, receiveBuffer + HEADER_SIZE, sizeof(commandPayload));
     dataReceived = true;
-    lastCommandMs = interaircraftClockMs();
-    ++receivedGeneration;
+    lastCommandMs = receivedMs;
+    receivedGeneration = sequence;
     forwardReceivedChildCommands();
     getCommandLink();
     printReceivedData(debug);
@@ -206,41 +221,54 @@ bool AircraftSensorLink::receiveSensorData(AircraftPeerState &peers, int debug) 
 #if COFLY_BUILD_HIL
   if (!Hil::serialRxAllowed(Hil::LinkKind::Sensor, this)) return false;
 #endif
-  for (unsigned n = 0; n < 128 && receivePort->available(); ++n) {
-    const uint8_t byte = static_cast<uint8_t>(receivePort->read());
-#if COFLY_BUILD_HIL
-    if (!Hil::serialReadByte(Hil::LinkKind::Sensor, this)) return false;
+  for (unsigned n = 0; n < 128; ++n) {
+    uint32_t receivedMs, sequence;
+#if !COFLY_BUILD_HIL
+    static_assert(FRAME_SIZE == FrameRx::StateSize, "Flight UART framing changed");
+    if (receivePort == &LeftLinkSerial || receivePort == &RightLinkSerial) {
+      if (n || !FrameRx::takeLink(receivePort == &LeftLinkSerial, receiveBuffer, FRAME_SIZE,
+                                  receivedMs, sequence)) break;
+    } else
 #endif
-    if (receivePosition == 0 && byte != 0x55)
-      continue;
-    if (receivePosition == 1 && byte != 0x71) {
-      receivePosition = byte == 0x55 ? 1 : 0;
-      continue;
+    {
+      if (!receivePort->available()) break;
+      const uint8_t byte = static_cast<uint8_t>(receivePort->read());
+#if COFLY_BUILD_HIL
+      if (!Hil::serialReadByte(Hil::LinkKind::Sensor, this)) return false;
+#endif
+      if (receivePosition == 0 && byte != 0x55)
+        continue;
+      if (receivePosition == 1 && byte != 0x71) {
+        receivePosition = byte == 0x55 ? 1 : 0;
+        continue;
+      }
+      receiveBuffer[receivePosition++] = byte;
+      if (receivePosition != FRAME_SIZE)
+        continue;
+      receivePosition = 0;
+      uint8_t checksum = 0;
+      for (size_t index = 0; index < FRAME_SIZE - CHECKSUM_SIZE; ++index)
+        checksum += receiveBuffer[index];
+      if (checksum != receiveBuffer[FRAME_SIZE - 1]) {
+#if COFLY_BUILD_HIL
+        Hil::serialFault(Hil::SerialFault::Checksum);
+#endif
+        continue;
+      }
+#if COFLY_BUILD_HIL
+      if (!Hil::serialAcceptFrame(Hil::LinkKind::Sensor, this, receiveBuffer, FRAME_SIZE)) return false;
+#endif
+      receivedMs = interaircraftClockMs();
+      sequence = receivedFrameCount + 1;
     }
-    receiveBuffer[receivePosition++] = byte;
-    if (receivePosition != FRAME_SIZE)
-      continue;
-    receivePosition = 0;
-    uint8_t checksum = 0;
-    for (size_t index = 0; index < FRAME_SIZE - CHECKSUM_SIZE; ++index)
-      checksum += receiveBuffer[index];
-    if (checksum != receiveBuffer[FRAME_SIZE - 1]) {
-#if COFLY_BUILD_HIL
-      Hil::serialFault(Hil::SerialFault::Checksum);
-#endif
-      continue;
-    }
-#if COFLY_BUILD_HIL
-    if (!Hil::serialAcceptFrame(Hil::LinkKind::Sensor, this, receiveBuffer, FRAME_SIZE)) return false;
-#endif
     // 在复制为 bool 前验证其线上表示，避免读取非法 bool 值。
     if (receiveBuffer[HEADER_SIZE + offsetof(SensorPayload, isLeft)] != static_cast<uint8_t>(expectedLeft))
       continue;
     std::memcpy(&sensorPayload, receiveBuffer + HEADER_SIZE, sizeof(sensorPayload));
     getSensorLink(peers);
     updated = dataReceived = true;
-    ++receivedFrameCount;
-    lastReceiveTimeMs = interaircraftClockMs();
+    receivedFrameCount = sequence;
+    lastReceiveTimeMs = receivedMs;
     printReceivedData(debug);
   }
   return updated;
@@ -334,6 +362,7 @@ void AircraftSensorLink::forwardReceivedChildSensors(const LocalLinkState &local
 #if COFLY_BUILD_HIL
   if (!Hil::serialTxAllowed(Hil::LinkKind::Sensor, this)) return;
 #endif
+  blocked = true;
   if (transmitPort->availableForWrite() < static_cast<int>(FRAME_SIZE)) {
 #if COFLY_BUILD_HIL
     Hil::serialFault(Hil::SerialFault::TxCapacity);
@@ -355,6 +384,7 @@ void AircraftSensorLink::forwardReceivedChildSensors(const LocalLinkState &local
   Hil::serialSubmitted(Hil::LinkKind::Sensor, this, buffer, sizeof(buffer), submitted);
 #endif
   if (submitted == sizeof(buffer)) {
+    blocked = false;
     lastTransmitGeneration = generation;
     ++sentFrames;
   }

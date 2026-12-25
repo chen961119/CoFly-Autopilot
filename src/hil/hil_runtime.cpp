@@ -10,6 +10,7 @@
 #include "interaircraft_comm/interaircraft_comm.h"
 #include "sensors/sensor_processing.h"
 #include "sensors/filters.h"
+#include "parameters/control_parameters.h"
 #include "system/flight_clock.h"
 #include <cstring>
 
@@ -21,13 +22,16 @@ State pending;
 uint32_t indexInSession;
 uint32_t ready;
 uint16_t virtualPwm[5];
+AirspeedSchedule airSchedule;
+AirspeedFilter airFilter;
 AirspeedSample air;
-static_assert(AirspeedPeriodUs % HilConfig::StepUs == 0, "Airspeed must fall on a simulation step");
+static_assert(HilConfig::StepUs <= AirspeedSamplePeriodUs, "Simulation must resolve airspeed acquisition");
+static_assert(AirspeedPublishPeriodUs % HilConfig::StepUs == 0, "Airspeed must publish on a simulation step");
 
 bool serviceLinks(uint8_t operation) {
   AircraftPeerState peers;
   const uint8_t sides = serviceFlightLinks(operation, peers);
-  if (sides && publishPeerSamples(sides, peers)) ready |= ControlWork::EquivalentRoll;
+  if (sides) publishPeerSamples(sides, peers);
   return serialLastFault() == SerialFault::None;
 }
 } // namespace
@@ -36,19 +40,39 @@ bool prepareImu(const State &state, uint32_t step) {
   pending = state;
   indexInSession = step;
   ready = 0;
-  return dispatch(Job::Prepare);
+  if (!dispatch(Job::Prepare)) return false;
+  return aircraftId() != 1 || (dispatch(Job::Radio) && dispatch(Job::FlightModeManager));
 }
 
 bool execute(Job job) {
   switch (job) {
-  case Job::Prepare:
+  case Job::Prepare: {
     if (!hilApplyLocalState(pending, indexInSession, indexInSession == 0)) return false;
     publishLocalImuState();
-    if (indexInSession % (AirspeedPeriodUs / HilConfig::StepUs) == 0) {
-      publishHilAirspeed(pending.airspeed);
-      air = {static_cast<uint32_t>(simulationUs()), airspeed, airspeedValid()};
-      if (aircraftId() == 1) ready |= ControlWork::Airspeed;
+    if (indexInSession == 0) {
+      airSchedule = {};
+      airFilter = {};
     }
+    // 2 ms 步长在第一个到达采样时刻的仿真步取值，间隔交替为 6/4 ms。
+    const auto action = airSchedule.poll(uint32_t(simulationUs()));
+    if (action != AirspeedSchedule::Action::Wait) {
+      airspeed = pending.airspeed; // 日志保留未滤波值。
+      if (aircraftId() == 1) {
+        const auto now = interaircraftClockUs();
+        airFilter.update({now, airspeed, true}, now, ControlParameters::airspeed_lpf_hz);
+        if (action == AirspeedSchedule::Action::Publish) {
+          air = airFilter.publish();
+          ready |= ControlWork::Airspeed;
+        }
+      }
+    }
+    return true;
+  }
+  case Job::Radio:
+    hilApplyRadioInput(pending);
+    return true;
+  case Job::FlightModeManager:
+    ready |= updateFlightModeManager(true);
     return true;
   case Job::ReceiveState:   return serviceLinks(LinkWork::ReceiveState);
   case Job::ReceiveCommand: return serviceLinks(LinkWork::ReceiveCommand);
@@ -67,13 +91,8 @@ bool execute(Job job) {
 
 bool runStep(uint16_t pwm[5]) {
   if (!dispatch(Job::Publish)) return false;
-  // One plant observation and one response per RUN. Between observations
-  // the mixer samples held results without advancing any feedback controller.
-  static_assert(HilConfig::StepUs % MixerPeriodUs == 0, "Integral mixer ticks per plant step");
-  for (uint32_t offset = 0; offset < HilConfig::StepUs; offset += MixerPeriodUs) {
-    setMixerOffset(offset);
-    if (!dispatch(Job::Mix)) return false;
-  }
+  // The step barrier releases Mixer only after the active mode completed.
+  if (!dispatch(Job::Mix)) return false;
   std::memcpy(pwm, virtualPwm, sizeof(virtualPwm));
   return true;
 }
@@ -82,10 +101,8 @@ bool runStep(uint16_t pwm[5]) {
 bool dispatch(Job job) { return execute(job); }
 
 bool dispatchControllers(uint32_t work, const AirspeedSample *sample) {
-  if ((work & ControlWork::Pitch) && !processPitch()) return false;
-  if ((work & ControlWork::Yaw) && !processYaw()) return false;
-  if ((work & ControlWork::LocalRoll) && !processLocalRoll()) return false;
-  if ((work & ControlWork::EquivalentRoll) && !processEquivalentRoll()) return false;
+  if ((work & ControlWork::Stabilize) && !processStabilize()) return false;
+  if ((work & ControlWork::Manual) && !processManual()) return false;
   return !sample || processAirspeed(*sample);
 }
 #endif
