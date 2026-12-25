@@ -5,6 +5,7 @@
 #if COFLY_BUILD_HIL
 #include "hil/hil_observation.h"
 #include "logging/flight_storage.h"
+#include "system/decimal64.h"
 #include "hil/hil_clock.h"
 #include "hil/hil_output.h"
 #include "hil/hil_profile.h"
@@ -54,7 +55,11 @@ FLASHMEM __attribute__((noinline)) bool setField(const char*key,const char*value
     if(n<0||size_t(n)>=sizeof(rebuilt)-used)return false;used+=size_t(n);}
   if(used+2>sizeof(rebuilt))return false;rebuilt[used++]='\n';rebuilt[used]=0;memcpy(reply,rebuilt,used+1);return true;
 }
-void numberField(const char*key,uint64_t value){if(replyOverflow)return;char text[32];snprintf(text,sizeof(text),"%llu",static_cast<unsigned long long>(value));if(!setField(key,text))replyOverflow=true;}
+void numberField(const char*key,uint64_t value){
+  if(replyOverflow)return;
+  DecimalBuffer text;
+  if(!setField(key,decimal64(value,text)))replyOverflow=true;
+}
 FLASHMEM __attribute__((noinline)) void formatGroundReply(const Hil::Session*s){
   replyOverflow=false;
   // 有界token解析，避免scanf把与只读遥测无关的大型格式扫描运行库拉进ITCM。
@@ -119,9 +124,10 @@ FLASHMEM __attribute__((noinline)) void hilObserveCommittedStep(uint32_t session
   if(queued==QueueDepth){++dropped;return;}
   char*row=rows[tail];size_t n=formatHilFlightLog(false,row,RowBytes);
   if(!n){++errors;return;}
-  const int extra=snprintf(row+n,RowBytes-n,",%u,%lu,%lu,%llu,%lu,1,%u,0,0,0,0,0,0,%u\n",nodeId,
+  DecimalBuffer timeUs;
+  const int extra=snprintf(row+n,RowBytes-n,",%u,%lu,%lu,%s,%lu,1,%u,0,0,0,0,0,0,%u\n",nodeId,
     static_cast<unsigned long>(session),static_cast<unsigned long>(step),
-    static_cast<unsigned long long>(uint64_t(step)*HilConfig::StepUs),static_cast<unsigned long>(micros()),unsigned(!hilVirtualOutputLocked()),unsigned(nodeId==1));
+    decimal64(uint64_t(step)*HilConfig::StepUs,timeUs),static_cast<unsigned long>(micros()),unsigned(!hilVirtualOutputLocked()),unsigned(nodeId==1));
   if(extra<0||size_t(extra)>=RowBytes-n){++errors;return;}
   lengths[tail]=n+size_t(extra);tail=(tail+1)%QueueDepth;++queued;
 }

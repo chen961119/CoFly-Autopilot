@@ -9,6 +9,8 @@ from contextlib import ExitStack
 
 import serial
 
+from tools.ground_station.protocol import MAX_REPLY_LINE
+
 from .frames import Lines, Parameters
 from .record import ports, save
 
@@ -40,15 +42,24 @@ class Bindings:
 
 def read_bytes(device, chunks, stop):
     missing = 0
+    partial = False
     try:
         while not stop.is_set():
             data = device.read(max(1, min(8192, device.in_waiting)))
             if data:
+                partial = not data.endswith(b"\n")
                 try:
                     chunks.put_nowait((time.monotonic_ns(), data, missing))
                     missing = 0
                 except queue.Full:
                     missing += len(data)
+        # A blocking read of one byte may return the next '@' at the deadline.
+        # Finish only that line, bounded by the serial timeout and frame limit.
+        if partial:
+            tail = device.read_until(b"\n", size=MAX_REPLY_LINE + 1)
+            if tail:
+                chunks.put((time.monotonic_ns(), tail, missing))
+                missing = 0
     except (OSError, serial.SerialException, ValueError) as exc:
         error = str(exc)
     else:

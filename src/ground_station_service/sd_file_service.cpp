@@ -1,6 +1,7 @@
 #include "ground_station_service/sd_file_service.h"
 #include "logging/logger.h"
 #include "logging/flight_storage.h"
+#include "system/decimal64.h"
 #include "system/flight_lock.h"
 #include <SD.h>
 #include <stdio.h>
@@ -36,6 +37,7 @@ bool number(const char *text, uint64_t &value) {
   }
   return true;
 }
+
 int nibble(char c) {
   if (c >= '0' && c <= '9') return c - '0';
   if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -131,6 +133,7 @@ static void executeSdFileCommand(char *line, char *response, size_t capacity) {
     snprintf(response, capacity, "%s", lastResponse);
     return;
   }
+  DecimalBuffer decimal;
   if ((!strcmp(tokens[1], "LIST") || !strcmp(tokens[1], "OPEN")) && count == 4) {
     char path[256];
     if (!pathFromHex(tokens[3], path)) { error("PATH"); return; }
@@ -151,7 +154,8 @@ static void executeSdFileCommand(char *line, char *response, size_t capacity) {
       fileSize = source.size();
       offset = 0;
       fileCrc = 0xffffffff;
-      snprintf(response, capacity, "@COFLY\t%lu\tSD_OPEN\t%llu\n", (unsigned long)id, (unsigned long long)fileSize);
+      snprintf(response, capacity, "@COFLY\t%lu\tSD_OPEN\t%s\n",
+               (unsigned long)id, decimal64(fileSize, decimal));
     }
   } else if (!active) {
     error("SESSION_EXPIRED");
@@ -172,8 +176,8 @@ static void executeSdFileCommand(char *line, char *response, size_t capacity) {
         if (entry.getModifyTime(tm))
           snprintf(timestamp, sizeof(timestamp), "%04u-%02u-%02uT%02u:%02u:%02u",
                    tm.year + 1900, tm.mon + 1, tm.mday, tm.hour, tm.min, tm.sec);
-        snprintf(response, capacity, "@COFLY\t%lu\tSD_ENTRY\t%s\t%llu\t%s\t%s\n",
-                 (unsigned long)id, encoded, (unsigned long long)entry.size(), timestamp,
+        snprintf(response, capacity, "@COFLY\t%lu\tSD_ENTRY\t%s\t%s\t%s\t%s\n",
+                 (unsigned long)id, encoded, decimal64(entry.size(), decimal), timestamp,
                  entry.isDirectory() ? "DIR" : "FILE");
       }
       entry.close();
@@ -185,14 +189,14 @@ static void executeSdFileCommand(char *line, char *response, size_t capacity) {
     else if (capacity < blockSize * 2 + 128) error("RESPONSE_SIZE");
     else if (source.size() != fileSize) error("FILE_CHANGED");
     else if (offset == fileSize) {
-      snprintf(response, capacity, "@COFLY\t%lu\tSD_EOF\t%llu\t%08lx\n", (unsigned long)id,
-               (unsigned long long)fileSize, (unsigned long)(fileCrc ^ 0xffffffff));
+      snprintf(response, capacity, "@COFLY\t%lu\tSD_EOF\t%s\t%08lx\n", (unsigned long)id,
+               decimal64(fileSize, decimal), (unsigned long)(fileCrc ^ 0xffffffff));
     } else {
       const size_t amount = fileSize - offset < blockSize ? fileSize - offset : blockSize;
       if (!source.seek(offset) || source.read(block, amount) != amount) error("READ_FAILED");
       else {
-        const int prefix = snprintf(response, capacity, "@COFLY\t%lu\tSD_DATA\t%llu\t",
-                                    (unsigned long)id, (unsigned long long)offset);
+        const int prefix = snprintf(response, capacity, "@COFLY\t%lu\tSD_DATA\t%s\t",
+                                    (unsigned long)id, decimal64(offset, decimal));
         hex(block, amount, response + prefix);
         const size_t tail = prefix + amount * 2;
         snprintf(response + tail, capacity - tail, "\t%08lx\n",

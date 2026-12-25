@@ -1,4 +1,4 @@
-"""Use SdFat's existing timeout for every FIFO burst on the built-in card."""
+"""Recover interrupted SDIO transfers at startup and guard FIFO waits."""
 
 from pathlib import Path
 
@@ -27,6 +27,19 @@ def guard_fifo_waits(build_env, node):
             "    }"
         )
         source = source.replace(original, guarded, 1)
+
+    # Target the first CMD0 in SdioCard::begin, leaving the CMD8 retry intact.
+    startup = "  initSDHC();\n  if (!cardCommand(CMD0_XFERTYP, 0)) {"
+    if source.count(startup) != 1:
+        raise RuntimeError("SDIO: cannot locate the initial CMD0 in SdioCard::begin")
+    recovery = """  initSDHC();
+  // A powered card may still be receiving a multi-block write after reset.
+  if (cardCommand(CMD12_XFERTYP, 0) && yieldTimeout(isBusyDat)) {
+    return sdError(SD_CARD_ERROR_STOP_TRAN);
+  }
+  // An unanswered CMD12 can leave CIHB set. Reset the host before CMD0.
+"""
+    source = source.replace(startup, recovery + startup, 1)
 
     # Patch a local build copy, keeping the shared framework intact.
     generated = Path(build_env.subst("$BUILD_DIR")) / "sdio_fifo_timeout" / driver.name

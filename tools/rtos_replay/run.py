@@ -49,6 +49,12 @@ subprocess.run([compiler, "-std=c++17", "-O2", "-I", here / "stubs", "-I", src,
                 here / "uart_rx.cpp", *rx_sources, "-o", uart], check=True)
 subprocess.run([uart], check=True)
 
+sd_files = work / "sd_files.exe"
+subprocess.run([compiler, "-std=c++17", "-O2", "-I", here / "stubs/sd",
+                "-I", here / "stubs", "-I", src, here / "sd_files.cpp",
+                "-o", sd_files], check=True)
+subprocess.run([sd_files], check=True)
+
 calibration = work / "calibration.exe"
 subprocess.run([compiler, "-std=c++17", "-O2", "-ffast-math",
                 "-I", here / "stubs/panel", "-I", here / "stubs", "-I", src,
