@@ -45,6 +45,7 @@ bool readParameterFile(const char *path, double *values, bool *needsMigration = 
   if (needsMigration && (view.rows != sdCount || view.legacy ||
                          view.aircraftCount != static_cast<uint32_t>(aircraftCount())))
     *needsMigration = true;
+  ParameterText::LegacyIntegralMigration legacyIntegral;
   size_t offset = view.records;
   for (size_t row = 0; row < view.rows; ++row) {
     char line[PARAMETER_RECORD_BUFFER_SIZE], *name, *type;
@@ -56,6 +57,7 @@ bool readParameterFile(const char *path, double *values, bool *needsMigration = 
     while (index < count && strcmp(name, table[index].name))
       ++index;
     if (index == count) {
+      legacyIntegral.consume(name, type, value);
       ++parsedStats.skipped;
       if (needsMigration)
         *needsMigration = true;
@@ -72,6 +74,7 @@ bool readParameterFile(const char *path, double *values, bool *needsMigration = 
       --parsedStats.defaultsUsed;
     }
   }
+  legacyIntegral.apply(table, count, values);
   if (needsMigration && aircraftIdIndex < count &&
       view.aircraftId != static_cast<uint32_t>(values[aircraftIdIndex]))
     *needsMigration = true;

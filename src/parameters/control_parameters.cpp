@@ -1,9 +1,7 @@
 #include "math/units.h"
 #include "parameters/control_parameters.h"
-//#include "config/flight_config.h"
 
 namespace ControlParameters {
-int32_t integralControlEnabled = 1; // SD 参数；控制滚转/俯仰/构型/空速积分，偏航积分独立。
 int32_t pitch_controller = 0; // 保留原默认 PID 选择，用于增稳模式。
 float Trim_pitch_angle = 3.0;// degree
 float k_Clp = 0.018;//0.0003125 / Units::toRadians(1.0f);

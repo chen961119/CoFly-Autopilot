@@ -28,6 +28,7 @@ uint16_t applyFile(){
   ParameterIndices indices{};
   if(!table||count>PARAMETER_COUNT_LIMIT||!indices.initialize(table,count))return 4;
   memset(present,0,sizeof(present));
+  ParameterText::LegacyIntegralMigration legacyIntegral;
   size_t offset=view.records;
   for(size_t row=0;row<view.rows;++row){
     char record[PARAMETER_RECORD_BUFFER_SIZE], *name, *type;
@@ -36,6 +37,7 @@ uint16_t applyFile(){
     if(!ParameterText::line(file,total,offset,record,sizeof(record))||
        !ParameterText::decode(record,name,type,v))return error;
     const size_t i=findParameterIndex(table,count,name);
+    if(i==count && legacyIntegral.consume(name,type,v))continue;
     if(i==count||present[i])return error;
     const auto &p=table[i];
     if(p.storage!=ParameterStorage::SD||p.effect!=ParameterEffect::Immediate||p.readOnly||
@@ -49,6 +51,7 @@ uint16_t applyFile(){
     const auto &p=table[i];
     if(p.storage==ParameterStorage::SD&&!p.readOnly&&p.effect==ParameterEffect::Immediate&&!present[i])return 5;
   }
+  legacyIntegral.apply(table,count,values);
   if(!validActuatorPwmParameters(table,count,values,indices.actuators))return 6;
   const size_t lo=findParameterIndex(table,count,"airspeed_min"),hi=findParameterIndex(table,count,"airspeed_max");
   if(lo==count||hi==count||values[lo]>=values[hi])return 7;

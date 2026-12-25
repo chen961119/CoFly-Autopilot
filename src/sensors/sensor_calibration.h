@@ -20,7 +20,7 @@ bool sensorCalibrationBusy();
 SensorCalibrationSnapshot sensorCalibrationSnapshot();
 
 // Sensor-owned raw readings, before offsets/filtering. IMU units: g, deg/s.
-bool readBmi088CalibrationSample(float values[6]);
+bool readImuCalibrationSample(float values[6]);
 bool readAirspeedCalibrationSample(float &pressure);
 bool readRotateCalibrationSample(float &degrees);
 void applyAirspeedCalibration(float pressure);

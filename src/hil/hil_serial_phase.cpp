@@ -1,10 +1,11 @@
 // [CoFly HIL 2026-10-27 v1.0] 新飞行基线：528c840b04296e903bf9f42cbf5d01fbae19a33c
-// 职责与边界：调度真实 Serial3/Serial5 上下行阶段，初始化和调用新基线链路对象。ARM 必须先完成；TX 只调用原发送函数，是否到期仍由原节流决定；VERIFY 核对实际收到的原始帧。新会话先静默排空再复位。
+// 职责与边界：调度真实 Serial3/Serial5 上下行阶段，初始化和调用新基线链路对象。ARM 必须先完成；TX 只发送本次发布的新版本；VERIFY 核对实际收到的原始帧。新会话先静默排空再复位。
 // CoFly HIL NEW | 2026-10-21 v1.0
 // CoFly HIL N10 | Nonblocking hardware phase service; same Serial3/5 and original link objects.
 #include "config/hil_config.h"
 #if COFLY_BUILD_HIL
 #include "hil/hil_serial_phase.h"
+#include "hil/hil_runtime.h"
 #include "hil/hil_topology.h"
 #include "interaircraft_comm/interaircraft_comm.h"
 #include "config/aircraft_config.h"
@@ -65,16 +66,16 @@ bool hilBeginSerialStep(){
 }
 void hilServiceSerial(){
   if(quiet)return;
-  if(receiving){if(receiveKind==Hil::LinkKind::Sensor)receiveSensorData();else receiveCommandData();}
-  else if(activeInputAvailable())Hil::serialFault(Hil::SerialFault::Unexpected);
+  if (!activeInputAvailable()) return;
+  if (!receiving) { Hil::serialFault(Hil::SerialFault::Unexpected); return; }
+  Hil::dispatch(receiveKind == Hil::LinkKind::Sensor ?
+                Hil::Job::ReceiveState : Hil::Job::ReceiveCommand);
 }
 void hilArmReceive(Hil::Action a){receiveKind=a==Hil::Action::ArmUp?Hil::LinkKind::Sensor:Hil::LinkKind::Command;
   Hil::serialArmRx(receiveKind,localMask());receiving=true;}
 Hil::Evidence hilTransmitPhase(Hil::Action a){const auto k=a==Hil::Action::TxUp?Hil::LinkKind::Sensor:Hil::LinkKind::Command;
   Hil::serialArmTx(k,localMask());
-  if(a==Hil::Action::TxUp)forwardReceivedChildSensors();else{
-    if(CommandLinks::left)CommandLinks::left->sendPreparedChildCommands();
-    if(CommandLinks::right)CommandLinks::right->sendPreparedChildCommands();}
+  Hil::dispatch(a == Hil::Action::TxUp ? Hil::Job::SendState : Hil::Job::SendCommand);
   return Hil::serialEvidence(k);
 }
 bool hilVerifyReceive(Hil::Action a,uint8_t mask,const uint32_t hashes[2],bool&complete,Hil::Evidence&e){

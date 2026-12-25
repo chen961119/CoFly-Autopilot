@@ -1,5 +1,5 @@
 #pragma once
-#include "control/control_types.h"
+#include "control/control_sample.h"
 
 void initializeInitialControlMode();
 extern FlightMode currentFlightMode;
@@ -13,5 +13,6 @@ extern float manual_input[4];
 // 主机读取遥控模式；从机接收上级命令；共同准备本机俯仰算法和模式状态。
 extern float mixerStrategyCommand;
 extern bool brakeEnabled;
-void prepareControlMode();
+ControlIntent readControlIntent(const SlaveCommand &parent);
+void latchControlIntent(const ControlIntent &intent);
 bool isStabilizedMode(FlightMode mode);

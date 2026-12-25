@@ -1,7 +1,7 @@
 #if !COFLY_BUILD_HIL
 
 #include "actuators/actuator_flexpwm.h"
-#include "config/flight_config.h"
+#include "actuators/actuator_pwm_limits.h"
 #include <Arduino.h>
 #include <util/atomic.h>
 
@@ -43,7 +43,7 @@ void write(const float (&pulseUs)[5]) {
     ticks[i] = pulseTicks(static_cast<int>(pulseUs[i]), periodTicks);
   }
 
-  // 500 Hz 控制循环只更新影子寄存器。每帧重载时取最后一组脉宽；
+  // 1 kHz 混控任务只更新影子寄存器。每帧重载时取最后一组脉宽；
   // 引脚 2、3 共用一个计数器，须同时提交 VAL3 和 VAL5。
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
     pwm4.MCTRL |= FLEXPWM_MCTRL_CLDOK(pwm4Mask);

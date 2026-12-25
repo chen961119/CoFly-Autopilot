@@ -10,7 +10,7 @@ from tkinter import ttk, font, messagebox
 
 from parameter_view import ParameterConsole
 from parameter_file import SUPPORTED_FILE_VERSIONS
-from station_protocol import MODES, decode_fields
+from station_protocol import MODES, decode_fields, imu_sampled
 from wing_geometry import ORDERS, configuration_ready, aircraft_attitudes, wing_surfaces, project_wing
 from auto_connect import FlightControllerDetector
 from radio_calibration import RadioCalibrationDialog
@@ -454,7 +454,7 @@ class GroundStation(ParameterConsole):
             for button in self.action_buttons:
                 button.configure(state="normal" if idle and self.caps else "disabled")
             selected = self.sensor_tree.selection()
-            supported = {"IMU": self.caps.get("imu") == "BMI088_SPI", "AIRSPEED": self.caps.get("airspeed") == "MS4525",
+            supported = {"IMU": imu_sampled(self.caps), "AIRSPEED": self.caps.get("airspeed") == "MS4525",
                          "ROTATE": self.caps.get("rotate") == "MT6701"}
             self.sensor_buttons["CALIBRATE"].configure(state="normal" if idle and self.caps.get("calibration") == "SUPPORTED" and selected and supported.get(selected[0]) else "disabled")
             self.sensor_buttons["SENSOR_SET"].configure(state="normal" if idle and self.caps.get("sensor_setting") == "SUPPORTED" else "disabled")
@@ -612,7 +612,7 @@ class GroundStation(ParameterConsole):
         if self.sensor_calibration or self.radio_calibration:
             return
         selected = self.sensor_tree.selection()
-        active = {"IMU": self.caps.get("imu") == "BMI088_SPI",
+        active = {"IMU": imu_sampled(self.caps),
                   "AIRSPEED": self.caps.get("airspeed") == "MS4525", "ROTATE": self.caps.get("rotate") == "MT6701"}
         if not selected or not active.get(selected[0], False):
             self.status.set("请选择当前启用且正在采样的传感器")
@@ -744,12 +744,11 @@ class GroundStation(ParameterConsole):
     def _render_sensors(self):
         self.sensor_tree.delete(*self.sensor_tree.get_children())
         for key, name, state in (("IMU", "内置 IMU / 陀螺仪 / 加速度计", self.caps["imu"]),
-                                  ("EXTIMU", "外置 IMU", self.caps["external"]),
                                   ("AIRSPEED", "空速", self.caps["airspeed"]),
                                   ("ROTATE", "构型转角", self.caps["rotate"]),
                                   ("BAROMETER", "气压计", self.caps["barometer"])):
             self.sensor_tree.insert("", "end", iid=key, values=(name, state))
-        self.sensor_note.set("IMU 同时校准陀螺仪和加速度计，约 3 秒，请自行保持水平静止。空速约 2 秒，需无风。MT6701 将当前位置清零。外置 IMU、气压计和传感器设置暂不支持。" if self.caps.get("calibration") == "SUPPORTED" else "当前固件尚未实现传感器校准，请更新固件。")
+        self.sensor_note.set("IMU 同时校准陀螺仪和加速度计，约 3 秒，请自行保持水平静止。空速约 2 秒，需无风。MT6701 将当前位置清零。暂不支持气压计校准和传感器设置。" if self.caps.get("calibration") == "SUPPORTED" else "当前固件尚未实现传感器校准，请更新固件。")
 
     def _render_data(self):
         for key, var in self.metric_vars.items():
@@ -762,7 +761,7 @@ class GroundStation(ParameterConsole):
                 text = "无效"
             elif key.startswith("rc"):
                 text = f"{value:.0f} μs" if value is not None else "— μs"
-            elif key in ("gx", "gy", "gz", "ax", "ay", "az") and self.caps.get("imu") != "BMI088_SPI":
+            elif key in ("gx", "gy", "gz", "ax", "ay", "az") and not imu_sampled(self.caps):
                 text = "—"
             else:
                 text = f"{value:.2f}" if value is not None else "—"

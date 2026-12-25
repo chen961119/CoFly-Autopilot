@@ -1,11 +1,10 @@
 #include "math/units.h"
-#include "control/pitch_indi_controller.h"
+#include "control/pitch_indi/pitch_indi_controller.h"
 #include "math/math_constants.h"
 #include "control/control_output.h"
 #include "parameters/control_parameters.h"
 #include "system/flight_clock.h"
 #include "sensors/sensor_processing.h"
-#include "config/flight_config.h"
 #include "actuators/actuator_pwm_mapping.h"
 using namespace ControlParameters;
 
@@ -20,7 +19,7 @@ using namespace ControlParameters;
 // ref=参考值，cmd=命令，f=滤波，hat=估计，dot=时间导数，prev=上一周期，meas=测量。
 //
 // 本文件的符号与单位：
-//   theta_ref_rad 与全局 att 均为 rad，抬头为正。
+//   theta_ref_rad 与快照中的 att 均为 rad，抬头为正。
 //   全局及内部角速度为 rad/s、角加速度为 rad/s²。
 //   这里 q 是俯仰角速度，不是四元数，也不是动压；r 是机体 Z 轴角速度。
 //   delta_e_*：升降舵偏角，rad，下偏为正，上偏为负。
@@ -53,9 +52,10 @@ void PitchIndiController::prepare(float theta_ref_rad, bool controlModeChanged) 
   theta_ref_prev_rad = theta_ref_rad;
   theta_ref_dot_f_rad_s = 0;
 }
-void PitchIndiController::update(float theta_ref_rad, bool enabled) {
+void PitchIndiController::update(float theta_ref_rad, bool enabled, const ImuFeedback &imu, IndiPitchControlOutput &out) {
   // 1. 未启用时只清空发布结果。模式切换的历史重置由 prepare() 处理。
-  pitchIndiControlOutput = {};
+  const float dt = imu.dt;
+  out = {};
   if (!enabled) return;
   // 2. 两侧分别使用实测角行程。某侧未标定时按该侧的 PWM 行程和旧斜率换算。
   const float pwm_trim_us = actuatorNeutralPwm(pwm_servo3_min_us, pwm_channel3_trim,
@@ -78,7 +78,7 @@ void PitchIndiController::update(float theta_ref_rad, bool enabled) {
     delta_e_cmd_f_prev_rad = 0.0f;
     initialized = true;
   }
-  const float q_f_rad_s = ang_vel_filtered[1];
+  const float q_f_rad_s = imu.ang_vel_filtered[1];
   // 3. 俯仰角目标变化率前馈，单位 rad/s。
   //    对 theta_ref_rad 差分，不是对测量俯仰角差分；dt 为秒。
   //    dt 太小时本次差分置零，目标斜率随后限到 +/-0.1745329252 rad/s。
@@ -116,34 +116,34 @@ void PitchIndiController::update(float theta_ref_rad, bool enabled) {
   // 4. 角度外环：theta_dot_cmd = 3 * (theta_ref-theta) + theta_ref_dot_f。
   //    固定系数 3.0 的单位为 1/s，表示每差 1 rad 给 3 rad/s 的修正；
   //    后一项让控制器主动跟随移动目标。这一环不使用俯仰 PID 的积分或增益。
-  float e_theta_rad = theta_ref_rad - att[1];
+  float e_theta_rad = theta_ref_rad - imu.att[1];
   float theta_dot_cmd_rad_s = e_theta_rad * 3.0f + theta_ref_dot_f_rad_s;
   // 欧拉俯仰角变化率不总等于机体 q。按当前坐标关系：
   //   theta_dot = q*cos(phi) - r*sin(phi)
   // 所以 q_ref=(theta_dot_cmd+r_f*sin(phi))/cos(phi)，r_f 取本周期的 Z 轴反馈。
   // 当前式直接使用 rad 滚转角并除以 cos(phi)，没有最小分母保护。
-  float q_ref_rad_s = (theta_dot_cmd_rad_s + sin(att[0]) *
-      ang_vel_filtered[2]) /cos(att[0]);
+  float q_ref_rad_s = (theta_dot_cmd_rad_s + sin(imu.att[0]) *
+      imu.ang_vel_filtered[2]) /cos(imu.att[0]);
   // 限制机体 q 目标为 +/-2.094395102 rad/s，目标斜率上限为 +/-0.1745329252 rad/s。
   q_ref_rad_s = constrain(q_ref_rad_s, -Units::toRadians(120.0f), Units::toRadians(120.0f));
   // 5. 角速度误差转为角加速度参考：q_dot_ref=K_q*(q_ref-q_f)。
   //    q_dot_ref 表示角加速度参考值，与反馈 q_dot_meas 区分。
   //    K_q 单位 1/s；例如默认 25 时，1 rad/s 的误差要求 25 rad/s^2 的修正。
   float q_dot_ref_rad_s2 = indi_pitch_q_gain * (q_ref_rad_s - q_f_rad_s);
-  pitchIndiControlOutput.q_dot_ref = q_dot_ref_rad_s2;
-  pitchIndiControlOutput.q_ref = q_ref_rad_s;
-  pitchIndiControlOutput.q_f = q_f_rad_s;
-  pitchIndiControlOutput.isValid = true;
+  out.q_dot_ref = q_dot_ref_rad_s2;
+  out.q_ref = q_ref_rad_s;
+  out.q_f = q_f_rad_s;
+  out.isValid = true;
   // 6. INDI 核心：用实测角加速度作为当前响应，求“还差多少舵偏”。
   //    局部增量模型：q_dot_new ~= q_dot_meas + G_qe*(delta_e_new-delta_e_hat)。
   //    反演得到：delta_delta_e = (q_dot_ref-q_dot_meas)/G_qe；代码取其 70%。
-  //    ang_acc[1] 已由传感器层差分、滤波，不是在这里对 q_ref 求导。
+  //    imu.ang_acc[1] 已由传感器层差分、滤波，不是在这里对 q_ref 求导。
   //    delta_e_hat_rad 是舵机模型的实际舵偏估计，不是上次发出的目标舵偏。
   //    例：希望增加正俯仰角加速度、且当前响应不足，误差为正；
   //    默认 G=-113.65，求得负舵偏增量，即升降舵向上修正，方向为抬头。
   //    0.7 是修正幅度系数，不是积分开关，也不是低通截止频率。
   float delta_delta_e_rad =
-  0.7f * (q_dot_ref_rad_s2 - ang_acc[1]) / indi_pitch_effectiveness;
+  0.7f * (q_dot_ref_rad_s2 - imu.ang_acc[1]) / indi_pitch_effectiveness;
   float delta_e_cmd_rad = delta_e_hat_rad + delta_delta_e_rad;
   // 7. 约束舵面命令。先相对“上次最终命令”按 rad/s 限速，
   //    防止反演误差一次生成过大的动作。delta_e_step_max_rad=rad/s*秒，单位 rad。
@@ -212,12 +212,12 @@ void PitchIndiController::update(float theta_ref_rad, bool enabled) {
   // 9. 发布控制过程量。delta_e_cmd 是命令，delta_e_hat 是模型估计，
   //     正常情况下二者会因延迟和舵机响应不同，不应当作同一个量理解。
   // 角速度目标、反馈及角加速度目标已在步骤 5 发布，不再重复保存一份。
-  pitchIndiControlOutput.q_dot_meas = ang_acc[1];
-  pitchIndiControlOutput.delta_e_cmd = delta_e_cmd_rad;
-  pitchIndiControlOutput.delta_e_hat = delta_e_hat_rad;
+  out.q_dot_meas = imu.ang_acc[1];
+  out.delta_e_cmd = delta_e_cmd_rad;
+  out.delta_e_hat = delta_e_hat_rad;
   // 出口取负以统一为抬头正；主/从 mixer 选用时再取负，恢复下偏正的舵面坐标。
   // 不在控制器内量化到整数 us；混控后统一应用 rev、trim 和最终物理 PWM 限幅。
-  pitchIndiControlOutput.indiOutput =
+  out.indiOutput =
       -actuatorPwmToCommand(pwm_cmd_float_us, pwm_channel3_rev,
           pwm_servo3_min_us, pwm_channel3_trim, pwm_servo3_max_us, pwm_channel3_mode);
 }

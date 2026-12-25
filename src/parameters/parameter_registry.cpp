@@ -3,7 +3,8 @@
 #include "parameters/radio_tuning.h"
 #include "parameters/parameter_sd.h"
 #include "config/aircraft_config.h"
-#include "config/flight_config.h"
+#include "actuators/actuator_pwm_limits.h"
+#include "sensors/imu_config.h"
 #include "diagnostics/debug_print.h"
 #include "interaircraft_comm/interaircraft_comm.h"
 #include "parameters/control_parameters.h"
@@ -226,9 +227,6 @@ const FlightParameter *flightParameterTable(size_t &count) {
       {"V_cruise", &V_cruise, 0.1f, 100.0f, "Control",
        "Cruise airspeed for coordinated yaw (m/s)", ParameterStorage::SD,
        ParameterEffect::Immediate},
-      {"integralControlEnabled", &integralControlEnabled,
-       0, 1, "Control", "Roll/pitch/config/airspeed integral: 0 off, 1 on; yaw independent", ParameterStorage::SD,
-       ParameterEffect::Immediate},
       {"airspeed_control_enabled", &airspeed_control_enabled, 0, 1, "Airspeed",
        "Stabilized throttle: 0 passthrough, 1 airspeed PI"},
       {"airspeed_min", &airspeed_min, 0.1f, 30, "Airspeed", "Minimum speed target (m/s); must be below max"},
@@ -272,29 +270,30 @@ const FlightParameter *flightParameterTable(size_t &count) {
       {"aircraft_id", &aircraftIdParameter, 0, COFLY_AIRCRAFT_COUNT, "Aircraft",
        "0 unconfigured; 1 A through 7 G; limited by firmware count", ParameterStorage::EEPROM,
        ParameterEffect::Reboot, false},
-      {"imu_accerrorx_6050", &calAccGyroData.AccErrorX_6050, -6, 6,
-       "IMU Calibration", "AccErrorX_6050", ParameterStorage::EEPROM, ParameterEffect::Immediate,
+      // 旧键名保持 EEPROM 和参数备份兼容。型号由 imu_calibration_model 标识。
+      {"imu_accerrorx_6050", &calAccGyroData.accBias[0], -6, 6,
+       "IMU Calibration", "Acc X bias", ParameterStorage::EEPROM, ParameterEffect::Immediate,
        false},
-      {"imu_accerrory_6050", &calAccGyroData.AccErrorY_6050, -6, 6,
-       "IMU Calibration", "AccErrorY_6050", ParameterStorage::EEPROM, ParameterEffect::Immediate,
+      {"imu_accerrory_6050", &calAccGyroData.accBias[1], -6, 6,
+       "IMU Calibration", "Acc Y bias", ParameterStorage::EEPROM, ParameterEffect::Immediate,
        false},
-      {"imu_accerrorz_6050", &calAccGyroData.AccErrorZ_6050, -6, 6,
-       "IMU Calibration", "AccErrorZ_6050", ParameterStorage::EEPROM, ParameterEffect::Immediate,
+      {"imu_accerrorz_6050", &calAccGyroData.accBias[2], -6, 6,
+       "IMU Calibration", "Acc Z bias", ParameterStorage::EEPROM, ParameterEffect::Immediate,
        false},
-      {"imu_gyroerrorx_6050", &calAccGyroData.GyroErrorX_6050,
-       -2000, 2000, "IMU Calibration", "GyroErrorX_6050", ParameterStorage::EEPROM,
+      {"imu_gyroerrorx_6050", &calAccGyroData.gyroBias[0],
+       -2000, 2000, "IMU Calibration", "Gyro X bias", ParameterStorage::EEPROM,
        ParameterEffect::Immediate, false},
-      {"imu_gyroerrory_6050", &calAccGyroData.GyroErrorY_6050,
-       -2000, 2000, "IMU Calibration", "GyroErrorY_6050", ParameterStorage::EEPROM,
+      {"imu_gyroerrory_6050", &calAccGyroData.gyroBias[1],
+       -2000, 2000, "IMU Calibration", "Gyro Y bias", ParameterStorage::EEPROM,
        ParameterEffect::Immediate, false},
-      {"imu_gyroerrorz_6050", &calAccGyroData.GyroErrorZ_6050,
-       -2000, 2000, "IMU Calibration", "GyroErrorZ_6050", ParameterStorage::EEPROM,
+      {"imu_gyroerrorz_6050", &calAccGyroData.gyroBias[2],
+       -2000, 2000, "IMU Calibration", "Gyro Z bias", ParameterStorage::EEPROM,
        ParameterEffect::Immediate, false},
       {"imu_calibration_valid", &imuCalibrationValidParameter, 0,
        1, "IMU Calibration", "Calibration validity flag", ParameterStorage::EEPROM,
        ParameterEffect::Immediate, true},
-      {"imu_calibration_model", &imuCalibrationModelParameter, 1,
-       1, "IMU Calibration", "BMI088 rotated frame schema 1", ParameterStorage::EEPROM,
+      {"imu_calibration_model", &imuCalibrationModelParameter, Imu::calibrationModel,
+       Imu::calibrationModel, "IMU Calibration", "IMU calibration model", ParameterStorage::EEPROM,
        ParameterEffect::Immediate, true},
       {"imu_calibration_crc",
        &imuCalibrationChecksumParameter, INT32_MIN, INT32_MAX, "IMU Calibration",

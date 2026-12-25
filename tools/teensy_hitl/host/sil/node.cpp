@@ -7,6 +7,7 @@
 #include "interface/human_interface.h"
 #include "parameters/parameter_registry.h"
 #include "parameters/parameter_sd.h"
+#include "system/flight_clock.h"
 #include "radio_comm/radio_comm.h"
 #include <optional>
 
@@ -46,6 +47,7 @@ SIL_API int sil_init(int id,int count){
 }
 SIL_API Stream *sil_port(int side){return side==0?&Serial3:&Serial5;}
 SIL_API void sil_link(int side,Stream *peer){sil_port(side)->peer=peer;}
+SIL_API uint32_t sil_mixer_time_us(){return uint32_t(current_time);}
 SIL_API uint32_t sil_cycles(){return session->computationCount();}
 
 // No request means poll a deferred QUIESCE, VERIFY or RUN.

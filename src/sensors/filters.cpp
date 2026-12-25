@@ -1,6 +1,5 @@
 #include "math/units.h"
 #include "sensors/filters.h"
-#include "config/flight_config.h"
 #include "sensors/sensor_processing.h"
 #include "sensors/imu_internal.h"
 #include "math/math_utils.h"
@@ -43,17 +42,17 @@ void PX4LowPassFilter2p::reset(float sample) {
 }
 
 // 各机在本地采样频率下生成所有控制器共用的角速度反馈。
-void initializeControlFilters() {
+void initializeControlFilters(float hz) {
   constexpr float feedbackCutoffHz = 40.0f;
   for (auto &lowpass : gyroLowpass) {
-    lowpass.set_cutoff_frequency(CONTROL_LOOP_RATE_HZ, feedbackCutoffHz);
+    lowpass.set_cutoff_frequency(hz, feedbackCutoffHz);
     lowpass.reset(0.0f);
   }
   for (float &value : ang_vel_filtered) value = 0.0f;
-  initializeAngularAccelerationFilters();
+  initializeAngularAccelerationFilters(hz);
 }
 
-// 每次传感器测量发布时推进一次，控制器仅读取结果，不重复推进滤波状态。
+// 每个陀螺仪样本推进一次，控制器仅读取结果，不重复推进滤波状态。
 void updateAngularVelocityFilters() {
   for (unsigned int axis = 0; axis < 3; ++axis) {
     ang_vel_filtered[axis] = gyroLowpass[axis].apply(ang_vel[axis]);
@@ -67,14 +66,11 @@ float att[3] = {};
 
 float quat[4] = {1.0f, 0.0f, 0.0f, 0.0f}; // W/X/Y/Z，初始机体水平。
 
-
-// 内置 IMU 使用六轴 Madgwick 姿态融合；外置 IMU 直接提供姿态。
+// 用当前 IMU 的六轴测量值更新姿态。
 void Madgwick() {
-#if defined INTIMU && !defined EXTIMU
-  Madgwick6DOF(Units::toDegrees(GyroX_6050), Units::toDegrees(GyroY_6050), Units::toDegrees(GyroZ_6050),
-               Units::gravityUnits(AccX_6050), Units::gravityUnits(AccY_6050),
-               Units::gravityUnits(AccZ_6050), dt);
-#endif
+  Madgwick6DOF(Units::toDegrees(imuGyro[0]), Units::toDegrees(imuGyro[1]), Units::toDegrees(imuGyro[2]),
+               Units::gravityUnits(imuAccel[0]), Units::gravityUnits(imuAccel[1]),
+               Units::gravityUnits(imuAccel[2]), dt);
 }
 
 // 六轴姿态融合，加速度计修正姿态，陀螺仪积分预测姿态。

@@ -12,7 +12,7 @@ struct LinkEvidence {
   const void *object=nullptr; LinkKind kind=LinkKind::Command; uint8_t side=0;
   bool txPermit=false,rxPermit=false,txDone=false,txSent=false;
   uint16_t rxFrames=0,rxReadBytes=0,txBytes=0,rxBytes=0;
-  uint32_t txHash=0,rxHash=0,nextDue=0;
+  uint32_t txHash=0,rxHash=0;
 };
 struct Evidence {
   uint8_t doneMask=0,txMask=0,rxMask=0;SerialFault fault=SerialFault::None;
@@ -22,7 +22,6 @@ void serialClearAll(); bool serialRegister(LinkKind,const void*,uint8_t side);
 void serialBeginStep(); void serialDisarm();
 void serialArmRx(LinkKind,uint8_t mask); void serialArmTx(LinkKind,uint8_t mask);
 bool serialTxAllowed(LinkKind,const void*);
-void serialNotDue(LinkKind,const void*,uint32_t nextDue);
 void serialSubmitted(LinkKind,const void*,const uint8_t*,size_t length,size_t submitted);
 bool serialRxAllowed(LinkKind,const void*);
 bool serialReadByte(LinkKind,const void*);

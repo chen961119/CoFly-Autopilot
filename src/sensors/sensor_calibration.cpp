@@ -1,7 +1,8 @@
 #include "sensors/sensor_calibration.h"
-#include "config/flight_config.h"
+#include "sensors/imu_sampling.h"
 #include "parameters/parameter_service.h"
 #include "system/flight_lock.h"
+#include "system/flight_tasks.h"
 #include "system/device_reboot.h"
 #include "system/rtos_sync.h"
 #include <Arduino.h>
@@ -17,7 +18,8 @@ uint32_t startedAt = 0, sampledAt = 0;
 unsigned samples = 0;
 double sums[6]{}, pressureSquares = 0;
 float result[6]{};
-constexpr unsigned IMU_SAMPLES = 12000, AIRSPEED_SAMPLES = 100;
+// 1500 次 2 ms 调度约 3 s，每次读取数量由传感器总线决定。
+constexpr unsigned IMU_SAMPLES = 1500 * Imu::calibrationReadsPerPoll, AIRSPEED_SAMPLES = 100;
 bool finiteValue(float value) {
   uint32_t bits;
   memcpy(&bits, &value, sizeof(bits));
@@ -45,6 +47,9 @@ const char *beginJob(Job kind, bool fromButton = false) {
   phase = kind;
   buttonJob = fromButton;
   safeOutputApplied = false;
+#if !COFLY_BUILD_HIL
+  requestLockedOutput();
+#endif
   samples = 0;
   memset(sums, 0, sizeof(sums));
   pressureSquares = 0;
@@ -66,22 +71,18 @@ SensorCalibrationSnapshot sensorCalibrationSnapshot() {
 const char *startSensorCalibration(const char *sensor) {
   if (!strcmp(sensor, "AIRSPEED")) return beginJob(Job::Airspeed);
   if (!strcmp(sensor, "ROTATE")) return beginJob(Job::Rotate);
-#if defined(INTIMU) && defined(USE_MPU6050_I2C)
   if (!strcmp(sensor, "IMU") || !strcmp(sensor, "GYRO") || !strcmp(sensor, "ACCEL"))
     return beginJob(Job::Imu);
-#endif
   return "UNSUPPORTED_SENSOR";
 }
 
 void requestButtonImuCalibration() {
   TaskCriticalSection guard;
   setFlightLocked(true);
-#if defined(INTIMU) && defined(USE_MPU6050_I2C)
   if (!beginJob(Job::Imu, true)) {
-    constexpr char notice[] = "BMI088 calibration started; keep level and still\n";
+    constexpr char notice[] = "IMU calibration started; keep level and still\n";
     queueUsbDiagnosticOutput(notice, sizeof(notice) - 1);
   }
-#endif
 }
 
 void acknowledgeCalibrationLock() {
@@ -114,11 +115,11 @@ void pollSensorCalibration(bool imuOwner) {
   if (kind == Job::Imu) {
     // Button and GCS share one raw average. The operator keeps the aircraft level and still.
     float values[6]{};
-    for (unsigned n = 0; n < 8 && samples < IMU_SAMPLES; ++n) {
-      if (!readBmi088CalibrationSample(values)) { finish("SENSOR_INVALID"); return; }
+    for (unsigned n = 0; n < Imu::calibrationReadsPerPoll && samples < IMU_SAMPLES; ++n) {
+      if (!readImuCalibrationSample(values)) { finish("SENSOR_INVALID"); return; }
       for (unsigned i = 0; i < 6; ++i) sums[i] += values[i];
       ++samples;
-      if (n < 7) delayMicroseconds(100);
+      if (n + 1 < Imu::calibrationReadsPerPoll) delayMicroseconds(100);
     }
     TaskCriticalSection guard;
     job.progress = samples * 100u / IMU_SAMPLES;

@@ -14,18 +14,16 @@
 
 | 原变量或字段 | 现变量或字段 | 原单位 → 新单位 | 实施方式与验证 |
 | --- | --- | --- | --- |
-| `att[3]` | 同名 | deg → rad | 内置 Madgwick、外置四元数解算的三角函数结果直接发布；C、S |
+| `att[3]` | 同名 | deg → rad | Madgwick 解算的三角函数结果直接发布；C、S |
 | `att_B[3]`～`att_G[3]` | 同名 | deg → rad | 状态帧解码时乘 R；发送前转回线上单位；C |
 | `ang_vel[3]`、`ang_vel_filtered[3]` | 同名 | deg/s → rad/s | 采样源已转换，统一发布和线性滤波沿用新单位；C、S |
 | `ang_vel_B[3]`～`ang_vel_G[3]` | 同名 | deg/s → rad/s | 仅协议实际传输的 X 轴转换；Y/Z 仍为 0；C |
 | `ang_acc[3]` | 同名 | deg/s² → rad/s² | 原差分、滤波、限幅数值在原单位计算，发布乘 R；S |
-| `acc[3]` | 同名 | 内置 g；外置 m/s² → 统一 m/s² | 内置乘 g₀；外置原本已是 m/s²，保持设备原有 9.8 换算尺度，不再乘 g₀；S |
+| `acc[3]` | 同名 | g → m/s² | 乘 g₀；S |
 | `AccX/Y/Z_6050` | 同名 | g → m/s² | BMI088、ICM42688、MPU6050 三条读数路径分别在写全局值前转换；S |
 | `GyroX/Y/Z_6050` | 同名 | deg/s → rad/s | 三条内置采样路径分别乘 R；S |
 | `AccX/Y/Z_prev_6050` | 同名 | g → m/s² | 随 MPU6050 全局当前样本保存同单位历史；S |
 | `GyroX/Y/Z_prev_6050` | 同名 | deg/s → rad/s | 随 MPU6050 全局当前样本保存同单位历史；S |
-| `Gyro_X/Y/Z_EXT` | 同名 | deg/s → rad/s | 外置 0x52 帧解码后乘 R；S |
-| `Acc_X/Y/Z_EXT` | 同名 | m/s² → m/s² | 原先已为 SI，不重复缩放；S |
 | `gyroX/Y/Z_filt_prev` | 同名 | deg/s → rad/s | 差分历史存 SI，取出时还原原计算单位；S |
 | 文件级 `AccErrorX/Y/Z_6050` | 同名 | g → m/s² | 未参与当前采样的历史零偏初值也换算；静态检查 |
 | 文件级 `GyroErrorX/Y/Z_6050` | 同名 | deg/s → rad/s | 未参与当前采样的历史零偏初值也换算；静态检查 |
@@ -61,12 +59,11 @@
 | `sensors/sensor_processing.cpp::getBMI088data` | 保留旋转轴映射与标定值，减零偏后转换全局加速度/角速度 | S：120 组正负寄存器读数及非零零偏；B |
 | `getICM42688data` | 六轴寄存器换算后写 SI 全局值 | S：120 组寄存器读数；B |
 | `getIMUdata` | 原 g、deg/s 标定参数读入时转换；当前样本和历史保存 SI；原低通系数不变 | S：120 次连续采样；B |
-| `getIMUdata_EXT` | 0x52 角速度转换，0x59 姿态直接发布弧度；0x51 加速度不重复转换 | S：正负三轴与非平凡四元数帧；B |
 | `getairdata` | 校验和仍针对原始候选帧，发布 `aoa/aos` 后转换 | S：真实打包字段及校验和；B |
 | `getRotateSensor1` | MT6701 绝对角、相对角转换后发布 | S：0、5、180、350、359.9° 与 350° 零点，包含跨零边界；B |
 | `ResetRotateSensor` | 新 SI 原始角保存为旧度制标定参数前转回度 | A：明确检查持久化调用处转换；B |
-| `getAngularACC` | 差分历史存 SI；原局部差分、滤波及 ±3000 deg/s² 限幅不变；输出转 SI | S：400 周期，内外置两种数据源，包含 20ms 无效间隔重建历史；B |
-| `updateSensorMeasurements` | 将已转换的内外置采样值发布为 SI，保留轴符号、优先级 | S：内外置两次独立编译；B |
+| `getAngularACC` | 差分历史存 SI；原局部差分、滤波及 ±3000 deg/s² 限幅不变；输出转 SI | S：400 周期，包含 20ms 无效间隔重建历史；B |
+| `updateSensorMeasurements` | 将已转换的板载采样值发布为 SI，保留轴符号 | S：板载采样；B |
 | `getbarodata` 与气压初值 | 摄氏转开尔文；hPa 初值转 Pa | S：20°C→293.15K，101325Pa、123m 保持；A：初值；B（默认未启用，S 单独启用分支） |
 | `sensors/filters.cpp::Madgwick` | SI 全局输入转回原算法局部输入单位，保留算法常数及局部值约定 | S：内置采样路径；A：输入契约；B |
 | `Madgwick6DOF` | 四元数解算的姿态直接发布 rad，去掉输出转度系数 | C：200 周期的四元数和三轴姿态对照；B |
@@ -77,7 +74,7 @@
 | `master_controller.cpp` | SI 物理目标在传入现有控制器前转原单位 | C：实际完整主机入口，PID/INDI 切换；B |
 | `slave_controller.cpp` | 从机俯仰目标在 reset/update 输入边界转度 | C：实际完整从机入口；B |
 | `manual_controller.cpp` | 手动模式保持归一化直通；增稳时被记录的未启用手动结果也保持原数值尺度 | C：两种模式四个发布字段对照；B |
-| `roll_pid_controller.cpp`（现拆为 [等效控制器](../src/control/equivalent_roll_pid_controller.cpp) 和 [单路 PID](../src/control/roll_pid.cpp)） | 全部本机/编队反馈读入转原单位；等效滚转角仅发布时转 SI | C：五种构型、积分开关、使能与模式切换；B |
+| `roll_pid_controller.cpp`（现拆为 [等效控制器](../src/control/equivalent_roll/equivalent_roll_controller.cpp) 和 [单路 PID](../src/control/roll_common/roll_pid.cpp)） | 全部本机/编队反馈读入转原单位；等效滚转角仅发布时转 SI | C：五种构型、积分开关、使能与模式切换；B |
 | `pitch_pid_controller.cpp` | 姿态、角速度反馈读入转原单位，原私有历史及 PID 计算不变 | C：900 周期对照；B |
 | `yaw_rate_pid_controller.cpp` | Z 轴滤波角速度读入转原单位，协调转弯公式不变 | C：900 周期对照；B |
 | `roll_damping_controller.cpp` | 滚转角速度读入转原单位，阻尼系数不变 | C：900 周期对照；B |
@@ -88,7 +85,7 @@
 | `interaircraft_comm.cpp::setCommandLink/getCommandLink` | SI 俯仰目标与原 0.1° 定点字段互转，输入合法范围同步转 rad | C：三个槽位、正负角及实际帧编解码；B |
 | `getSensorLink/setSensorLink` | SI 姿态/滚转角速度与原 0.1°、0.1°/s 字段互转 | C：左右链路、B～G 六种身份、全部槽位；B |
 | `telemetry/telemetry.cpp` | 全局遥测缓存保留 rad，只在打包线上值时转回度 | C：实际 19 字节帧与八个定点字段；B |
-| `ground_station_service.cpp` | DATA/CONFIG 的姿态、角速度和相对角在输出边界转回原显示单位；内置加速度回到旧 GCS 的 g，外置保持旧 m/s² | A：各字段边界契约；B；未连接真实地面站作 UI 实测 |
+| `ground_station_service.cpp` | DATA/CONFIG 的姿态、角速度和相对角在输出边界转回原显示单位；加速度转回地面站使用的 g | A：各字段边界契约；B；未连接真实地面站作 UI 实测 |
 | `interface/human_interface.cpp` | 三轴姿态和相对角送 OLED 度符号前转度 | A：四个显示入口；B；未上板观察 OLED |
 | `diagnostics/debug_print.cpp` | 构型字段改名、打印 rad 与六位小数；等效滚转全局字段改名 | A：格式、字段与单位一致；B |
 | `logging/logger.cpp` | 跟随全局字段改名、直接记录 SI；时间/PWM 列原样保留 | A：字段清单与单一表头/数据写入路径；B；未写真实 SD 卡 |
@@ -117,8 +114,7 @@ git diff --check
 | --- | --- |
 | 1 / 3 / 4 / 5 / 7 机控制、主从入口、mixer、目标、姿态和通信对照 | 每种 79,948 个数值，全部 PASS；每种最大绝对差 0.000184（转回基线各自单位后统计） |
 | 内置采样、校准、滤波/差分、温度、转角和姿态包装入口 | 6,139 个数值，PASS；最大绝对差 0.000001 |
-| 外置采样及同一组边界测试 | 6,139 个数值，PASS；最大绝对差 0.03290392 deg/s²，发生在角加速度差分，约 0.00057427 rad/s² |
-| 数值对照总计 | 412,018 个数值，全部在上述容差内 |
+| 以上保留项目小计 | 405,879 个数值，全部在上述容差内 |
 | 保留范围检查 | 35 个源码/头文件保持不变，PASS |
 | 控制器声明、形参名和数值常量检查 | PASS |
 | 全局字段、CSV、GCS/OLED、标定存储与旧分配模型边界检查 | PASS |
@@ -135,12 +131,12 @@ git diff --check
 - 度制仍可出现在控制器局部变量、私有状态、参数和协议编码/显示边界，这是本次限定范围所需。已迁移的全局物理状态不再使用度制后缀。
 - `relativeAngle_offset`、`calAccGyroData`、`appliedImuCalibration` 属于原有持久化标定参数，存储值、校验和算法、范围和参数键保持不变。
 - 命令帧仍为 40 字节，状态帧仍为 34 字节，遥测帧仍为 19 字节；没有把线上度制数值直接解释为弧度。
-- 现有地面站和 OLED 的角度显示尺度保持不变。旧 GCS 加速度本身有内置 g / 外置 m/s² 的历史差别，本次只统一固件全局物理状态，不改变旧客户端协议。
+- 现有地面站和 OLED 的角度显示尺度保持不变。固件内部加速度使用 m/s²，地面站的加速度字段使用 g。
 - 新日志的同名 `att/ang_vel/ang_acc/acc` 列语义已经变为 SI；日志不包含单位版本列，历史日志的单位需结合来源固件确认。INDI、构型及等效滚转字段列名随成员一起更新。`current_time` 仍为 μs，`dt` 仍为 s，`ActuatorOutput` 仍为 μs。
 
 ## 5. 精确修改行清单
 
-下方清单以最终差异逐块生成。每项列出新文件位置、旧行号和该块变更的实际行数；验证方式以上一节对应文件/函数为准。只有注释、包含头文件或文档的块使用 A/B，不将它们描述为硬件实测。
+下方清单沿用迁移时的编号，已移除的接口不再列出。每项列出新文件位置、旧行号和该块变更的实际行数；验证方式以上一节对应文件/函数为准。只有注释、包含头文件或文档的块使用 A/B，不将它们描述为硬件实测。
 
 | 编号 | 文件 | 新起始行 | 旧起始行 | 删除/新增行数 | 所属位置（Git 上下文） |
 | --- | --- | --- | --- | --- | --- |
@@ -170,16 +166,16 @@ git diff --check
 | 24 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 79 | 78 | -4 / +4 | `void generateSlaveCommand() {` |
 | 25 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 84 | 83 | -6 / +6 | `void generateSlaveCommand() {` |
 | 26 | [src/control/command_generation.h](../src/control/command_generation.h) | 7 | 7 | -1 / +1 | `extern SlaveCommand slaveCommands[CONTROL_AIRCRAFT_SLOTS];` |
-| 27 | [src/control/configuration_controller.cpp](../src/control/configuration_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 28 | [src/control/configuration_controller.cpp](../src/control/configuration_controller.cpp) | 15 | 14 | -12 / +12 | `void ConfigurationController::update(const float (&targets)[6]) {` |
-| 29 | [src/control/configuration_controller.cpp](../src/control/configuration_controller.cpp) | 31 | 30 | -1 / +1 | `void ConfigurationController::update(const float (&targets)[6]) {` |
-| 30 | [src/control/configuration_controller.cpp](../src/control/configuration_controller.cpp) | 33 | 32 | -11 / +11 | `void ConfigurationController::update(const float (&targets)[6]) {` |
-| 31 | [src/control/configuration_controller.cpp](../src/control/configuration_controller.cpp) | 57 | 56 | -1 / +1 | `void ConfigurationController::update(const float (&targets)[6]) {` |
-| 32 | [src/control/configuration_controller.cpp](../src/control/configuration_controller.cpp) | 66 | 65 | -1 / +1 | `void ConfigurationController::update(const float (&targets)[6]) {` |
-| 33 | [src/control/configuration_controller.cpp](../src/control/configuration_controller.cpp) | 75 | 74 | -1 / +1 | `void ConfigurationController::update(const float (&targets)[6]) {` |
-| 34 | [src/control/configuration_controller.cpp](../src/control/configuration_controller.cpp) | 84 | 83 | -1 / +1 | `void ConfigurationController::update(const float (&targets)[6]) {` |
-| 35 | [src/control/configuration_controller.cpp](../src/control/configuration_controller.cpp) | 93 | 92 | -1 / +1 | `void ConfigurationController::update(const float (&targets)[6]) {` |
-| 36 | [src/control/configuration_controller.cpp](../src/control/configuration_controller.cpp) | 102 | 101 | -1 / +1 | `void ConfigurationController::update(const float (&targets)[6]) {` |
+| 27 | [src/control/configuration_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 28 | [src/control/configuration_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 15 | 14 | -12 / +12 | `void ConfigurationController::update(const float (&targets)[6]) {` |
+| 29 | [src/control/configuration_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 31 | 30 | -1 / +1 | `void ConfigurationController::update(const float (&targets)[6]) {` |
+| 30 | [src/control/configuration_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 33 | 32 | -11 / +11 | `void ConfigurationController::update(const float (&targets)[6]) {` |
+| 31 | [src/control/configuration_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 57 | 56 | -1 / +1 | `void ConfigurationController::update(const float (&targets)[6]) {` |
+| 32 | [src/control/configuration_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 66 | 65 | -1 / +1 | `void ConfigurationController::update(const float (&targets)[6]) {` |
+| 33 | [src/control/configuration_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 75 | 74 | -1 / +1 | `void ConfigurationController::update(const float (&targets)[6]) {` |
+| 34 | [src/control/configuration_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 84 | 83 | -1 / +1 | `void ConfigurationController::update(const float (&targets)[6]) {` |
+| 35 | [src/control/configuration_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 93 | 92 | -1 / +1 | `void ConfigurationController::update(const float (&targets)[6]) {` |
+| 36 | [src/control/configuration_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 102 | 101 | -1 / +1 | `void ConfigurationController::update(const float (&targets)[6]) {` |
 | 37 | `src/control/control_allocation.cpp` | 1 | 0 | -0 / +1 | `文件级声明/注释` |
 | 38 | `src/control/control_allocation.cpp` | 105 | 104 | -4 / +4 | `void initializeRotationMatrices(Matrix3f& Eab, Matrix3f& Eac, Matrix3f& Ebd, Mat` |
 | 39 | `src/control/control_allocation.cpp` | 437 | 436 | -1 / +1 | `void getpinvBplusmini() {` |
@@ -203,40 +199,40 @@ git diff --check
 | 57 | [src/control/master_controller.cpp](../src/control/master_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
 | 58 | [src/control/master_controller.cpp](../src/control/master_controller.cpp) | 22 | 21 | -2 / +2 | `void runMasterController()` |
 | 59 | [src/control/master_controller.cpp](../src/control/master_controller.cpp) | 25 | 24 | -2 / +2 | `void runMasterController()` |
-| 60 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 61 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi_controller.cpp) | 22 | 21 | -2 / +2 | `using namespace ControlParameters;` |
-| 62 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi_controller.cpp) | 73 | 72 | -1 / +1 | `void PitchIndiController::update(float theta_ref_deg, bool enabled) {` |
-| 63 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi_controller.cpp) | 85 | 84 | -1 / +1 | `void PitchIndiController::update(float theta_ref_deg, bool enabled) {` |
-| 64 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi_controller.cpp) | 123 | 122 | -1 / +1 | `void PitchIndiController::update(float theta_ref_deg, bool enabled) {` |
-| 65 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi_controller.cpp) | 129 | 128 | -2 / +2 | `void PitchIndiController::update(float theta_ref_deg, bool enabled) {` |
-| 66 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi_controller.cpp) | 137 | 136 | -3 / +3 | `void PitchIndiController::update(float theta_ref_deg, bool enabled) {` |
-| 67 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi_controller.cpp) | 150 | 149 | -1 / +1 | `void PitchIndiController::update(float theta_ref_deg, bool enabled) {` |
-| 68 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi_controller.cpp) | 219 | 218 | -3 / +3 | `void PitchIndiController::update(float theta_ref_deg, bool enabled) {` |
-| 69 | [src/control/pitch_pid_controller.cpp](../src/control/pitch_pid_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 70 | [src/control/pitch_pid_controller.cpp](../src/control/pitch_pid_controller.cpp) | 21 | 20 | -1 / +1 | `void PitchPidController::update(float pitchTarget, bool enabled) {` |
-| 71 | [src/control/pitch_pid_controller.cpp](../src/control/pitch_pid_controller.cpp) | 30 | 29 | -1 / +1 | `void PitchPidController::update(float pitchTarget, bool enabled) {` |
-| 72 | [src/control/pitch_pid_controller.cpp](../src/control/pitch_pid_controller.cpp) | 35 | 34 | -2 / +2 | `void PitchPidController::update(float pitchTarget, bool enabled) {` |
-| 73 | [src/control/pitch_pid_controller.cpp](../src/control/pitch_pid_controller.cpp) | 39 | 38 | -1 / +1 | `void PitchPidController::update(float pitchTarget, bool enabled) {` |
-| 74 | [src/control/pitch_pid_controller.cpp](../src/control/pitch_pid_controller.cpp) | 58 | 57 | -1 / +1 | `void PitchPidController::update(float pitchTarget, bool enabled) {` |
-| 75 | [src/control/roll_damping_controller.cpp](../src/control/roll_damping_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 76 | [src/control/roll_damping_controller.cpp](../src/control/roll_damping_controller.cpp) | 10 | 9 | -1 / +1 | `void RollDampingController::update() const {` |
-| 77 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 78 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 21 | 20 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 79 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 26 | 25 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 80 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 31 | 30 | -7 / +7 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 81 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 74 | 73 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 82 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 84 | 83 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 83 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 90 | 89 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 84 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 94 | 93 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 85 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 98 | 97 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 86 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 102 | 101 | -2 / +2 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 87 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 159 | 158 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 88 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll_pid_controller.cpp) | 161 | 160 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 60 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi/pitch_indi_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 61 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi/pitch_indi_controller.cpp) | 22 | 21 | -2 / +2 | `using namespace ControlParameters;` |
+| 62 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi/pitch_indi_controller.cpp) | 73 | 72 | -1 / +1 | `void PitchIndiController::update(float theta_ref_deg, bool enabled) {` |
+| 63 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi/pitch_indi_controller.cpp) | 85 | 84 | -1 / +1 | `void PitchIndiController::update(float theta_ref_deg, bool enabled) {` |
+| 64 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi/pitch_indi_controller.cpp) | 123 | 122 | -1 / +1 | `void PitchIndiController::update(float theta_ref_deg, bool enabled) {` |
+| 65 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi/pitch_indi_controller.cpp) | 129 | 128 | -2 / +2 | `void PitchIndiController::update(float theta_ref_deg, bool enabled) {` |
+| 66 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi/pitch_indi_controller.cpp) | 137 | 136 | -3 / +3 | `void PitchIndiController::update(float theta_ref_deg, bool enabled) {` |
+| 67 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi/pitch_indi_controller.cpp) | 150 | 149 | -1 / +1 | `void PitchIndiController::update(float theta_ref_deg, bool enabled) {` |
+| 68 | [src/control/pitch_indi_controller.cpp](../src/control/pitch_indi/pitch_indi_controller.cpp) | 219 | 218 | -3 / +3 | `void PitchIndiController::update(float theta_ref_deg, bool enabled) {` |
+| 69 | [src/control/pitch_pid_controller.cpp](../src/control/pitch_pid/pitch_pid_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 70 | [src/control/pitch_pid_controller.cpp](../src/control/pitch_pid/pitch_pid_controller.cpp) | 21 | 20 | -1 / +1 | `void PitchPidController::update(float pitchTarget, bool enabled) {` |
+| 71 | [src/control/pitch_pid_controller.cpp](../src/control/pitch_pid/pitch_pid_controller.cpp) | 30 | 29 | -1 / +1 | `void PitchPidController::update(float pitchTarget, bool enabled) {` |
+| 72 | [src/control/pitch_pid_controller.cpp](../src/control/pitch_pid/pitch_pid_controller.cpp) | 35 | 34 | -2 / +2 | `void PitchPidController::update(float pitchTarget, bool enabled) {` |
+| 73 | [src/control/pitch_pid_controller.cpp](../src/control/pitch_pid/pitch_pid_controller.cpp) | 39 | 38 | -1 / +1 | `void PitchPidController::update(float pitchTarget, bool enabled) {` |
+| 74 | [src/control/pitch_pid_controller.cpp](../src/control/pitch_pid/pitch_pid_controller.cpp) | 58 | 57 | -1 / +1 | `void PitchPidController::update(float pitchTarget, bool enabled) {` |
+| 75 | [src/control/roll_damping_controller.cpp](../src/control/roll_damping/roll_damping_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 76 | [src/control/roll_damping_controller.cpp](../src/control/roll_damping/roll_damping_controller.cpp) | 10 | 9 | -1 / +1 | `void RollDampingController::update() const {` |
+| 77 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 78 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 21 | 20 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 79 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 26 | 25 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 80 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 31 | 30 | -7 / +7 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 81 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 74 | 73 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 82 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 84 | 83 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 83 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 90 | 89 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 84 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 94 | 93 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 85 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 98 | 97 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 86 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 102 | 101 | -2 / +2 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 87 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 159 | 158 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
+| 88 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 161 | 160 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
 | 89 | [src/control/slave_controller.cpp](../src/control/slave_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
 | 90 | [src/control/slave_controller.cpp](../src/control/slave_controller.cpp) | 13 | 12 | -1 / +1 | `void runSlaveController() {` |
 | 91 | [src/control/slave_controller.cpp](../src/control/slave_controller.cpp) | 19 | 18 | -2 / +2 | `void runSlaveController() {` |
-| 92 | [src/control/yaw_rate_pid_controller.cpp](../src/control/yaw_rate_pid_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 93 | [src/control/yaw_rate_pid_controller.cpp](../src/control/yaw_rate_pid_controller.cpp) | 26 | 25 | -1 / +1 | `void YawRatePidController::update(float yawRateTarget, float rollTarget, float p` |
+| 92 | [src/control/yaw_rate_pid_controller.cpp](../src/control/yaw_rate_pid/yaw_rate_pid_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 93 | [src/control/yaw_rate_pid_controller.cpp](../src/control/yaw_rate_pid/yaw_rate_pid_controller.cpp) | 26 | 25 | -1 / +1 | `void YawRatePidController::update(float yawRateTarget, float rollTarget, float p` |
 | 94 | [src/diagnostics/debug_print.cpp](../src/diagnostics/debug_print.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
 | 95 | [src/diagnostics/debug_print.cpp](../src/diagnostics/debug_print.cpp) | 37 | 36 | -1 / +1 | `void printControlMode(int enabled) {` |
 | 96 | [src/diagnostics/debug_print.cpp](../src/diagnostics/debug_print.cpp) | 43 | 42 | -1 / +1 | `void printControlMode(int enabled) {` |
@@ -284,9 +280,6 @@ git diff --check
 | 138 | [src/sensors/sensor_processing.cpp](../src/sensors/sensor_processing.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
 | 139 | [src/sensors/sensor_processing.cpp](../src/sensors/sensor_processing.cpp) | 23 | 22 | -1 / +1 | `Adafruit_BMP280 bmp(&BMP280_I2C);` |
 | 140 | [src/sensors/sensor_processing.cpp](../src/sensors/sensor_processing.cpp) | 128 | 127 | -1 / +1 | `const float inv_gyr_lsb = 1.0f / 16.384f;` |
-| 141 | [src/sensors/sensor_processing.cpp](../src/sensors/sensor_processing.cpp) | 165 | 164 | -2 / +1 | `void getIMUdata_EXT() {` |
-| 142 | [src/sensors/sensor_processing.cpp](../src/sensors/sensor_processing.cpp) | 167 | 167 | -4 / +2 | `void getIMUdata_EXT() {` |
-| 143 | [src/sensors/sensor_processing.cpp](../src/sensors/sensor_processing.cpp) | 173 | 175 | -3 / +3 | `void getIMUdata_EXT() {` |
 | 144 | [src/sensors/sensor_processing.cpp](../src/sensors/sensor_processing.cpp) | 297 | 299 | -1 / +1 | `void Strain_read_all() {` |
 | 145 | [src/sensors/sensor_processing.cpp](../src/sensors/sensor_processing.cpp) | 321 | 323 | -3 / +3 | `void getICM42688data() {` |
 | 146 | [src/sensors/sensor_processing.cpp](../src/sensors/sensor_processing.cpp) | 325 | 327 | -3 / +3 | `void getICM42688data() {` |

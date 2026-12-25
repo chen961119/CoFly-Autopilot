@@ -28,7 +28,6 @@ inline GdbUsbSerial gdbUsbSerial;
 #define LeftLinkSerial Serial3
 #define RightLinkSerial Serial5
 // 从机按左右翼身份选择上级端口；Serial6 不用于机间通信。
-#define ExternalImuSerial Serial1
 #define SbusSerial Serial2
 #define StrainSensorSerial Serial7
 #define TelemetrySerial Serial8

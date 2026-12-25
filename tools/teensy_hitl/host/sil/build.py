@@ -17,7 +17,7 @@ from aircraft_count import aircraft_count
 # Keep physical drivers and firmware entry points out of the desktop library.
 def sources():
     yield HERE / 'node.cpp'
-    yield from sorted((SRC / 'control').glob('*.cpp'))
+    yield from sorted((SRC / 'control').rglob('*.cpp'))
     for folder, names in {
         'allocation': 'common_master_mixer equivalent_master_mixer segmented_master_mixer slave_mixer command_fusion',
         'config': 'aircraft_config',
@@ -30,7 +30,7 @@ def sources():
         'radio_comm': 'radio_comm',
         'parameters': 'control_parameters parameter_record parameter_text parameter_registry radio_tuning',
         'hil': ('hil_adapter hil_clock hil_control_lifecycle hil_firmware_backend '
-                'hil_output hil_profile hil_protocol hil_serial_hooks hil_serial_phase '
+                'hil_output hil_runtime hil_profile hil_protocol hil_serial_hooks hil_serial_phase '
                 'hil_session hil_virtual_params'),
     }.items():
         for name in names.split():
@@ -53,7 +53,8 @@ def build(compiler, count, work, output):
     else:
         env['PATH'] = str(compiler.parent) + os.pathsep + env['PATH']
     includes = [HERE / 'include', SRC, ROOT / 'plants/multibody/cpp/third_party/eigen3']
-    defines = ['COFLY_BUILD_HIL=1', 'COFLY_BUILD_SIL=1', 'NDEBUG', 'EIGEN_DONT_PARALLELIZE']
+    defines = ['COFLY_BUILD_HIL=1', 'COFLY_BUILD_SIL=1', f'COFLY_AIRCRAFT_COUNT={count}',
+               'NDEBUG', 'EIGEN_DONT_PARALLELIZE']
     flags = (['/nologo', '/std:c++17', '/EHsc', '/utf-8', '/MT', '/O2', '/c'] if msvc
              else ['-std=c++17', '-O2', '-c'])
     flags += ['-D' + d for d in defines] + ['-I' + str(p) for p in includes]

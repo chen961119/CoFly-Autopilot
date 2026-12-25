@@ -1,6 +1,10 @@
 #pragma once
 
-#include "config/flight_config.h"
+// 数值同时用于机间控制帧。
+enum FlightMode {
+  MANUAL_MODE = 0,
+  STABILIZE_MODE = 1,
+};
 
 enum class PitchController { PID = 0, INDI = 1 };
 

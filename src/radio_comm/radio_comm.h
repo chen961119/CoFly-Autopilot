@@ -3,7 +3,7 @@
 #include "config/flight_config.h"
 #include <Arduino.h>
 void radioSetup();
-// 链路任务独占接收器，控制任务在周期末锁存一帧，供下一周期使用。
+// 链路任务独占接收器，IMU 在发布控制快照前锁存一帧。
 void pollRadioInput();
 void latchRadioInput();
 

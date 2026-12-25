@@ -1,38 +1,33 @@
 #include "control/master_controller.h"
-#include "control/control_output.h"
-#include "control/roll_feedback.h"
-#include "control/command_generation.h"
 #include "control/controller_instances.h"
+#include "interaircraft_comm/interaircraft_comm.h"
 #include "control/control_modes.h"
-#include "config/aircraft_config.h"
-#include "parameters/control_parameters.h"
 #include "sensors/sensor_processing.h"
-#include "system/flight_lock.h"
 
-void runMasterController()
-{
+void runYawController(const ControlSample &input, bool changed, YawRateControlOutput &out) {
+  auto &yaw = controlControllers().yawRate;
+  const auto &targets = input.intent.targets;
+  yaw.prepare(changed);
+  yaw.update(targets.yawRate, targets.roll, targets.pitch, isStabilizedMode(input.intent.mode), input.imu, out);
+}
+
+void runEquivalentRollController(const ControlSample &input, const AircraftPeerState &peers,
+                       bool changed, EquivalentRollResult &out) {
   auto &controllers = controlControllers();
-  const bool integralEnabled = ControlParameters::integralControlEnabled != 0;
+  const auto &intent = input.intent;
+  const bool enabled = isStabilizedMode(intent.mode);
+  const bool segmented = enabled && intent.segmented;
+  const bool rollChanged = segmented != out.segmented.selected;
+  const auto feedback = readRollFeedback(input.imu, peers);
+  controllers.equivalentRoll.update(input, peers, feedback, changed, segmented, rollChanged, out);
+  controllers.segmentedRoll.update(intent.targets.segmentedRoll, segmented,
+                                   changed || rollChanged, feedback, input.imu, out.segmented);
+}
 
-  const bool stabilized = isStabilizedMode(currentFlightMode);
-  const bool useSegmentedRoll = stabilized && !aircraftIsSingle() && ControlParameters::roll_controller == 1;
-  const bool useEquivalentRoll = stabilized && !useSegmentedRoll;
-  const bool rollChanged = useSegmentedRoll != segmentedRollControlOutput.selected;
-
-  controllers.equivalentRoll.prepare(integralEnabled, controlModeChanged, rollChanged);
-  controllers.yawRate.prepare(controlModeChanged);
-  controllers.configuration.prepare(integralEnabled);
-  controllers.pitchPid.prepare(integralEnabled, controlModeChanged);
-  controllers.pitchIndi.prepare(targets.pitch, controlModeChanged);
-
-  controllers.rollDamping.update();
-  const auto rollFeedback = readRollFeedback();
-  controllers.equivalentRoll.update(targets.roll, useEquivalentRoll, rollFeedback);
-  controllers.segmentedRoll.update(targets.segmentedRoll, useSegmentedRoll, integralEnabled,
-                                   controlModeChanged || rollChanged, rollFeedback);
-  controllers.yawRate.update(targets.yawRate, targets.roll, targets.pitch, stabilized);
-  controllers.throttle.update(targets.throttle, airspeed, airspeedValid(), stabilized, integralEnabled);
-  controllers.pitchPid.update(targets.pitch, stabilized && activePitchController == PitchController::PID);
-  controllers.pitchIndi.update(targets.pitch, stabilized && activePitchController == PitchController::INDI);
-  controllers.configuration.update(targets.configuration);
+ThrottleControlOutput runAirspeedController(const ControlSample &input, const AirspeedSample &sample, float sampleDt) {
+  auto &throttle = controlControllers().throttle;
+  const float stick = input.intent.targets.throttle;
+  const bool enabled = isStabilizedMode(input.intent.mode);
+  throttle.update(stick, sample.value, sample.valid, enabled, sampleDt);
+  return throttle.select(stick, sample.valid, enabled);
 }

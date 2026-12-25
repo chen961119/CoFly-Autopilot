@@ -1,6 +1,6 @@
 #pragma once
 
-#include "config/flight_config.h"
+#include "actuators/actuator_pwm_limits.h"
 #include "parameters/parameter_indices.h"
 #include "parameters/parameter_registry.h"
 

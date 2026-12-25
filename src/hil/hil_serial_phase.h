@@ -1,5 +1,5 @@
 // [CoFly HIL 2026-10-27 v1.0] 新飞行基线：528c840b04296e903bf9f42cbf5d01fbae19a33c
-// 职责与边界：调度真实 Serial3/Serial5 上下行阶段，初始化和调用新基线链路对象。ARM 必须先完成；TX 只调用原发送函数，是否到期仍由原节流决定；VERIFY 核对实际收到的原始帧。新会话先静默排空再复位。
+// 职责与边界：调度真实 Serial3/Serial5 上下行阶段，初始化和调用新基线链路对象。ARM 必须先完成；TX 只发送本次发布的新版本；VERIFY 核对实际收到的原始帧。新会话先静默排空再复位。
 // CoFly HIL NEW | 2026-10-21 v1.0
 #pragma once
 #include "hil/hil_serial_hooks.h"

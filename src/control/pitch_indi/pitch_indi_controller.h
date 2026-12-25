@@ -1,4 +1,5 @@
 #pragma once
+#include "control/control_sample.h"
 #include "control/control_types.h"
 // 单机俯仰 INDI：保存跨周期状态，使用全局姿态/角速度/角加速度和 dt 计算。
 // 内部用物理PWM计算；模式0的indiOutput为抬头正归一化控制量，mixer取负后作为elevator。
@@ -7,7 +8,7 @@ public:
   // 模式切换时以当前目标（rad）作为差分起点，下一次有效更新重建舵机状态。
   void prepare(float theta_ref_rad, bool controlModeChanged);
   // enabled=false 只清空发布结果，不推进内部状态。
-  void update(float theta_ref_rad, bool enabled);
+  void update(float theta_ref_rad, bool enabled, const ImuFeedback &imu, IndiPitchControlOutput &out);
 private:
   // 延迟队列保存浮点物理 PWM，初始化为映射零点（模式 0 为 trim，模式 1 为端点中点）。
   static constexpr int pwm_delay_buffer_length = 64;

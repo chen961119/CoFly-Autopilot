@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Arduino.h>
-#include <SPI.h>
 #include "sensors/filters.h"
 
 // 外置空速/迎角传感器的打包数据，字段顺序与串口协议保持一致。
@@ -18,16 +17,12 @@ struct FC_Binary_Packet {
 };
 #pragma pack(pop)
 
-typedef struct {
-  // 内置 IMU 的加速度与陀螺仪零偏，由统一参数服务按名称存储。
-  float AccErrorX_6050;
-  float AccErrorY_6050;
-  float AccErrorZ_6050;
-
-  float GyroErrorX_6050;
-  float GyroErrorY_6050;
-  float GyroErrorZ_6050;
-} CalibrationAccGyroData;
+// EEPROM 顺序固定为加速度 XYZ（g）、角速度 XYZ（deg/s）。
+struct CalibrationAccGyroData {
+  float accBias[3];
+  float gyroBias[3];
+};
+static_assert(sizeof(CalibrationAccGyroData) == 6 * sizeof(float), "IMU calibration layout");
 
 extern FC_Binary_Packet airdata;
 extern CalibrationAccGyroData calAccGyroData;
@@ -35,23 +30,13 @@ extern int32_t imuCalibrationValidParameter, imuCalibrationModelParameter;
 extern int32_t imuCalibrationChecksumParameter;
 // 持久化标定参数保持度制；不是运行时物理状态。
 extern float relativeAngle_offset;
-extern SPISettings bmiSettings;
 // 五路应变原始测量值，顺序与传感器报文通道 1～5 一致。
 extern int32_t strain_value[5];
-
-constexpr int CS_ACC = 10;
-constexpr int CS_GYR = 37;
 
 void sendStrainCommand(uint8_t addr, uint16_t fcode, uint16_t reg,
                        uint16_t num);
 // 传感器读取函数更新下方共享的测量值，调用方不持有硬件接口。
 void Strain_read_all();
-void getICM42688data();
-void getBMI088data();
-void printBMI088Raw(const char *tag, const uint8_t *buf, int len, int16_t x,
-                    int16_t y, int16_t z);
-void getIMUdata_EXT();
-void writeRegSPI(int cs, uint8_t reg, uint8_t val);
 
 // MT6701 原始绝对角和归零后的相对角，均为 rad。
 extern float relativeAngle_raw, relativeAngle_ready;
@@ -72,27 +57,31 @@ struct AuxiliarySampleTimes {
 };
 AuxiliarySampleTimes lastAuxiliarySampleTimes();
 // 统一测量接口：三轴顺序 X/Y/Z；角速度 rad/s、角加速度 rad/s²、加速度 m/s²。
-// X 轴方向与原控制/日志使用方向一致；型号选择、安装轴映射在传感器层完成。
+// X 轴方向与原控制/日志使用方向一致；安装轴映射在传感器层完成。
 extern float ang_vel[3];
 // 所有控制器共用的三轴角速度反馈，经 40 Hz 二阶低通滤波，单位 rad/s。
 extern float ang_vel_filtered[3];
 extern float ang_acc[3];
 extern float acc[3];
-// 每周期在 IMU 采样/姿态更新后发布原始和滤波角速度，随后计算 ang_acc。
-void updateSensorMeasurements();
-// 完成本周期的 IMU 采样、姿态估计、测量发布和角加速度估计。
+// 每个陀螺仪样本推进一次反馈滤波。批次末再对外发布。
+void updateSensorMeasurements(bool reset = false);
+// 直接读取一组样本用于预热，运行中由 IMU 任务按批次处理。
 void updateInertialSensors();
 
-void beginExternalImuLink();
 void beginStrainSensorLink();
 void loadImuCalibration();
 bool imuCalibrationValid();
 void initializeInitialAttitude();
-void IMUinit();
-void getIMUdata();
-void getairspeed();
+constexpr uint32_t AirspeedPeriodUs = 20000u;
+struct AirspeedSample {
+  uint32_t timeUs;
+  float value;
+  bool valid;
+};
+// 有新读取（含失败）才发布，空速标定期间不消费压力数据。
+bool getairspeed(AirspeedSample &sample);
 // 角加速度估计器的专用滤波初始化；由 initializeControlFilters() 调用。
-void initializeAngularAccelerationFilters();
+void initializeAngularAccelerationFilters(float hz);
 void getAngularACC();
 void getbarodata();
 bool barometerAvailable();
@@ -106,8 +95,8 @@ void loadRotateSensorOffset();
 void calibrateAirspeedSensor();
 void calibrateAttitude();
 
-#if COFLY_BUILD_HIL
 void updateAngularAccelerationWithDt(float sampleDt);
+#if COFLY_BUILD_HIL
 // 仅 COFLY_BUILD_HIL 构建提供实现；普通模式不调用。
 void publishHilAirspeed(float value);
 #endif

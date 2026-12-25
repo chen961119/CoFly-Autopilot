@@ -1,13 +1,10 @@
-// [CoFly HIL 2026-10-27 v1.0] 新飞行基线：528c840b04296e903bf9f42cbf5d01fbae19a33c
-// 职责与边界：调用唯一 runControlCycle→新基线 PWM 映射→共享最终锁定/限幅→原命令打包。结果 5 路顺序为副翼1/副翼2/升降/油门/方向，单位整数 us。新基线 trim 已为绝对 us，不再加1500；虚拟许可只决定回传量，不触碰实物 Servo。
-// CoFly HIL NEW | 2026-10-21 v1.0
-// [CoFly HIL 2026-10-27 v1.0] 新基线 trim 是绝对 PWM 微秒；完整复用新通道映射。
-// CoFly HIL N13 | Original control/mixers/finalizer are called; no Servo call is made here.
+// Virtual PWM only. The physical FlexPWM driver is not used by HIL or SIL.
 #include "config/hil_config.h"
 #if COFLY_BUILD_HIL
 #include "hil/hil_output.h"
 #include "hil/hil_protocol.h"
 #include "control/control_pipeline.h"
+#include "interaircraft_comm/interaircraft_comm.h"
 #include "actuators/actuator_output.h"
 #include "parameters/control_parameters.h"
 #include "config/aircraft_config.h"
@@ -22,15 +19,20 @@ bool hilPwmContract(uint16_t low[5],uint16_t high[5],uint16_t locked[5]){
     if(lo[i]<0||hi[i]>65535||lo[i]>hi[i]||!Hil::finite(center)||center<0||center>65535)return false;
     low[i]=uint16_t(lo[i]);high[i]=uint16_t(hi[i]);locked[i]=uint16_t(static_cast<int>(center));}return true;
 }
-bool hilRunSharedControl(uint16_t pwm[5]){
-  runControlCycle();
-  const ActuatorCommand&c=commands.local;const float logic[]={c.aileron1,c.aileron2,c.elevator,c.throttle,c.rudder};
-  for(float v:logic)if(!Hil::finite(v))return false;
-  convertControlCommandsToPWM();
-  for(float v:ActuatorOutput)if(!Hil::finite(v))return false;
+bool hilMixVirtualOutput(uint16_t pwm[5]) {
+  ControlSample input;
+  if (!mixAndMapControls(input, true)) return false;
+  const auto &c = commands.local;
+  const float logic[] = {c.aileron1, c.aileron2, c.elevator, c.throttle, c.rudder};
+  for (float v : logic) if (!Hil::finite(v)) return false;
+  for (float v : ActuatorOutput) if (!Hil::finite(v)) return false;
   finalizeActuatorPwm(hilVirtualOutputLocked());
-  if(aircraftId()==1&&!prepareActuatorCommandsChecked())return false;
-  for(unsigned i=0;i<5;++i){const float v=ActuatorOutput[i];if(!Hil::finite(v)||v<0||v>65535||v!=static_cast<int>(v))return false;pwm[i]=uint16_t(v);}
+  for (unsigned i = 0; i < 5; ++i) {
+    const float v = ActuatorOutput[i];
+    if (!Hil::finite(v) || v < 0 || v > 65535 || v != static_cast<int>(v)) return false;
+    pwm[i] = uint16_t(v);
+  }
+  if (aircraftId() == 1 && !aircraftIsSingle()) publishChildCommands(input.revision);
   return true;
 }
 #endif

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "config/flight_config.h"
+#include "control/control_types.h"
 
 // OLED 屏幕参数和人机接口函数；按键与显示状态均由实现文件维护。
 constexpr int SCREEN_WIDTH = 128;

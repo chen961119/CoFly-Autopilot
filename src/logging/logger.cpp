@@ -24,7 +24,6 @@
 #include <atomic>
 #include <SD.h>
 
-using ControlParameters::integralControlEnabled;
 using ControlParameters::configurationControlScale;
 
 namespace
@@ -388,7 +387,7 @@ void copyFlightServiceSample(FlightServiceSample &destination) {
   destination = latestSample;
 }
 
-void captureFlightServices(bool logEnabled) {
+void captureFlightServices(const ImuFeedback *mixedImu) {
   FlightServiceSample &s = latestSample;
   {
     // Only fixed-size copies run under the guard. No driver access or formatting.
@@ -396,12 +395,12 @@ void captureFlightServices(bool logEnabled) {
     s.current_time = current_time;
     s.sampledMs = millis();
     s.dt = dt;
-    memcpy(s.quat, quat, sizeof(s.quat));
-    memcpy(s.att, att, sizeof(s.att));
-    memcpy(s.ang_vel, ang_vel, sizeof(s.ang_vel));
-    memcpy(s.ang_vel_filtered, ang_vel_filtered, sizeof(s.ang_vel_filtered));
-    memcpy(s.ang_acc, ang_acc, sizeof(s.ang_acc));
-    memcpy(s.acc, acc, sizeof(s.acc));
+    memcpy(s.quat, mixedImu ? mixedImu->quat : quat, sizeof(s.quat));
+    memcpy(s.att, mixedImu ? mixedImu->att : att, sizeof(s.att));
+    memcpy(s.ang_vel, mixedImu ? mixedImu->ang_vel : ang_vel, sizeof(s.ang_vel));
+    memcpy(s.ang_vel_filtered, mixedImu ? mixedImu->ang_vel_filtered : ang_vel_filtered, sizeof(s.ang_vel_filtered));
+    memcpy(s.ang_acc, mixedImu ? mixedImu->ang_acc : ang_acc, sizeof(s.ang_acc));
+    memcpy(s.acc, mixedImu ? mixedImu->acc : acc, sizeof(s.acc));
     memcpy(s.strain_value, strain_value, sizeof(s.strain_value));
     memcpy(s.ActuatorOutput, ActuatorOutput, sizeof(s.ActuatorOutput));
     memcpy(s.manual_input, manual_input, sizeof(s.manual_input));
@@ -417,7 +416,6 @@ void captureFlightServices(bool logEnabled) {
     s.configurationAngle = Units::toRadians(ControlParameters::configurationAngle);
     s.brakeEnabled = brakeEnabled;
     s.controlModeChanged = controlModeChanged;
-    s.integralControlEnabled = integralControlEnabled;
     s.targets = targets;
     s.equivalentRollControlOutput = equivalentRollControlOutput;
     s.segmentedRollControlOutput = segmentedRollControlOutput;
@@ -445,7 +443,7 @@ void captureFlightServices(bool logEnabled) {
     for (unsigned i = 0; i < 6; ++i) memcpy(s.wingAttitude[i], attitudes[i], sizeof(s.wingAttitude[i]));
     memcpy(s.wingRollRate, rates, sizeof(rates));
   }
-  if (!logEnabled || !logFileOpen || sdFileSessionActive() || deviceRebootPending()) return;
+  if (!mixedImu || !logFileOpen || sdFileSessionActive() || deviceRebootPending()) return;
   if (s.current_time - lastLogTime < 1000000UL / logfreq) return;
   lastLogTime = s.current_time;
   if (xQueueSend(logQueue, &s, 0) == pdTRUE)
@@ -503,7 +501,7 @@ void serviceFlightLogger() {
 // [HIL OBS 2026-10-28 v1.0] 只复用实飞CSV序列化，不初始化传感器、不改控制状态、不访问SD。
 // 返回不含换行的字节数；缓冲不足返回0。HIL专用模块负责快照元数据与逻辑50Hz采样。
 size_t formatHilFlightLog(bool header, char *buffer, size_t capacity) {
-  captureFlightServices(false);
+  captureFlightServices(nullptr);
   buildLoggerRecord(latestSample, header);
   const size_t length = dataString.length();
   if (length + 1 > capacity) return 0;

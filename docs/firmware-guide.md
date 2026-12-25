@@ -8,9 +8,9 @@
 | --- | --- |
 | 飞机身份 | EEPROM 参数 `aircraft_id`，0 未配置，1=A～7=G，重启生效 |
 | 组合数量 | `src/config/aircraft_config.h` 中 `COFLY_AIRCRAFT_COUNT`，默认 3，支持 1/3/5/7 |
-| 单机/多机 | 数量 1 为单机，身份设为 A；`TEAM` 只保留为存储配置标识 |
-| IMU 与接收机 | `src/config/flight_config.h` 当前定义 `INTIMU`、`USE_SBUS_RX` |
-| 俯仰与积分 | 本机 SD 参数 `pitch_controller=0`（PID，设为 1 选用 INDI）、`integralControlEnabled=1` |
+| 单机/多机 | 由 `COFLY_AIRCRAFT_COUNT` 决定。数量 1 为单机，身份设为 A |
+| IMU 与接收机 | `src/config/flight_config.h` 默认启用 `USE_BMI088_SPI` 和 `USE_SBUS_RX` |
+| 俯仰与积分 | 本机 `pitch_controller=0` 选 PID，设为 1 选 INDI。把[相应增益](control-architecture.md#各环积分增益)设为 0 可关闭该环积分 |
 | 特定机型宏 | `expensive` 当前注释停用，硬件配置以 `flight_config.h` 为准 |
 
 同一数量和硬件配置的 A～G 共用固件，逐机设置身份并重启。改变数量需重新构建；已有参数不会因数量改变自动换成另一套增益。控制模式与策略入口见 [控制架构](control-architecture.md#模式策略和状态)。
@@ -33,7 +33,7 @@ pio device monitor -e teensy41
 
 [地面站软件](../tools/ground_station/README.md) 位于 `tools/ground_station/`，支持参数读取、就地编辑、SD 恢复、重启提示、传感器/遥控/飞行数据显示及串口助手。参数页双击当前值编辑，Enter 保存，Esc 取消。启动方式、协议和电脑端依赖统一在工具文档维护。
 
-USB 参数与地面站协议共用 `Serial`，3DR X6 通过 `Serial8` 独立收发同一协议。两条链路各自维护解析和回复状态；自动连接优先 USB，规则见地面站工具文档，接线和模块配置见 [X6 数传接入](x6-radio.md)。立即生效参数接受后在 RAM 中使用，存储采用 2 秒合并保存；身份重启生效。USB/X6 地面站支持锁定后的内置 IMU、空速和 MT6701 零点校准，分周期采样并返回进度；外置 IMU、气压计校准及传感器设置暂不支持。
+USB 参数与地面站协议共用 `Serial`，3DR X6 通过 `Serial8` 独立收发同一协议。两条链路各自维护解析和回复状态；自动连接优先 USB，规则见地面站工具文档，接线和模块配置见 [X6 数传接入](x6-radio.md)。立即生效参数接受后在 RAM 中使用，存储采用 2 秒合并保存；身份重启生效。USB/X6 地面站支持锁定后的内置 IMU、空速和 MT6701 零点校准，分周期采样并返回进度；气压计校准及传感器设置暂不支持。
 
 ## 执行器映射与方向迁移
 
@@ -56,7 +56,7 @@ trim 不随 rev 反向。模式 0 的 -1/0/+1 对应 min/trim/max；模式 1 的
 
 ## 执行器锁定与限幅
 
-各机上电独立锁定。按键 36 长按 1 秒解锁并停止姿态屏幕刷新，再长按上锁并恢复刷新；短按清零夹角。长按按键 31 会先锁定 PWM，再分批采集 12000 个原始 IMU 样本，标定期间继续输出锁定位置。锁定状态不经机间链路传播，每架飞机需要独立操作。身份未配置、IMU 校准无效或存在待重启设置时禁止解锁。
+各机上电独立锁定。按键 36 长按 1 秒解锁并停止姿态屏幕刷新，再长按上锁并恢复刷新；短按清零夹角。长按按键 31 会先锁定 PWM，再分批采集约 3 秒的原始 IMU 样本，标定期间继续输出锁定位置。锁定状态不经机间链路传播，每架飞机需要独立操作。身份未配置、IMU 校准无效或存在待重启设置时禁止解锁。
 
 | 情况 | 本机输出 |
 | --- | --- |
@@ -93,7 +93,6 @@ trim 不随 rev 反向。模式 0 的 -1/0/+1 对应 min/trim/max；模式 1 的
 | `USBSerial` | `Serial` | 地面站、参数与调试 |
 | `LeftLinkSerial` | `Serial3` | 左侧邻机，921600 baud；A/左翼为下级，右翼为上级 |
 | `RightLinkSerial` | `Serial5` | 右侧邻机，921600 baud；A/右翼为下级，左翼为上级 |
-| `ExternalImuSerial` | `Serial1` | 外置 IMU，115200 baud |
 | `SbusSerial` | `Serial2` | SBUS |
 | `StrainSensorSerial` | `Serial7` | Modbus 应变，115200 baud |
 | `TelemetrySerial` | `Serial8` | 3DR X6 双向地面站，57600 / 8N1，无流控（TX=35、RX=34） |
@@ -127,7 +126,17 @@ MT6701 位于 `Wire1` 的 7 位地址 `0x06`，先读 `0x03` 再读 `0x04`，14 
 
 OLED 的 `Relat` 和地面站 `DATA.angle` 显示 MT6701 的 `relativeAngle_ready`（显示单位为度），有效性由本机 MT6701 读取结果决定，失效时 OLED 显示 `--`。构型控制、分配、机间构型及地面站翼面图继续使用相邻 IMU 滚转差。完整构型显示需连接 A 主机。
 
-`updateInertialSensors()` 按外置优先、否则内置路径采样和姿态估计，发布以下统一接口；具体采样与滤波配置以 `sensor_processing.cpp` 和 `filters.cpp` 为准。
+在 [flight_config.h](../src/config/flight_config.h) 选择一个主 IMU。默认使用本机 BMI088。启用任一 I²C 选项时，默认 SPI 选项自动关闭。若同时指定多个驱动，编译会报错。
+
+| 宏 | 采样方式 | 备注 |
+| --- | --- | --- |
+| `USE_BMI088_SPI` | 陀螺仪 2000 Hz，加速度计 1600 Hz | 每 2 ms 读取两路 FIFO 中已有的样本 |
+| `USE_MPU6050_I2C` | 500 Hz，地址 `0x68` | 旧板选项，量程见 [mpu6050_config.h](../src/sensors/mpu6050_config.h) |
+| `USE_ICM42688P_I2C` | 500 Hz，地址 `0x69` | 使用前确认 U13 实装及安装方向 |
+
+两种 I²C 配置每 2 ms 直接读取一组六轴数据。寄存器设置参考 [MPU-6050 寄存器手册](https://invensense.tdk.com/wp-content/uploads/2015/02/MPU-6000-Register-Map.pdf#page=12) 和 [ICM-42688-P 数据手册](https://product.tdk.com/system/files/dam/doc/product/sensor/mortion-inertial/imu/data_sheet/ds-000347-icm-42688-p-v1.6.pdf#page=77)。切换型号后需要重新标定，并在台架上核对安装方向、反馈符号和任务时序。驱动初始化失败时保持锁定输出，每秒重试。HIL/SIL 的仿真输入独立于实飞驱动选择。
+
+主程序通过 [imu_sampling.h](../src/sensors/imu_sampling.h) 访问所选驱动。启动时，`initializeInitialAttitude()` 用首帧加速度初始化姿态。进入调度后，`imuTask` 每 2 ms 调用 `Imu::readBatch()`，由 `Imu::filterBatch()` 逐样本更新滤波和姿态，有陀螺仪样本后才发布以下测量值。
 
 | 接口 | 单位与顺序 |
 | --- | --- |
@@ -138,7 +147,7 @@ OLED 的 `Relat` 和地面站 `DATA.angle` 显示 MT6701 的 `relativeAngle_read
 | `quat[4]` | W/X/Y/Z，沿用姿态算法约定 |
 | `strain_value[5]` | int32，应变通道 1～5，保持原数值单位 |
 
-内置路径在传感器层统一 X/Z 角速度符号，外置路径保持安装轴映射。状态帧携带发送机的 `ang_vel_filtered[0]`，接收端直接用作对应飞机的滚转反馈。`ang_vel_B[3]`～`ang_vel_G[3]` 仅 `[0]` 有测量。
+传感器层统一 X/Z 角速度符号。状态帧携带发送机的 `ang_vel_filtered[0]`，接收端直接用作对应飞机的滚转反馈。`ang_vel_B[3]`～`ang_vel_G[3]` 仅 `[0]` 有测量。
 
 ## 通信与日志
 

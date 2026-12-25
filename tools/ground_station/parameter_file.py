@@ -3,12 +3,15 @@ from dataclasses import replace
 import re
 import zlib
 
-from protocol import format_value, validate_edit
+from protocol import format_value, parse_integer, validate_edit
 
 FILE_LIMIT = 103168
 FILE_VERSION = "COFLY_PARAMS"
 LEGACY_FILE_VERSION = "COFLY_PARAMS_V8"
 SUPPORTED_FILE_VERSIONS = (FILE_VERSION, LEGACY_FILE_VERSION)
+# Match ParameterText::LegacyIntegralMigration. Ki_yaw was never gated.
+_LEGACY_INTEGRAL_GAINS = ("Ki_roll_angle", "Ki_roll_rate", "Ki_pitch_angle",
+                          "Ki_pitch_rate", "Ki_FLAP_RATE", "Ki_airspeed")
 
 
 class CrcMismatchError(ValueError):
@@ -82,6 +85,7 @@ def decode_sd_file(data, parameters, *, allow_crc_mismatch=False):
     if not 0 < declared <= 512 or declared != len(lines) - count_line - 2:
         raise ValueError("参数文件缺行或数量不匹配")
     values = {}
+    legacy_integral = None
     # Header identity describes the source snapshot; it never changes the target
     # aircraft's identity or compiled aircraft count during an SD import.
     for line in lines[count_line + 1:-1]:
@@ -91,6 +95,13 @@ def decode_sd_file(data, parameters, *, allow_crc_mismatch=False):
         name, dtype, text = match.groups()
         if len(text) >= 64 or (dtype == "float" and not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", text)):
             raise ValueError("参数数值格式或长度无效")
+        if name == "integralControlEnabled" and name not in sd_names:
+            if dtype != "int" or legacy_integral is not None:
+                raise ValueError("旧积分开关重复或类型无效")
+            legacy_integral = parse_integer(text)
+            if legacy_integral not in (0, 1):
+                raise ValueError("旧积分开关只接受 0 或 1")
+            continue
         if name in values or name not in sd_names or parameters[name].dtype != dtype:
             raise ValueError(f"重复、未知、EEPROM 或类型不匹配的参数：{name}")
         p = parameters[name]
@@ -108,4 +119,8 @@ def decode_sd_file(data, parameters, *, allow_crc_mismatch=False):
     level_names = {name for name in mapping_names if name.endswith("_LEVELS")}
     if missing and (not mapping_names or missing not in (legacy_missing, ch5, ch5 | level_names, level_names)):
         raise ValueError("文件与当前 SD 参数表不完整匹配；请读取当前飞控参数后重试")
+    if legacy_integral == 0:
+        for name in _LEGACY_INTEGRAL_GAINS:
+            if name in values:
+                values[name] = validate_edit(parameters[name], "0")
     return values

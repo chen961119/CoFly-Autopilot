@@ -21,12 +21,11 @@ float dt = 0.0f;
 unsigned long current_time = 0;
 namespace {
 FlightTimingStats timing{};
-uint32_t periodUs = 2000;
+uint32_t periodUs = MixerPeriodUs;
 bool clockStarted = false;
 uint32_t previousCycles;
 }
 
-// 记录本周期起始时间，并计算相邻两周期的时间差 dt（秒）。
 void updateFlightClock() {
   // micros() 的无符号减法可跨计数器回绕计算间隔，dt 单位为秒。
   const uint32_t nowCycles = ARM_DWT_CYCCNT;
@@ -50,8 +49,8 @@ void finishFlightCycle(uint32_t imuToPwmUs, uint32_t executionUs, uint32_t misse
   ++timing.cycles;
   timing.totalPeriodUs += periodUs;
   timing.missedReleases += missed;
-  if (periodUs >= 4000u) ++timing.intervalsAtLeast4ms;
-  if (executionUs > 2000u) ++timing.executionsOver2ms;
+  if (periodUs >= 2 * MixerPeriodUs) ++timing.intervalsAtLeast2ms;
+  if (executionUs > MixerPeriodUs) ++timing.executionsOver1ms;
   if (periodUs > timing.maxPeriodUs) timing.maxPeriodUs = periodUs;
   if (executionUs > timing.maxExecutionUs) timing.maxExecutionUs = executionUs;
   timing.lastImuToPwmUs = imuToPwmUs;

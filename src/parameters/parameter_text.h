@@ -13,6 +13,17 @@ struct View {
   uint32_t aircraftCount, aircraftId;
   bool legacy; // V8 or the older three-line aircraft header; migrate on save.
 };
+// Read-only migration for old SD and virtual parameter files. Apply after all
+// rows have been parsed so their order cannot re-enable a disabled integrator.
+class LegacyIntegralMigration {
+public:
+  bool consume(const char *name, const char *type, double value);
+  void apply(const FlightParameter *table, size_t count, double *values) const;
+
+private:
+  bool disabled = false;
+};
+
 bool validAircraftMetadata(uint32_t aircraftCount, uint32_t aircraftId);
 uint32_t checksum(const uint8_t *data, size_t size);
 bool line(const uint8_t *data, size_t available, size_t &offset, char *out, size_t capacity);

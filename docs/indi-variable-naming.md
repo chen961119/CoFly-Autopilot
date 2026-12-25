@@ -1,6 +1,6 @@
 # 俯仰 INDI：计算与变量约定
 
-本机俯仰 INDI 由 [PitchIndiController](../src/control/pitch_indi_controller.cpp) 实现，主从机复用。它求解本机升降舵，不负责机间分配。俯仰抬头为正，升降舵下偏为正；全局发布的角度、角速度和角加速度分别用 rad、rad/s、rad/s²；控制器内部局部变量、历史状态和相关参数也采用 rad、rad/s、rad/s²，直接接收 SI 目标与反馈，不再在控制器内转换为度。
+本机俯仰 INDI 由 [PitchIndiController](../src/control/pitch_indi/pitch_indi_controller.cpp) 实现，主从机复用。它求解本机升降舵，不负责机间分配。俯仰抬头为正，升降舵下偏为正；全局发布的角度、角速度和角加速度分别用 rad、rad/s、rad/s²；控制器内部局部变量、历史状态和相关参数也采用 rad、rad/s、rad/s²，直接接收 SI 目标与反馈，不再在控制器内转换为度。
 
 ## 变量与发布接口
 

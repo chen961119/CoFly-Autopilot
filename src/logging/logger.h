@@ -11,7 +11,8 @@ void flushLogger();
 unsigned int loggerFileNumber();
 void startFlightStorage();
 // Control producer and low-priority storage consumer, respectively.
-void captureFlightServices(bool logEnabled);
+struct ImuFeedback;
+void captureFlightServices(const ImuFeedback *mixedImu);
 void serviceFlightLogger();
 uint32_t droppedFlightLogSamples();
 uint32_t flightLogWriteFailures();

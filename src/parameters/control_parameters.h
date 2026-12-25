@@ -5,7 +5,6 @@
 // 控制器可调参数；运行状态和积分/滤波历史不放在此处。
 // 默认值在 control_parameters.cpp，注册元数据在 parameter_registry.cpp。
 namespace ControlParameters {
-extern int32_t integralControlEnabled; // 0 关闭滚转/俯仰/构型/空速积分，1 开启；偏航积分独立。
 extern int32_t pitch_controller; // 0 PID，1 INDI；各机独立设置。
 extern float Trim_pitch_angle;
 extern float k_Clp;

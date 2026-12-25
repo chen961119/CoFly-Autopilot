@@ -19,11 +19,11 @@ private:
 // 欧拉角为 rad；四元数无量纲。
 // 姿态角单位 rad，顺序为滚转/俯仰/偏航。
 extern float att[3];
-// Madgwick/外置 IMU 的姿态四元数，顺序 W/X/Y/Z，沿用现有姿态解算约定。
+// Madgwick 姿态四元数，顺序 W/X/Y/Z，沿用现有姿态解算约定。
 extern float quat[4];
 
-void initializeControlFilters();
-// 每次发布传感器测量时调用一次，更新 ang_vel_filtered。
+void initializeControlFilters(float hz = 500);
+// 每个原始角速度样本只推进一次，批量处理时保持滤波历史。
 void updateAngularVelocityFilters();
 // 使用飞行时钟中的 dt（秒）更新姿态。
 void Madgwick();

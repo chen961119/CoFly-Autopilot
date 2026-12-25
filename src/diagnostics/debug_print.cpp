@@ -99,13 +99,12 @@ void printControlMode(int enabled) {
       "\n=== ControlMode #%lu ===\n"
       "currentFlightMode=%d previousFlightMode=%d activePitchController=%d previousPitchController=%d\n"
       "mixerStrategyCommand=%.3f configurationControlScale=%.3f configurationAngle=%.6f (rad)\n"
-      "brakeEnabled=%d controlModeChanged=%d integralControlEnabled=%d\n"
+      "brakeEnabled=%d controlModeChanged=%d\n"
       "=============\n",
       static_cast<unsigned long>(frame + 1), static_cast<int>(sample.currentFlightMode),
       static_cast<int>(sample.previousFlightMode), static_cast<int>(sample.activePitchController),
       static_cast<int>(sample.previousPitchController), sample.mixerStrategyCommand, sample.configurationControlScale,
-      sample.configurationAngle, static_cast<int>(sample.brakeEnabled), static_cast<int>(sample.controlModeChanged),
-      static_cast<int>(sample.integralControlEnabled));
+      sample.configurationAngle, static_cast<int>(sample.brakeEnabled), static_cast<int>(sample.controlModeChanged));
   if (length <= 0 || static_cast<size_t>(length) >= sizeof(text)) return;
   if (!queueDiagnosticOutput(text, length)) return;
   last = now;
@@ -291,17 +290,40 @@ void printLoopRate(int enabled) {
     output.print(F(" max_imu_pwm_us:")); output.print(stats.maxImuToPwmUs);
     output.print(F(" cycles:")); output.print(stats.cycles);
     output.print(F(" missed:")); output.print(stats.missedReleases);
-    output.print(F(" intervals_ge_4ms:")); output.print(stats.intervalsAtLeast4ms);
-    output.print(F(" execution_gt_2ms:")); output.print(stats.executionsOver2ms);
+    output.print(F(" intervals_ge_2ms:")); output.print(stats.intervalsAtLeast2ms);
+    output.print(F(" execution_gt_1ms:")); output.print(stats.executionsOver1ms);
     output.print(F(" log_drops:")); output.print(droppedFlightLogSamples());
     output.print(F(" log_write_errors:")); output.print(flightLogWriteFailures());
     const FlightStackMargins stacks = flightStackMargins();
-    output.print(F(" stack_words(control/links/aux/params/storage):"));
-    output.print(stacks.control); output.print('/');
-    output.print(stacks.links); output.print('/');
+    output.print(F(" stack_words(storage/params/aux/links/imu/pitch/yaw/roll/equivalentRoll/speed/mixer):"));
+    output.print(stacks.storage); output.print('/');
+    output.print(stacks.parameter); output.print('/');
     output.print(stacks.auxiliary); output.print('/');
-    output.print(stacks.parameters); output.print('/');
-    output.println(stacks.storage);
+    output.print(stacks.links); output.print('/');
+    output.print(stacks.imu); output.print('/');
+    output.print(stacks.pitch); output.print('/');
+    output.print(stacks.yaw); output.print('/');
+    output.print(stacks.roll); output.print('/');
+    output.print(stacks.equivalentRoll); output.print('/');
+    output.print(stacks.airspeed); output.print('/');
+    output.print(stacks.mixer);
+    const auto pipe = imuPipelineStats();
+    output.print(F(" gyr:")); output.print(pipe.gyroSamples);
+    output.print(F(" acc:")); output.print(pipe.accelSamples);
+    output.print(F(" fifo_reset:")); output.print(pipe.fifoResets);
+    output.print(F(" imu_missed:")); output.print(pipe.imuMissed);
+    output.print(F(" pitch:")); output.print(pipe.pitchUpdates);
+    output.print(F(" yaw:")); output.print(pipe.yawUpdates);
+    output.print(F(" local_roll:")); output.print(pipe.rollUpdates);
+    output.print(F(" equivalentRoll:")); output.print(pipe.equivalentRollUpdates);
+    output.print(F(" pub:")); output.print(pipe.publications);
+    output.print(F(" air:")); output.print(pipe.airspeedUpdates);
+    const auto links = linkFrameCounts();
+    output.print(F(" rx(L/R/P):")); output.print(links.leftRx); output.print('/');
+    output.print(links.rightRx); output.print('/'); output.print(links.parentRx);
+    output.print(F(" tx(state/L/R):")); output.print(links.stateTx); output.print('/');
+    output.print(links.leftTx); output.print('/'); output.print(links.rightTx);
+    output.print(F(" sample_pub_us:")); output.println(pipe.publishUs - pipe.sampleUs);
   }
   output.send();
 }

@@ -7,6 +7,13 @@ NUMERIC = ("ms", "roll", "pitch", "yaw", "gx", "gy", "gz", "ax", "ay", "az",
            "airspeed", "angle", "angle_valid", "locked", "rc1", "rc2", "rc3", "rc4", "rc5", "rc6")
 
 
+def imu_sampled(caps):
+    # 新固件直接声明是否采样，兼容此前只上报驱动名的实飞固件。
+    if "imu_sampled" in caps:
+        return caps["imu_sampled"] == "1"
+    return caps.get("imu") == "BMI088_SPI"
+
+
 def decode_fields(kind, fields):
     result = {}
     for field in fields:
@@ -15,7 +22,7 @@ def decode_fields(kind, fields):
             raise ValueError("地面站响应字段无效或重复")
         result[key] = value
     if kind == "CAPS":
-        required = ("version", "imu", "external", "airspeed", "rotate", "barometer", "radio",
+        required = ("version", "imu", "airspeed", "rotate", "barometer", "radio",
                     "calibration", "sensor_setting", "flight_modes")
         if any(key not in result for key in required) or result["version"] != "1":
             raise ValueError("不支持的地面站协议版本")

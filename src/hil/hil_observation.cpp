@@ -65,7 +65,7 @@ FLASHMEM __attribute__((noinline)) void formatGroundReply(const Hil::Session*s){
   const bool allowed=valid&&(!strcmp(verb,"CAPS")||!strcmp(verb,"DATA")||!strcmp(verb,"CONFIG"));
   if(!allowed){snprintf(reply,sizeof(reply),"@COFLY\t%lu\tERROR\tHIL_READ_ONLY\tOnly GCS CAPS/DATA/CONFIG are allowed\n",static_cast<unsigned long>(id));return;}
   if(!strcmp(verb,"CAPS")){
-    snprintf(reply,sizeof(reply),"@COFLY\t%lu\tCAPS\tversion=1\timu=HIL_STATE\texternal=DISABLED\tairspeed=HIL_STATE\trotate=DISABLED\tbarometer=DISABLED\tradio=HIL_NORMALIZED\tcalibration=DISABLED\tsensor_setting=DISABLED\tflight_modes=REMOVED\treboot=DISABLED\tradio_calibration=DISABLED\thil=1\tparameter_config=SUPPORTED\toled=STATE_ONLY\n",static_cast<unsigned long>(id));
+    snprintf(reply,sizeof(reply),"@COFLY\t%lu\tCAPS\tversion=1\timu=HIL_STATE\tairspeed=HIL_STATE\trotate=DISABLED\tbarometer=DISABLED\tradio=HIL_NORMALIZED\tcalibration=DISABLED\tsensor_setting=DISABLED\tflight_modes=REMOVED\treboot=DISABLED\tradio_calibration=DISABLED\thil=1\tparameter_config=SUPPORTED\toled=STATE_ONLY\n",static_cast<unsigned long>(id));
   }else{
     // 白名单在调用共享formatter前生效；不能直接开放其RC_SAVE/REBOOT分支。
     char copy[sizeof(command)];memcpy(copy,command,sizeof(copy));handleGroundStationCommand(copy,reply,sizeof(reply));

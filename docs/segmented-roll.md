@@ -6,10 +6,10 @@
 
 CH1 给滚转角，CH2 给俯仰角。单机保留原 PID，手动保留直通。分段增稳下，现用策略 1 将同一俯仰目标发给各从机，五机和七机不再叠加旧的滚转杆到从机俯仰偏置。各机继续独立计算俯仰、交联和阻尼。原有偏航和油门通道不变，没有引入参考工程的航迹、高度、速度或迎角控制。
 
-- **等效滚转** 由 [EquivalentRollPidController](../src/control/equivalent_roll_pid_controller.cpp) 计算等效滚转角和各机 p 的平均值，启用时运行一次 PID。
-- **分段滚转** 沿用 TonyAircraftReality 的相邻区段划分。用两端 IMU 滚转角的短弧中点近似梁段平均滚转角，机体滚转角速度 p 取两端均值。每段调用同一份 [RollPid::updateMeasured](../src/control/roll_pid.cpp)，独立存储积分、差分和滤波历史。
-- **分段目标** 由 [prepareControlMode()](../src/control/control_modes.cpp) 写入 `targets.segmentedRoll[]`。每段跟踪自己的绝对滚转角。主机 SD 参数 `configurationAngle` 使用度，默认 0，生成目标时转换为弧度。CH5～8 默认不改变目标，也可在地面站将其中一路绑定到 `configurationAngle`。
-- **独立构型控制** 读取 `targets.configuration[]`，跟踪子机减父机的滚转角差。倍率 `configurationControlScale=0` 时保留测量，清除该控制器的积分与输出，分段偏置仍然有效。倍率大于 0 时，独立构型 PID 的输出会另外叠加到副翼上。
+- **等效滚转** 由 [EquivalentRollController](../src/control/equivalent_roll/equivalent_roll_controller.cpp) 计算等效滚转角和各机 p 的平均值，启用时运行一次 PID。
+- **分段滚转** 沿用 TonyAircraftReality 的相邻区段划分。用两端 IMU 滚转角的短弧中点近似梁段平均滚转角，机体滚转角速度 p 取两端均值。每段调用同一份 [RollPid::updateMeasured](../src/control/roll_common/roll_pid.cpp)，独立存储积分、差分和滤波历史。
+- **分段目标** 由 [readControlIntent()](../src/control/control_modes.cpp) 写入 `targets.segmentedRoll[]`。每段跟踪自己的绝对滚转角。主机 SD 参数 `configurationAngle` 使用度，默认 0，生成目标时转换为弧度。CH5～8 默认不改变目标，也可在地面站将其中一路绑定到 `configurationAngle`。
+- **等效滚转内部的构型 PID** 读取 `targets.configuration[]`，跟踪子机减父机的滚转角差。倍率 `configurationControlScale=0` 时保留测量，清除构型积分与输出，分段偏置仍然有效。倍率大于 0 时，构型 PID 的输出会另外叠加到副翼上。
 
 ## 对称上反与下反
 
@@ -22,7 +22,7 @@ CH1 给滚转角，CH2 给俯仰角。单机保留原 PID，手动保留直通�
 | 10 | 5 | +15 | +5 |
 | 0 | −5 | −5 | +5 |
 
-分段 PID 跟踪两端机身滚转角的均值。假设 A 机水平，要满足 BA 均角 +5° 和 AC 均角 −5°，B、C 机的滚转角应分别为 +10°、−10°。若此时也启用独立构型 PID，它会要求 B、C 相对 A 的角差分别为 +5°、−5°，与上述段均角目标不兼容。仅通过分段滚转控制对称变形时，保持 `configurationControlScale=0`。
+分段 PID 跟踪两端机身滚转角的均值。假设 A 机水平，要满足 BA 均角 +5° 和 AC 均角 −5°，B、C 机的滚转角应分别为 +10°、−10°。若此时也启用构型 PID，它会要求 B、C 相对 A 的角差分别为 +5°、−5°，与上述段均角目标不兼容。仅通过分段滚转控制对称变形时，保持 `configurationControlScale=0`。
 
 角度 PI 给出限幅、滤波后的速率目标，角速度 PID 加前馈给出原尺度滚转控制量。共用原机的 `Kp_roll_angle`、`Ki_roll_angle`、`Kp_roll_rate`、`Ki_roll_rate`、`Kd_roll_rate`、`Kff_roll_rate`、限幅和滤波参数。无增量反步、跟踪微分器或法向加速度分配。滚转仅需滚转角与 p，不读取中心迎角、空速或上一拍舵偏，也没有用俯仰角代替迎角。
 
@@ -44,7 +44,7 @@ B、C 沿用策略 1 的原滚转系数。两端机身各自两片副翼的平�
 
 ## 更多机身与日志
 
-[分段控制器](../src/control/segmented_roll_controller.cpp) 按子机 B～G 存储 BA、AC、DB、CE、FD、EG。左至右的物理顺序如下。
+[分段控制器](../src/control/segmented_roll/segmented_roll_controller.cpp) 按子机 B～G 存储 BA、AC、DB、CE、FD、EG。左至右的物理顺序如下。
 
 | 机数 | 机身 | 段下标 |
 | --- | --- | --- |
@@ -63,7 +63,7 @@ B、C 沿用策略 1 的原滚转系数。两端机身各自两片副翼的平�
 
 日志 `segmentedRollControlOutput` 中 `selected` 和 `valid` 分别表示已选中和本拍有效，`angleTarget/angleMean`、`rateTarget/rateMean` 是各段目标与反馈，`pidOutputs` 是分配前的 n−1 路输出。分段模式下 `equivalentRollControlOutput.pidOutput` 和 `rateTarget` 均为零。
 
-主机每周期采集一次 [RollFeedback](../src/control/roll_feedback.cpp)。两个控制器读取同一份测量数据，各自只写自己的输出，调用顺序互不影响。等效 PID 启用时沿用原反馈计算。多机分段或手动模式下，等效控制器在反馈有效时用圆均值和各机 p 的平均值刷新 `equivalentRollAngle` 和 `equivalentRollRate`，反馈无效时这两项记零。有效测量的记录独立于分段 PID 的目标与时间步校验。
+多机主机在等效滚转任务触发时采集一次 [RollFeedback](../src/control/roll_common/roll_feedback.cpp)。两个控制器读取同一份测量数据，各自只写自己的输出，调用顺序互不影响。等效 PID 启用时沿用原反馈计算。多机分段或手动模式下，等效控制器在反馈有效时用圆均值和各机 p 的平均值刷新 `equivalentRollAngle` 和 `equivalentRollRate`，反馈无效时这两项记零。有效测量的记录独立于分段 PID 的目标与时间步校验。
 
 任一侧上行链未通过原新鲜度判据、滚转输入非有限或时间步异常时，分段滚转本拍贡献为零，恢复时重新初始化各段 PID。新鲜度按整侧收帧判断，无法区分每个转发机的样本年龄。其他控制通道保留各自处理。
 

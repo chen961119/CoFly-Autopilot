@@ -6,11 +6,9 @@ extern float ActuatorOutput[5];
 
 bool attachActuators();
 void commandSafeActuatorPositions();
-// 本机最终逻辑指令转物理 PWM。
-void convertControlCommandsToPWM();
-// 仅打包已有子机指令，不运行控制器、mixer 或交联。
-void prepareActuatorCommands();
+struct ControlSample;
+// Mixer 共用入口，锁存链路和控制结果，再将五路逻辑指令映射为 PWM。
+bool mixAndMapControls(ControlSample &input, bool enabled);
 void applyActuatorCommands();
 
 void finalizeActuatorPwm(bool locked);
-bool prepareActuatorCommandsChecked();

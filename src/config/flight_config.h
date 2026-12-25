@@ -1,51 +1,16 @@
 #pragma once
 
+// 实飞只使用一个 IMU。切换芯片后需重新标定。
+// #define USE_MPU6050_I2C
+// #define USE_ICM42688P_I2C
+#define USE_BMI088_SPI
 
-// 各通道软件上下限为 SD 参数 pwm_servo1_min_us/max_us 至 pwm_servo5_min_us/max_us，
-// 声明与默认值见 parameters/control_parameters.h/.cpp。
 
-// 驱动范围独立于软件限幅，覆盖全部合法锁定位置（绝对 trim）。
-constexpr int PWM_SERVO_ATTACH_MIN_US = 1000;
-constexpr int PWM_SERVO_ATTACH_MAX_US = 2000;
-constexpr bool validActuatorPwmLimits(int minimum, int maximum) {
-  return PWM_SERVO_ATTACH_MIN_US <= minimum && minimum <= maximum &&
-         maximum <= PWM_SERVO_ATTACH_MAX_US;
-}
-
-// Identity is an EEPROM boot parameter; count is COFLY_AIRCRAFT_COUNT in aircraft_config.h.
-// 俯仰算法由 SD 参数 pitch_controller 选择：0 PID，1 INDI。
-
-// MT6701 is measurement/logging only. Wing control uses adjacent IMU rolls.
-// #define expensive
-
-// #define EXTIMU
-#define INTIMU
-
-// Storage profile label only; COFLY_AIRCRAFT_COUNT=1 selects single-aircraft operation.
-#define TEAM
-
+#if (defined(USE_BMI088_SPI) + defined(USE_MPU6050_I2C) + defined(USE_ICM42688P_I2C)) != 1
+#error "Select exactly one IMU in config/flight_config.h"
+#endif
 
 #define USE_SBUS_RX
 
-// IMU 选择宏同时决定机间状态发送使用的数据源。
-#define USE_MPU6050_I2C
-
-enum FlightMode {
-  MANUAL_MODE = 0,
-  STABILIZE_MODE = 1,
-};
-
-// 陀螺仪量程只能启用一项，单位 deg/s。
-#define GYRO_250DPS // 当前默认量程
-// #define GYRO_500DPS
-// #define GYRO_1000DPS
-// #define GYRO_2000DPS
-
-// 加速度计量程只能启用一项，单位 g。
-#define ACCEL_2G // 当前默认量程
-// #define ACCEL_4G
-// #define ACCEL_8G
-// #define ACCEL_16G
-
-// #define USE_BAROMETER
 // 启用气压计前需确认板上焊点已短接，并评估读取耗时对循环周期的影响。
+// #define USE_BAROMETER

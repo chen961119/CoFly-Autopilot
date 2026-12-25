@@ -15,6 +15,7 @@
 #include "parameters/parameter_save_debounce.h"
 #include "parameters/parameter_sd.h"
 #include "parameters/parameter_text.h"
+#include "sensors/imu_config.h"
 #include "sensors/sensor_processing.h"
 #include "sensors/sensor_calibration.h"
 #include "system/device_reboot.h"
@@ -698,8 +699,8 @@ bool saveImuCalibrationParameters(const float *offsets) {
                fingerprint = indices.imuChecksum;
   if (marker == count || model == count || fingerprint == count)
     return false;
-  candidate[model] = 1;
-  candidate[fingerprint] = imuCalibrationFingerprint(offsets, 1);
+  candidate[model] = Imu::calibrationModel;
+  candidate[fingerprint] = imuCalibrationFingerprint(offsets, Imu::calibrationModel);
   candidate[marker] = 1;
   bool sd = false, ee = false;
   for (size_t i = 0; i < count; ++i) {

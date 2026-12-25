@@ -18,6 +18,7 @@
 #include "actuators/actuator_output.h"
 // [CoFly HIL 2026-10-27 v1.0] 对照新控制实例/滤波状态；旧手动控制器已移除，不能恢复。
 void hilResetSharedControl(){
+  resetControlPipeline();
   controlControllers()=ControllerInstances{};
   equivalentRollControlOutput={};segmentedRollControlOutput={};pitchPidControlOutput={};pitchIndiControlOutput={};
   rollDampingControlOutput={};yawRateControlOutput={};throttleControlOutput={};configurationControlOutput={};

@@ -74,9 +74,9 @@ USB 与 X6 使用同一套 GCS/PARAM 协议，各自维护收发和参数列表�
 
 ## 传感器识别说明
 
-返回固件编译配置与实际采样路径，未进行硬件健康检测。当前 `INTIMU + USE_MPU6050_I2C` 的初始化/主循环实际使用 BMI088 SPI，写入沿用的 `*_6050` 变量，因此显示 `BMI088_SPI`。
+返回固件编译配置与实际采样路径，未进行硬件健康检测。实飞固件通过 `imu` 上报所选驱动名，默认是 `BMI088_SPI`。`imu_sampled=1` 表示启用了实物采样，旧版固件按原驱动名识别。HIL 上报 `imu=HIL_STATE`。
 
-主循环还采样 MS4525 空速和 MT6701 转角。外置 IMU 受 `EXTIMU` 控制。BMP280 即便启用，主循环目前未调用 `getbarodata()`，显示 `INITIALIZED_NOT_SAMPLED`。磁力计/GPS/地速/高度未报告为有效。
+实飞还采样 MS4525 空速和 MT6701 转角。BMP280 未启用时显示 `DISABLED`，启用后按可用性显示 `SAMPLED_2HZ` 或 `OFFLINE`。磁力计/GPS/地速/高度未报告为有效。
 
 OLED 的 `Relat`、USB/X6 `DATA.angle` 和角度读数显示本机 MT6701 的 `relativeAngle_ready`，由绝对角减 offset 并处理 ±180° 跨零点得到，所有机号均不做 reverse，显示为度。有效性只取决于本机 MT6701。构型控制、控制分配、翼面图、机间通讯和原有调试路径继续使用相邻 IMU 滚转差：AB=B−A、AC=C−A、BD=D−B、CE=E−C、DF=F−D、EG=G−E；MT6701 日志字段保留。
 
@@ -141,11 +141,11 @@ CAPS/DATA 返回 TSV 的 `key=value` 字段，定义见 `station_protocol.py`。
 | `parent_ms` | 从机收到校验通过且本机可解码的上级命令的时间。上级重复发送旧命令也会刷新接收时间 |
 | `sbus_lost_frames` | 自启动以来收到的带 lost-frame 位（`0x04`）的完整 SBUS 帧数。同时置位 failsafe 也只计一次。未收到新帧、半帧、反复读取同一份快照均不计数。实际漏收的无线包数可能与此值不同 |
 
-校准目标：`IMU/GYRO/ACCEL`（当前 BMI088 SPI 路径，三个标识均执行整组陀螺仪与加速度计零偏校准）、`AIRSPEED`、`ROTATE`。`EXTIMU`、气压计校准返回 `UNSUPPORTED_SENSOR`。SENSOR_SET 接收单个 ASCII 设置标识，界面暂提供 DEFAULT。模式标识 MANUAL/STABILIZE 分别对应手动和增稳；积分由本机参数 `integralControlEnabled` 控制。
+校准目标：`IMU/GYRO/ACCEL`（三个标识均执行整组陀螺仪与加速度计零偏校准）、`AIRSPEED`、`ROTATE`。气压计校准返回 `UNSUPPORTED_SENSOR`。SENSOR_SET 接收单个 ASCII 设置标识，界面暂提供 DEFAULT。模式标识 MANUAL/STABILIZE 分别对应手动和增稳；将本机[对应的积分增益](../../docs/control-architecture.md#各环积分增益)设为 0 即可关闭该环积分。导入旧备份时按照[参数迁移规则](../../docs/parameter-storage.md)处理原积分开关。
 
 CAPS 的 `calibration=SUPPORTED` 表示支持校准。飞机必须锁定，存在待重启配置时拒绝校准。USB/X6 共用一个校准任务；忙时拒绝重复校准、遥控校准保存及重启，校准期间禁止解锁。任务按控制周期采样，串口可继续收发；断开地面站不会重复或中断已接受的任务，可重连后用 `GCS CAL_STATUS id` 查询。
 
-- IMU 与按键 31 使用相同的采样流程，约 3 秒采集 12000 组原始数据。操作者须全程保持水平静止，固件不再检查倾斜、运动或采样方差。仍检查 BMI088 芯片身份，沿用安装轴映射和 g/deg/s 单位。成功后更新整组零偏、指纹及有效标记，延迟 2 秒写入 EEPROM。
+- IMU 与按键 31 使用相同的采样流程，约 3 秒内默认采集 12000 组原始数据，I²C 驱动采集 1500 组。操作者须全程保持水平静止，固件不再检查倾斜、运动或采样方差。仍检查所选 IMU 芯片身份，沿用安装轴映射和 g/deg/s 单位。成功后更新整组零偏、指纹及有效标记，延迟 2 秒写入 EEPROM。
 - 空速：保持空速管无风，约 2 秒采集 100 组完整且状态正常的压力数据，以均值更新零点，方差过大时拒绝；不重复累加旧零点。仅本次上电有效，下次上电沿用自动校零。无足够有效数据时最多等待 15 秒后失败。
 - MT6701：将当前位置设为零点，读取失败或参数服务拒绝时保留旧零点；成功后立即显示 0，沿用 EEPROM 延迟保存。
 
@@ -184,7 +184,7 @@ pio run -e teensy41
 
 ### 通过遥控器修改参数
 
-[查看全部 57 个可映射参数、默认值及范围](../../docs/radio-tuning.md)。
+[查看全部 56 个可映射参数、默认值及范围](../../docs/radio-tuning.md)。
 
 1. 锁定飞机，在“遥控器”页等待自动读参完成。下拉列表包含可即时修改的控制参数，例如 `configurationAngle`、`Kp_roll_angle` 和 `brake_enabled`。
 2. 选择通道和参数，填写通道归一化为 −1 和 +1 时的两个端值。两个值可反向，须在参数范围内且不相等。一个参数只能绑定一路。选择“未分配”可解除映射。

@@ -1,10 +1,12 @@
 #pragma once
 #include <stdint.h>
 
+constexpr uint32_t MixerPeriodUs = 1000;
+
 struct FlightTimingStats {
   uint32_t cycles, missedReleases, maxPeriodUs, maxExecutionUs;
   uint32_t maxImuToPwmUs, lastImuToPwmUs;
-  uint32_t intervalsAtLeast4ms, executionsOver2ms;
+  uint32_t intervalsAtLeast2ms, executionsOver1ms;
   uint64_t totalPeriodUs;
 };
 FlightTimingStats flightTimingStats();
@@ -12,11 +14,11 @@ void finishFlightCycle(uint32_t imuToPwmUs, uint32_t executionUs, uint32_t misse
 
 constexpr int CONTROL_LOOP_RATE_HZ = 500;
 
-// current_time 为本轮起点的 micros() 时间戳（μs），dt 为相邻两轮间隔（秒）。
+// Mixer 周期使用 current_time 和 dt，各控制器按各自消费的 IMU 时间计算间隔。
 extern float dt;
 extern unsigned long current_time;
 
-void updateFlightClock(); // 使用无符号差值计算，兼容 micros() 回绕。
+void updateFlightClock();
 
 // 使用 current_time 忙等到本轮达到目标周期；freq 单位为 Hz。
 // 若本轮已超时则立即返回，无法补偿超时。

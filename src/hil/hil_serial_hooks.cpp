@@ -22,7 +22,6 @@ void serialDisarm(){for(unsigned i=0;i<count;++i)links[i].txPermit=links[i].rxPe
 void serialArmRx(LinkKind k,uint8_t mask){for(unsigned i=0;i<count;++i)if(links[i].kind==k)links[i].rxPermit=(mask&links[i].side)!=0;}
 void serialArmTx(LinkKind k,uint8_t mask){for(unsigned i=0;i<count;++i)if(links[i].kind==k)links[i].txPermit=(mask&links[i].side)!=0;}
 bool serialTxAllowed(LinkKind k,const void*p){auto*l=find(k,p);return l&&fault==SerialFault::None&&l->txPermit&&!l->txDone;}
-void serialNotDue(LinkKind k,const void*p,uint32_t next){auto*l=find(k,p);if(!l)return;l->txDone=true;l->txPermit=false;l->nextDue=next;}
 void serialSubmitted(LinkKind k,const void*p,const uint8_t*b,size_t n,size_t submitted){auto*l=find(k,p);if(!l)return;
   if(l->txDone){serialFault(SerialFault::DuplicateTx);return;}l->txDone=true;l->txPermit=false;
   if(n!=submitted){serialFault(SerialFault::TxPartial);return;}l->txSent=true;l->txBytes=uint16_t(n);l->txHash=fingerprint(b,n);}

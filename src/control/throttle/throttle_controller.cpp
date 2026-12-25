@@ -1,5 +1,4 @@
-#include "control/throttle_controller.h"
-#include "control/control_output.h"
+#include "control/throttle/throttle_controller.h"
 #include "parameters/control_parameters.h"
 #include "system/flight_clock.h"
 #include <stdint.h>
@@ -19,9 +18,8 @@ float clamp(float value, float minimum, float maximum) {
 
 void ThrottleController::update(float throttleTarget, float measuredAirspeed,
                                 bool feedbackValid, bool enabled,
-                                bool integralEnabled) {
+                                float dt) {
   using namespace ControlParameters;
-  auto &output = throttleControlOutput;
   output = {};
   const float stick = finiteFloat(throttleTarget) ? clamp(throttleTarget, 0, 1) : 0;
   output.throttleCommand = stick; // 手动、禁用或无有效反馈时直通。
@@ -36,7 +34,7 @@ void ThrottleController::update(float throttleTarget, float measuredAirspeed,
       finiteFloat(throttle_cruise) && throttle_cruise >= 0 && throttle_cruise <= 1;
 
   if (validFeedback && validParameters) {
-    // 50 Hz 空速在控制周期之间零阶保持；按实际控制 dt 做一阶低通。
+    // 只在空速采样时更新，dt 来自相邻两次空速读取。
     if (!filterInitialized || airspeed_lpf_hz == 0) filteredAirspeed = measuredAirspeed;
     else {
       const float tau = 1.0f / (6.2831853f * airspeed_lpf_hz);
@@ -60,7 +58,7 @@ void ThrottleController::update(float throttleTarget, float measuredAirspeed,
   output.airspeedTarget = airspeed_min + stick * (airspeed_max - airspeed_min);
   output.airspeedError = output.airspeedTarget - filteredAirspeed;
   const float proportional = Kp_airspeed * output.airspeedError;
-  if (!integralEnabled || Ki_airspeed == 0) integral = 0;
+  if (Ki_airspeed == 0) integral = 0;
   else {
     const float candidate = clamp(integral + Ki_airspeed * output.airspeedError * dt, -0.3f, 0.3f);
     const float candidateOutput = throttle_cruise + proportional + candidate;
@@ -70,4 +68,18 @@ void ThrottleController::update(float throttleTarget, float measuredAirspeed,
   }
   output.integralTerm = integral;
   output.throttleCommand = clamp(throttle_cruise + proportional + integral, 0, 1);
+}
+
+ThrottleControlOutput ThrottleController::select(float target, bool valid, bool enabled) {
+  const float stick = finiteFloat(target) ? clamp(target, 0, 1) : 0;
+  const bool automatic = enabled && ControlParameters::airspeed_control_enabled != 0;
+  if (!valid) filterInitialized = false;
+  if (!automatic || !valid || stick <= 0.02f) {
+    integral = 0;
+    output = {};
+    if (filterInitialized) output.filteredAirspeed = filteredAirspeed;
+  }
+  if (!output.speedControlActive)
+    output.throttleCommand = automatic && stick <= 0.02f ? 0.0f : stick;
+  return output;
 }

@@ -18,7 +18,6 @@ struct FlightServiceSample {
   PitchController activePitchController, previousPitchController;
   float mixerStrategyCommand, configurationControlScale, configurationAngle;
   bool brakeEnabled, controlModeChanged;
-  int32_t integralControlEnabled;
   ControlTargets targets;
   EquivalentRollControlOutput equivalentRollControlOutput;
   SegmentedRollControlOutput segmentedRollControlOutput;

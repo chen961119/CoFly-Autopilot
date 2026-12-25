@@ -35,6 +35,12 @@ initHIL
 
 再次运行 `buildHIL` 前，先保存并关闭已打开的 HITL 模型。生成器在工作目录暂存模型，检查通过后发布到 `build/models/n<机数>/`。缺失模型、机数或 MATLAB 版本不匹配时，初始化会提示重新构建。请在 [host/templates](host/templates) 或 [生成脚本](scripts/buildFleetDiagram.m) 中维护结构改动。
 
+## 板上 HIL 和本机 SIL 的控制任务
+
+实飞与 HIL 使用同一个 [FreeRTOS 入口](../../src/main.cpp)。HIL 在板上创建实际控制线程，由会话任务在协议允许的阶段唤醒，PC 暂停时控制器不继续积分。SIL 在本机同步调用同一组任务处理函数。两者使用相同的串口帧校验、虚拟锁定与 PWM 返回协议。HIL 不初始化舵机或驱动 FlexPWM。各模式的时钟、输入与任务差异见[运行架构](../../docs/architecture.md#实飞hil-与-sil-的共用范围)。
+
+完成本机 SIL 构建后，可在仓库根目录执行 `python tools/rtos_replay/sil_lockstep.py`。该测试加载当前机数的 DLL，建立内存串口并运行两轮会话，检查上行 34 字节状态帧、下行 40 字节命令帧、重复请求、虚拟锁定和逐步 PWM 一致性。它不依赖实板或 Simulink 模型。
+
 ## 本机 SIL 闭环
 
 在 [initHIL.m](initHIL.m) 的 `[2]` 选择端点。三种方式共用同一套模型、场景、UDP 协议和日志。
@@ -47,7 +53,7 @@ initHIL
 
 [本机编译脚本](host/sil/build.py) 直接编译 [控制器](../../src/control)、[混控](../../src/allocation)、[机间通信](../../src/interaircraft_comm) 及 [HIL 会话](../../src/hil) 等源码。更新控制律、默认参数或机数后重新运行 `buildHIL`。主机编译使用 64 位 Python 和 MATLAB 的 C++17 编译器，不生成 Teensy 固件。
 
-每次 Run，[Python 服务](host/sil/sil_boards.py) 按机号加载独立的 [C++ 实例](host/sil/node.cpp)，连接左右相邻的内存串口。各机独立保存参数、积分器和滤波历史。每拍由 [hil_output.cpp](../../src/hil/hil_output.cpp) 调用主工程的 `runControlCycle()`，逻辑步长 2 ms。机间帧仍经原编解码、限频和校验。停止后进程退出。READY 行所示目录的 `sil.json` 记录每机实际计算次数 `cycles`、提交应答数、参数应答数及错误。
+每次 Run，[Python 服务](host/sil/sil_boards.py) 按机号加载独立的 [C++ 实例](host/sil/node.cpp)，连接左右相邻的内存串口。各机独立保存参数、积分器和滤波历史。每拍由 [hil_runtime.cpp](../../src/hil/hil_runtime.cpp) 按 2 ms 逻辑步长调用实飞的快照发布、控制和混控函数。状态帧按新 IMU 发布，命令帧按混控结果或新收到的上级命令发送。停止后进程退出。READY 行所示目录的 `sil.json` 记录每机实际计算次数 `cycles`、提交应答数、参数应答数及错误。
 
 SIL 不接触实板、SD 卡、EEPROM 或真实舵机，不能验证 Teensy 执行时间、串口电气特性或网线丢包。PC 和 Teensy 的浮点结果也可能有差异。判断跟踪效果请查看各机滚转、指令和 PWM。完成拍数只说明会话正常推进。
 
@@ -94,7 +100,7 @@ hilCfg.VirtualParamImport = true;
 
 - 开启导入后，初始化程序按 `hilCfg.Plant` 自动读取 `plants/<Plant>/params/<机号>/params.cfg`，无需另选文件夹。当前 `flexible` 使用 [A 机](plants/flexible/params/A/params.cfg)、[B 机](plants/flexible/params/B/params.cfg) 和 [C 机](plants/flexible/params/C/params.cfg) 的空速闭环参数表。示例使用增稳模式、零构型偏角，刹车关闭。当前仿真通过主机的 `flight_mode`、`configurationAngle` 和 `brake_enabled` 参数设置这三项。所选模型缺表或机数不符时，初始化会报告具体文件和错误。
 - 每机参数表现有 139 项。相较于旧版 136 项表，新增 `roll_controller`（默认 0，整机等效滚转 PID）、`indi_pitch_up_rad` 和 `indi_pitch_down_rad`（默认各 20°，以弧度存储）。旧表缺项时飞控会拒绝导入。升级时请同步更新参数表和 SIL 模块或台架固件。
-- 增稳模式下，反馈有效且油门杆量大于 0.02 时，[主机空速控制器](../../src/control/throttle_controller.cpp) 根据杆量在 8 至 22 m/s 之间线性设置目标空速。杆量 0.30 对应 12.2 m/s，0.35 对应 12.9 m/s。此时脚本指定的杆量和最终输出的油门可以不同。
+- 增稳模式下，反馈有效且油门杆量大于 0.02 时，[主机空速控制器](../../src/control/throttle/throttle_controller.cpp) 根据杆量在 8 至 22 m/s 之间线性设置目标空速。杆量 0.30 对应 12.2 m/s，0.35 对应 12.9 m/s。此时脚本指定的杆量和最终输出的油门可以不同。
 - 设为 `false` 时，SIL 使用主代码编译时的默认值，实物板启动时读取 SD 参数，没有有效表时使用板载默认值，机号仍由板端配置决定。
 - 设为 `true` 后，[初始化程序](host/initialization/coflyReadFlightParams.m) 按机号读取指定目录下的 `A/params.cfg`、`B/params.cfg` 等，校验机数、编号、记录数、格式和 CRC32。每机文件上限 16 KiB。示例为白鹿原“柔性1”三机实飞表，与动力学对象的选择相互独立。可以查看 `hilVars.CL_RT_FlightParams.A.Kp_roll_angle`。此时尚未发送。
 - 每次点击 **Run**，主机先确认所有节点都支持导入，再经本机或台架 UDP 按机号分发。各节点在控制器复位前校验完整表和参数范围，只在 RAM 中生效。全部确认后才进入控制计算。错机号、缺项、非法参数、旧固件或传输失败均中止本次会话，不自动改用其他参数。三机全部确认时 `CoFlyLockstepTrace.VirtualParamMask` 为 7。
@@ -132,8 +138,9 @@ anglesA = rad2deg(out.surfaceInputLog.Data(k, 1 + [0 n 2*n]));
 
 两种对象均采用 2 ms 固定步长。令 r[k] 和 y[k] 分别为相对中立的目标偏角和实际偏角，单位 rad。各机各舵面独立保存状态，初始偏角和延迟历史为零。每次成功推进动力学后才更新一次舵机。脚本、遥控器和 flexible 的离线回放使用相同的对象实现。
 
-- **flexible 升降舵** 使用 [ElevatorServo.h](plants/flexible/ElevatorServo.h)，按 flexible 分支 d6024ca 的 INDI 默认估计模型设置。纯延迟为 30 ms（15 拍），时间常数为 15 ms，采用与估计器相同的后向欧拉递推。y[k+1] = y[k] + (2/17) × (r[k−15] − y[k])。从 0 ms 开始的阶跃在 30 ms 时进入一阶环节，32 ms 时首次记录非零偏转。20° 为相对配平的单侧行程。模型参数独立于飞控参数导入，修改控制器不会自动改变对象。
-- **两种对象的副翼及 multibody 升降舵** 继续用 [servo_dynamics.h](plants/servo_dynamics.h)，无纯延迟，时间常数 20 ms。零阶保持离散化系数为 1 − exp(−2/20)，阶跃后 2 ms 达到 9.52%，20 ms 达到 63.21%。
+- **flexible 全部舵面** 通过 [ServoDelay.h](plants/flexible/ServoDelay.h) 分别延迟 10 ms（5 拍）。从 0 ms 开始的阶跃在 10 ms 时进入各自的一阶环节，12 ms 时首次记录非零偏转。左右副翼使用 [AileronServo.h](plants/flexible/AileronServo.h)，时间常数为 15 ms。零阶保持离散化系数为 1 − exp(−2/15)，首次非零偏转达到阶跃幅值的 12.48%。
+- **flexible 升降舵** 在延迟后使用 [ElevatorServo.h](plants/flexible/ElevatorServo.h) 的 15 ms 时间常数和后向欧拉递推，y[k+1] = y[k] + (2/17) × (r[k−5] − y[k])。20° 为相对配平的单侧行程。导入 flexible 随附的 A、B、C 参数后，INDI 升降舵估计延迟 `indi_pitch_servo_delay_s` 为 0.01 s。模型和估计器分别配置，修改其中一项不会自动修改另一项。
+- **multibody 副翼和升降舵** 继续使用 [servo_dynamics.h](plants/servo_dynamics.h)，无纯延迟，时间常数 20 ms。零阶保持离散化系数为 1 − exp(−2/20)，阶跃后 2 ms 达到 9.52%，20 ms 达到 63.21%。
 - 两种对象的油门均绕过舵机，flexible 推力仍单独使用原有 20 ms 一阶响应。
 
 - `out.surfaceInputLog.Data` 记录舵机前的目标偏角和归一化油门。
@@ -755,7 +762,7 @@ A、B、C 的 `Kp_pitch_rate` 保持试飞值 0.31512678，`Kd_pitch_rate` 保�
 
 最初复制白鹿原“柔性1”的 A、B、C 参数表时，仅修改空速控制开关和 CRC32。每机 136 项，保留俯仰角速度积分上限 0.8 和模型推力斜率 0.01 N/μs。下述对照数据来自后续空速参数整定之前。
 
-用 `initHIL.m` 默认滚转阶跃运行 5000 拍，另跑俯仰阶跃 25000 拍。两次 SIL 会话三机均确认导入，掩码为 7。俯仰阶跃保持与前次相同的杆量，最后 5 秒 A 机平均空速由 18.98 降至 13.12 m/s，三机平均俯仰由 2.32° 提高至 2.98°。目标空速为 12.2 m/s。按[空速控制器](../../src/control/throttle_controller.cpp) 复算，积分项约在 10.52 秒达到 −0.3 下限，末段 A 机油门约 16.26%。未调整控制增益。对照曲线及 CSV 保存在本机 `runs/flex1_airspeed/`。
+用 `initHIL.m` 默认滚转阶跃运行 5000 拍，另跑俯仰阶跃 25000 拍。两次 SIL 会话三机均确认导入，掩码为 7。俯仰阶跃保持与前次相同的杆量，最后 5 秒 A 机平均空速由 18.98 降至 13.12 m/s，三机平均俯仰由 2.32° 提高至 2.98°。目标空速为 12.2 m/s。按[空速控制器](../../src/control/throttle/throttle_controller.cpp) 复算，积分项约在 10.52 秒达到 −0.3 下限，末段 A 机油门约 16.26%。未调整控制增益。对照曲线及 CSV 保存在本机 `runs/flex1_airspeed/`。
 
 ### 2026-12-21 flexible 三机俯仰跟踪误差排查
 
@@ -768,7 +775,7 @@ A、B、C 的 `Kp_pitch_rate` 保持试飞值 0.31512678，`Kd_pitch_rate` 保�
 |柔性1 仅将 `FlexibleThrustSlope` 从 0.01 调至 0.002 N/μs|1367069441|9.62|2.981|0.019|
 |主代码默认参数|2362240529|18.86|2.401|0.599|
 
-按 [俯仰 PID](../../src/control/pitch_pid_controller.cpp) 和角速度滤波器从姿态及角速度日志复算，柔性1 原参数的 A、B、C 机分别约在 18.97、8.14、8.12 秒达到角速度误差积分上限 0.8 rad。末段积分项最多提供约 3.44° 升降舵上偏，实际平均上偏约 3.78°、4.01°、4.00°。剩余控制量依赖非零角度误差产生的目标角速度。推力映射在 10 m/s 配平推力上额外叠加了 30% 油门的 1.50 N，改变了工作点。两组临时设置仅用于定位原因，推力斜率仍需实测标定。本机图表和逐拍数据见 `runs/lag20-20261221/pitch_evidence.png` 和同名 CSV。
+按 [俯仰 PID](../../src/control/pitch_pid/pitch_pid_controller.cpp) 和角速度滤波器从姿态及角速度日志复算，柔性1 原参数的 A、B、C 机分别约在 18.97、8.14、8.12 秒达到角速度误差积分上限 0.8 rad。末段积分项最多提供约 3.44° 升降舵上偏，实际平均上偏约 3.78°、4.01°、4.00°。剩余控制量依赖非零角度误差产生的目标角速度。推力映射在 10 m/s 配平推力上额外叠加了 30% 油门的 1.50 N，改变了工作点。两组临时设置仅用于定位原因，推力斜率仍需实测标定。本机图表和逐拍数据见 `runs/lag20-20261221/pitch_evidence.png` 和同名 CSV。
 
 ### 2026-12-21 两种模型统一采用 20 ms 一阶惯性
 

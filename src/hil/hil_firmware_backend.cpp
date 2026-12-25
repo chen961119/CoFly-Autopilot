@@ -5,7 +5,7 @@
 #include "config/hil_config.h"
 #if COFLY_BUILD_HIL
 #include "hil/hil_firmware_backend.h"
-#include "hil/hil_adapter.h"
+#include "hil/hil_runtime.h"
 #include "hil/hil_profile.h"
 #include "hil/hil_virtual_params.h"
 #include "hil/hil_output.h"
@@ -19,12 +19,12 @@ bool HilFirmwareBackend::canStartSession()const{return hilProfileReady()&&hilPar
 void HilFirmwareBackend::beginQuiescence(){hilBeginQuiescence();}
 bool HilFirmwareBackend::quiescent(uint32_t n){return hilSerialQuiescent(n);}
 void HilFirmwareBackend::resetControl(){hilResetSerialBindings();hilResetSharedControl();}
-bool HilFirmwareBackend::prepare(const Hil::State&s,uint32_t k,bool first){return hilBeginSerialStep()&&hilApplyLocalState(s,k,first);}
+bool HilFirmwareBackend::prepare(const Hil::State&s,uint32_t k,bool){return hilBeginSerialStep()&&Hil::prepareImu(s,k);}
 void HilFirmwareBackend::serviceSerial(){hilServiceSerial();}
 void HilFirmwareBackend::armReceive(Hil::Action a){hilArmReceive(a);}
 Hil::Evidence HilFirmwareBackend::transmit(Hil::Action a){return hilTransmitPhase(a);}
 bool HilFirmwareBackend::verifyReceive(Hil::Action a,uint8_t m,const uint32_t h[2],bool&c,Hil::Evidence&e){return hilVerifyReceive(a,m,h,c,e);}
-bool HilFirmwareBackend::run(uint16_t p[5]){return hilRunSharedControl(p);}
+bool HilFirmwareBackend::run(uint16_t p[5]){return Hil::runStep(p);}
 uint16_t HilFirmwareBackend::resultStatus()const{return hilVirtualOutputLocked()?1u:0u;}
 uint16_t HilFirmwareBackend::fault()const{return uint16_t(Hil::serialLastFault());}
 void HilFirmwareBackend::stop(){hilStopSerial();hilSetVirtualOutputPermit(false);Hil::restoreParameters();}

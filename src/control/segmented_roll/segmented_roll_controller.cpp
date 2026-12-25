@@ -1,4 +1,4 @@
-#include "control/segmented_roll_controller.h"
+#include "control/segmented_roll/segmented_roll_controller.h"
 
 #include "config/aircraft_config.h"
 #include "control/control_output.h"
@@ -14,9 +14,10 @@ float wrapAngle(float x) {
 } // namespace
 
 void SegmentedRollController::update(const float (&rollTargets)[CONTROL_AIRCRAFT_SLOTS],
-                                     bool enabled, bool integralEnabled, bool modeChanged,
-                                     const RollFeedback &feedback) {
-  auto &out = segmentedRollControlOutput;
+                                     bool enabled, bool modeChanged,
+                                     const RollFeedback &feedback, const ImuFeedback &imu,
+              SegmentedRollControlOutput &out) {
+  const float dt = imu.dt;
   out = {};
   out.selected = enabled && !aircraftIsSingle();
   const bool reset = !initialized;
@@ -36,8 +37,9 @@ void SegmentedRollController::update(const float (&rollTargets)[CONTROL_AIRCRAFT
     out.rateMean[s] = 0.5f * (feedback.rate[parent] + feedback.rate[child]);
 
     auto &pid = channels[s];
-    pid.prepare(integralEnabled, modeChanged, reset);
-    const auto result = pid.updateMeasured(out.angleTarget[s], out.angleMean[s], out.rateMean[s]);
+    pid.prepare(modeChanged, reset);
+    const auto result = pid.updateMeasured(out.angleTarget[s], out.angleMean[s], out.rateMean[s],
+                                           true, dt, imu.rollIntegralDt);
     if (!finiteRollValue(result.pidOutput)) {
       out = {};
       out.selected = true;

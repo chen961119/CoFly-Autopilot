@@ -6,7 +6,7 @@
 
 `airspeed_control_enabled=0`（源码默认值）时，手动和增稳均使用遥控基础油门。设为 1 后，A 主机在增稳模式、反馈和参数有效、杆量超过 2% 时运行空速闭环；手动模式仍为直通。B～G 不运行独立空速环，接收主机混控后的油门。SD 已保存的开关值会覆盖源码默认值。
 
-当前 `runMasterController()` 只按增稳模式传入控制器的 `enabled`，没有把飞行锁定条件传入。因此锁定时仍可能运行 PI、更新滤波和积累积分；输出层将本机实际 PWM 强制设为 `pwm_channel4_trim`。不能将“锁定输出安全位置”理解为“空速环已停止或积分已清零”。身份无效或有待重启参数时，主循环会提前返回，不执行该次控制更新。
+当前 `runAirspeedController()` 只按增稳模式传入控制器的 `enabled`，没有把飞行锁定条件传入。因此锁定时仍可能运行 PI、更新滤波和积累积分；输出层将本机实际 PWM 强制设为 `pwm_channel4_trim`。不能将“锁定输出安全位置”理解为“空速环已停止或积分已清零”。身份无效或有待重启参数时，主循环会提前返回，不执行该次控制更新。
 
 遥控归一化输入 -1～1 在准备目标时转换为 `manual_input[2]=(radio_channel3_normalized+1)/2`，并赋给 `targets.throttle`。手动混控直接读取 `manual_input[2]`，增稳油门控制器读取 `targets.throttle`。油门目标、手动基础油门和 PI 基础油门使用 0～1；混控差动叠加后可超出该范围，机间协议传输这个混控结果，最终由各机 PWM 输出层限幅。令 `u=targets.throttle`，闭环激活时的目标和基础输出为：
 
@@ -24,7 +24,7 @@ throttle = constrain(throttle_cruise + Kp_airspeed * error + integral, 0, 1)
 
 `airspeed` 是 MS4525 驱动经零偏扣除、负差压截零和固定密度 1.225 kg/m³ 换算的 m/s 值，保留未低通的数据供原有日志和诊断使用。它不是原始压力计数，也不是经过密度修正的真空速。
 
-传感器约 50 Hz 采样。控制器按实际控制周期 `dt` 对保持的采样值做一阶低通，`tau=1/(2*pi*airspeed_lpf_hz)`，`alpha=dt/(tau+dt)`。首个有效值直接初始化滤波器。空速反馈要求本次开机已成功完成启动校零或地面站校准，最近读取完整且状态为 0，样本年龄不超过 100 ms，数值有限并位于 0～100 m/s。无效反馈、无效控制周期（非有限、非正或超过 100 ms）及非法参数会退出闭环，清除积分并标记滤波器待重新初始化，退回遥控基础油门。增稳且开关为 1 时仍优先执行近零杆置零规则。
+传感器约 50 Hz 采样。`Airspeed` 收到每次读取结果后，按相邻空速读数的间隔 `dt` 更新一次低通和积分，首次采用 20 ms。`Mixer` 在两次读取之间保持最近的闭环输出，手动、禁用、近零杆与反馈失效每个控制周期都可切换。低通使用 `tau=1/(2*pi*airspeed_lpf_hz)`，`alpha=dt/(tau+dt)`。首个有效值直接初始化滤波器。空速反馈要求本次开机已成功完成启动校零或地面站校准，最近读取完整且状态为 0，样本年龄不超过 100 ms，数值有限并位于 0～100 m/s。无效反馈、无效控制周期（非有限、非正或超过 100 ms）及非法参数会退出闭环，清除积分并标记滤波器待重新初始化，退回遥控基础油门。增稳且开关为 1 时仍优先执行近零杆置零规则。
 
 手动模式、开关为 0 或近零杆仅清除积分，不会因这些条件本身重置滤波器；只要反馈、周期和参数有效，滤波值仍持续更新。
 
@@ -44,7 +44,7 @@ throttle = constrain(throttle_cruise + Kp_airspeed * error + integral, 0, 1)
 | `Ki_airspeed` | 0.01 | 积分增益，油门/((m/s)·s) |
 | `airspeed_lpf_hz` | 2 Hz | 反馈低通截止频率；0 关闭滤波 |
 
-`V_cruise` 仍单独用于偏航协调转弯，不决定速度环目标。速度积分项限制为 ±0.3；基础油门饱和时停止同方向积分，允许反向退出饱和。`integralControlEnabled=0` 或 `Ki_airspeed=0` 时清除 I 项。手动、近零杆、速度环禁用和无效反馈都会清除积分，退出这些条件后从零积累；锁定本身不会清除积分。改变飞行模式只有在后续实际执行控制器更新时才触发对应处理。
+`V_cruise` 仍单独用于偏航协调转弯，不决定速度环目标。速度积分项限制为 ±0.3；基础油门饱和时停止同方向积分，允许反向退出饱和。`Ki_airspeed=0` 时清除 I 项。手动、近零杆、速度环禁用和无效反馈都会清除积分，退出这些条件后从零积累；锁定本身不会清除积分。改变飞行模式只有在后续实际执行控制器更新时才触发对应处理。
 
 这些默认值仅为初始值，尚未经过实机调参。先根据实际机型确定目标范围和配平油门，再从 `Ki_airspeed=0` 调整比例，最后增加积分消除稳态误差。当前没有油门变化率限制或无扰切换；抗饱和针对基础油门，不反馈 mixer 差动和各机最终 PWM 的饱和状态。
 
@@ -56,7 +56,7 @@ throttle = constrain(throttle_cruise + Kp_airspeed * error + integral, 0, 1)
 
 ```powershell
 New-Item -ItemType Directory -Force .cache | Out-Null
-g++ -std=c++17 -O2 -ffast-math -I src test/control/throttle_controller_test.cpp src/control/throttle_controller.cpp src/control/control_output.cpp src/parameters/control_parameters.cpp -o .cache/throttle_controller_test.exe
+g++ -std=c++17 -O2 -ffast-math -I src test/control/throttle_controller_test.cpp src/control/throttle/throttle_controller.cpp src/control/control_output.cpp src/parameters/control_parameters.cpp -o .cache/throttle_controller_test.exe
 if ($LASTEXITCODE -ne 0) { throw "Throttle test build failed" }
 .\.cache\throttle_controller_test.exe
 ```

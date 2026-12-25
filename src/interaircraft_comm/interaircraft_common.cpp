@@ -1,17 +1,14 @@
 #include "config/aircraft_config.h"
-#include "config/flight_config.h"
 #include "config/serial_config.h"
 #include "interaircraft_comm/interaircraft_comm.h"
 #include "sensors/sensor_processing.h"
-#if COFLY_BUILD_HIL
-#include <cstring>
-#else
+#include "hil/hil_clock.h"
 #include "radio_comm/radio_comm.h"
 #include "control/command_generation.h"
-#include "control/control_modes.h"
+#include "control/control_sample.h"
+#include "parameters/parameter_service.h"
+#include "system/device_reboot.h"
 #include "system/rtos_sync.h"
-#include <FreeRTOS.h>
-#include <task.h>
 #include <cstring>
 
 namespace {
@@ -25,14 +22,13 @@ struct LinkReception {
 struct LinkTransmission {
   LocalLinkState local;
   SlaveCommand children[CONTROL_AIRCRAFT_SLOTS]{};
-  int commandDebug = 0;
-  int sensorDebug = 0;
-  bool enabled = false;
-  uint32_t generation = 0;
+  uint32_t generation = 0, commandRevision = 0;
+  bool published = false;
 };
 LinkReception publishedReception, controlReception;
 LinkTransmission publishedTransmission;
-#endif
+LinkReception rx; // Owned by Links. Reset only at boot or between sessions.
+} // namespace
 
 namespace CommandLinks {
 AircraftCommandLink *left = nullptr;
@@ -42,12 +38,13 @@ namespace SensorLinks {
 AircraftSensorLink *left = nullptr;
 AircraftSensorLink *right = nullptr;
 }
-#if !COFLY_BUILD_HIL
-} // namespace
-#endif
 
 // 身份参数加载后，仅构造并配置该机使用的命令链。
 void initializeCommandLinks() {
+  rx = {};
+  publishedReception = {};
+  controlReception = {};
+  publishedTransmission = LinkTransmission{};
   CommandLinks::left = nullptr;
   CommandLinks::right = nullptr;
   if (aircraftIsSingle() || !aircraftConfigurationValid())
@@ -89,77 +86,24 @@ void initializeSensorLinks() {
   }
 }
 
-#if COFLY_BUILD_HIL
-LinkReceiveTimes lastLinkReceiveTimes() {
-  auto *parent = aircraftIsLeft() ? CommandLinks::left : CommandLinks::right;
-  return {SensorLinks::left ? SensorLinks::left->lastReceivedAtMs() : 0,
-          SensorLinks::right ? SensorLinks::right->lastReceivedAtMs() : 0,
-          parent ? parent->lastValidCommandMs() : 0};
-}
-
-void receiveCommandData() {
-  if (aircraftIsSingle() || !aircraftConfigurationValid() || aircraftId() == 1)
-    return;
-  AircraftCommandLink *link = aircraftIsLeft() ? CommandLinks::left : CommandLinks::right;
-  if (link)
-    link->receiveCommandData();
-}
-
-void forwardReceivedChildCommands() {
-  if (aircraftIsSingle() || !aircraftConfigurationValid() || aircraftId() == 1)
-    return;
-  AircraftCommandLink *link = aircraftIsLeft() ? CommandLinks::left : CommandLinks::right;
-  if (link)
-    link->forwardReceivedChildCommands();
-}
-
-bool hasReceivedCommandData() {
-  if (aircraftIsSingle() || !aircraftConfigurationValid() || aircraftId() == 1)
-    return false;
-  const AircraftCommandLink *link = aircraftIsLeft() ? CommandLinks::left : CommandLinks::right;
-  return link && link->hasReceivedData();
-}
-
-void receiveSensorData() {
-  // 保留原 A 节点先右后左的接收顺序。
-  if (SensorLinks::right)
-    SensorLinks::right->receiveSensorData();
-  if (SensorLinks::left)
-    SensorLinks::left->receiveSensorData();
-}
-
-void forwardReceivedChildSensors() {
-  if (aircraftIsSingle() || !aircraftConfigurationValid() || aircraftId() == 1)
-    return;
-  AircraftSensorLink *link = aircraftIsLeft() ? SensorLinks::left : SensorLinks::right;
-  if (link)
-    link->forwardReceivedChildSensors();
-}
-
-bool isSensorDataFresh(bool left) {
-  if (aircraftIsSingle() || !aircraftConfigurationValid())
-    return false;
-  const AircraftSensorLink *link = left ? SensorLinks::left : SensorLinks::right;
-  return link && link->isDataFresh();
-}
-#else
 void latchInteraircraftInputs() {
-  taskENTER_CRITICAL();
-  controlReception = publishedReception;
-  taskEXIT_CRITICAL();
+  {
+    TaskCriticalSection guard;
+    controlReception = publishedReception;
+  }
   float *const attitudes[] = {att_B, att_C, att_D, att_E, att_F, att_G};
   float *const rates[] = {ang_vel_B, ang_vel_C, ang_vel_D, ang_vel_E, ang_vel_F, ang_vel_G};
   for (unsigned i = 0; i < CONTROL_AIRCRAFT_SLOTS; ++i) {
     std::memcpy(attitudes[i], controlReception.peers.attitude[i], sizeof(att_B));
     rates[i][0] = controlReception.peers.rollRate[i];
   }
-  slaveCommand = controlReception.parent;
+
 }
 
 bool isSensorDataFresh(bool left) {
   const unsigned side = left ? 0 : 1;
   return controlReception.received[side] &&
-         millis() - controlReception.receivedAtMs[side] <= AircraftSensorLink::FRESH_INTERVAL_MS;
+         interaircraftClockMs() - controlReception.receivedAtMs[side] <= AircraftSensorLink::FRESH_INTERVAL_MS;
 }
 
 LinkReceiveTimes lastLinkReceiveTimes() {
@@ -168,71 +112,104 @@ LinkReceiveTimes lastLinkReceiveTimes() {
           publishedReception.parentMs};
 }
 
-void publishInteraircraftOutputs(bool enabled) {
-  LinkTransmission next{};
-  next.enabled = enabled;
-  next.commandDebug = commandLinkDebugSetting();
-  next.sensorDebug = sensorLinkDebugSetting();
-  if (enabled && !aircraftIsSingle()) {
-    if (aircraftId() == 1) std::memcpy(next.children, slaveCommands, sizeof(next.children));
-    else {
-      std::memcpy(next.local.attitude, att, sizeof(next.local.attitude));
-      next.local.rollRate = ang_vel_filtered[0];
-    }
-  }
-  taskENTER_CRITICAL();
-  next.generation = publishedTransmission.generation + 1;
-  publishedTransmission = next;
-  taskEXIT_CRITICAL();
+LinkFrameCounts linkFrameCounts() {
+  TaskCriticalSection guard;
+  auto *left = SensorLinks::left;
+  auto *right = SensorLinks::right;
+  auto *l = CommandLinks::left;
+  auto *r = CommandLinks::right;
+  return {left ? left->receivedCount() : 0, right ? right->receivedCount() : 0,
+          (l ? l->receivedCount() : 0) + (r ? r->receivedCount() : 0),
+          (left ? left->sentCount() : 0) + (right ? right->sentCount() : 0),
+          l ? l->sentCount() : 0, r ? r->sentCount() : 0};
 }
 
-void pollFlightLinks() {
+SlaveCommand latestParentCommand() {
+  TaskCriticalSection guard;
+  return publishedReception.parent;
+}
+
+// A board is either a state producer or a command producer, never both.
+bool publishLocalImuState() {
+  if (aircraftId() == 1) return false;
+  publishLocalState({{att[0], att[1], att[2]}, ang_vel_filtered[0]});
+  return true;
+}
+
+void publishLocalState(const LocalLinkState &local) {
+  TaskCriticalSection guard;
+  publishedTransmission.local = local;
+  ++publishedTransmission.generation;
+  publishedTransmission.published = true;
+}
+
+bool publishChildCommands(uint32_t revision) {
+  TaskCriticalSection guard;
+  if (publishedTransmission.published && publishedTransmission.commandRevision == revision)
+    return false;
+  publishedTransmission.commandRevision = revision;
+  std::memcpy(publishedTransmission.children, slaveCommands, sizeof(slaveCommands));
+  ++publishedTransmission.generation;
+  publishedTransmission.published = true;
+  return true;
+}
+
+#if !COFLY_BUILD_HIL
+uint8_t pollFlightLinks(bool collectSensors, AircraftPeerState &peers) {
   pollRadioInput();
-  if (aircraftIsSingle() || !aircraftConfigurationValid()) return;
+  if (aircraftIsSingle() || !aircraftConfigurationValid() ||
+      parameterRebootRequired() || deviceRebootPending()) return 0;
 
-  LinkTransmission tx;
-  taskENTER_CRITICAL();
-  tx = publishedTransmission;
-  taskEXIT_CRITICAL();
-  if (!tx.enabled) return;
-
-  // Only this task touches the parser state and the two physical UARTs.
-  static LinkReception rx;
-  AircraftSensorLink *const sensors[] = {SensorLinks::left, SensorLinks::right};
-  AircraftCommandLink *const commands[] = {CommandLinks::left, CommandLinks::right};
-  for (int side = 1; side >= 0; --side) {
-    if (!sensors[side]) continue;
-    sensors[side]->receiveSensorData(rx.peers, tx.sensorDebug);
-    rx.received[side] = sensors[side]->hasReceivedData();
-    rx.receivedAtMs[side] = sensors[side]->lastReceivedAtMs();
-  }
-  const unsigned ownSide = aircraftIsLeft() ? 0 : 1;
-  if (aircraftId() != 1 && commands[ownSide]) {
-    commands[ownSide]->receiveCommandData(tx.commandDebug);
-    rx.parent = commands[ownSide]->getCommandLink();
-    rx.parentMs = commands[ownSide]->lastValidCommandMs();
-  }
-  taskENTER_CRITICAL();
-  publishedReception = rx;
-  tx = publishedTransmission;
-  taskEXIT_CRITICAL();
-
-  // Retry on the 1 ms link tick until due and UART space is available. Each
-  // UART sends at most once per completed control cycle, even if control stalls.
-  if (!tx.enabled) return;
-  if (aircraftId() == 1) {
-    for (unsigned side = 0; side < 2; ++side) {
-      if (!commands[side]) continue;
-      for (unsigned slot = 0; slot < 3; ++slot)
-        commands[side]->setCommandLink(slot, tx.children[slot * 2 + side]);
-      commands[side]->sendPreparedChildCommands(tx.generation);
-    }
-  } else {
-    if (sensors[ownSide]) sensors[ownSide]->forwardReceivedChildSensors(tx.local, rx.peers, tx.generation);
-    if (commands[ownSide]) commands[ownSide]->forwardReceivedChildCommands(tx.generation);
-  }
+  return serviceFlightLinks(LinkWork::ReceiveCommand | LinkWork::SendCommand | LinkWork::SendState |
+                            (collectSensors ? LinkWork::ReceiveState : 0), peers);
 }
 #endif
+
+uint8_t serviceFlightLinks(uint8_t work, AircraftPeerState &peers) {
+  AircraftSensorLink *const sensors[] = {SensorLinks::left, SensorLinks::right};
+  AircraftCommandLink *const commands[] = {CommandLinks::left, CommandLinks::right};
+  const unsigned ownSide = aircraftIsLeft() ? 0 : 1;
+  uint8_t updated = 0;
+  if ((work & LinkWork::ReceiveCommand) && aircraftId() != 1 && commands[ownSide]) {
+    auto &link = *commands[ownSide];
+    link.receiveCommandData(commandLinkDebugSetting());
+    rx.parent = link.getCommandLink();
+    rx.parentMs = link.lastValidCommandMs();
+  }
+  if (work & LinkWork::ReceiveState) {
+    for (unsigned side = 0; side < 2; ++side) {
+      if (!sensors[side] || !sensors[side]->receiveSensorData(rx.peers, sensorLinkDebugSetting())) continue;
+      updated |= side == 0 ? EquivalentRollGate::Left : EquivalentRollGate::Right;
+      rx.received[side] = true;
+      rx.receivedAtMs[side] = sensors[side]->lastReceivedAtMs();
+    }
+    if (updated) peers = rx.peers;
+  }
+
+  if ((work & LinkWork::SendCommand) && aircraftId() != 1 && commands[ownSide])
+    commands[ownSide]->forwardReceivedChildCommands();
+
+  LinkTransmission tx;
+  {
+    TaskCriticalSection guard;
+    publishedReception = rx;
+    tx = publishedTransmission;
+  }
+  // A notification triggers TX. On UART backpressure the next service
+  // retries only the newest unsent generation, independently on each side.
+  if ((work & LinkWork::SendCommand) && tx.published && aircraftId() == 1) {
+    for (unsigned side = 0; side < 2; ++side) {
+      if (!commands[side] || !commands[side]->pending(tx.generation)) continue;
+      bool valid = true;
+      for (unsigned slot = 0; slot < 3; ++slot)
+        valid &= commands[side]->setCommandLink(slot, tx.children[slot * 2 + side]);
+      if (valid) commands[side]->sendPreparedChildCommands(tx.generation);
+    }
+  } else if ((work & LinkWork::SendState) && tx.published && aircraftId() != 1 && sensors[ownSide]) {
+    sensors[ownSide]->forwardReceivedChildSensors(tx.local, rx.peers, tx.generation);
+  }
+  return updated;
+}
 
 // 用于地面站和屏幕显示
 bool localWingRelativeAngle(float &angle) {

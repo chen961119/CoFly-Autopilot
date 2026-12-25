@@ -9,7 +9,9 @@ struct RollFeedback {
   bool valid = false;
 };
 
-RollFeedback readRollFeedback();
+struct ImuFeedback;
+struct AircraftPeerState;
+RollFeedback readRollFeedback(const ImuFeedback &imu, const AircraftPeerState &peers);
 
 inline bool finiteRollValue(float value) {
   // 发布构建使用 -ffast-math，直接检查浮点指数。

@@ -3,6 +3,24 @@
 #include <stdio.h>
 
 namespace ParameterText {
+bool LegacyIntegralMigration::consume(const char *name, const char *type, double value) {
+  if (strcmp(name, "integralControlEnabled") || strcmp(type, "int") ||
+      (value != 0 && value != 1)) return false;
+  disabled = value == 0;
+  return true;
+}
+
+void LegacyIntegralMigration::apply(const FlightParameter *table, size_t count, double *values) const {
+  if (!disabled) return;
+  // Yaw has always been independent. Do not change Ki_yaw or the limits.
+  const char *const gains[] = {"Ki_roll_angle", "Ki_roll_rate", "Ki_pitch_angle",
+                               "Ki_pitch_rate", "Ki_FLAP_RATE", "Ki_airspeed"};
+  for (const char *gain : gains) {
+    const size_t i = findParameterIndex(table, count, gain);
+    if (i < count) values[i] = 0;
+  }
+}
+
 bool validAircraftMetadata(uint32_t aircraftCount, uint32_t aircraftId) {
   return supportedAircraftCount(aircraftCount) && aircraftId <= aircraftCount;
 }

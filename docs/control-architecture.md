@@ -2,36 +2,37 @@
 
 多机增稳默认使用等效滚转 PID。主机选择 `roll_controller=1` 时，[分段滚转 PID](segmented-roll.md) 复用原增益，每段独立计算。每段的 PID 输出只分配给该段两端机身的四片副翼，共享机身逐片叠加两段贡献。分段模式下各机跟踪共同俯仰指令。
 
+[控制目录](../src/control/) 的顶层保留流水线、模式、主从入口、控制器实例和公共数据类型。控制器按功能放在 `equivalent_roll/`、`segmented_roll/`、`roll_damping/`、`pitch_pid/`、`pitch_indi/`、`yaw_rate_pid/` 和 `throttle/`。共用的滚转反馈和 PID 在 `roll_common/`。等效滚转控制器内部计算构型，保留单独的构型参数、输出字段和日志。分段模式仅替换滚转算法。
+
 ## 主从流程
 
-A 主机（含单机配置）负责整体滚转、偏航角速度、油门、构型及本机俯仰；B～G 从机负责本机俯仰及本机副翼交联/阻尼。`control_pipeline.cpp` 每周期清空全局 `ControlCycleOutput commands`，调用一次 `prepareControlMode()`，再按角色运行：
+A 主机（含单机配置）负责整体滚转、偏航角速度、油门、构型及本机俯仰；B～G 从机负责本机俯仰及本机副翼交联/阻尼。`control_pipeline.cpp` 按输入来源分别发布结果。详细优先级与触发条件见[任务与数据流](architecture.md#freertos-任务与数据流)。
 
 ```text
-A：模式/目标准备 → runMasterController() → mixMasterCommands()
-    → mixCommonChannels()
-    ├→ 手动、单机或等效滚转 → mixEquivalentRoll() ─┐
-    └→ 多机分段增稳 → mixSegmentedRoll() ───────┴→ RollAllocation
-    → mixCommonAilerons()
-    → generateSlaveCommand()
-    ├→ commands.local → PWM → 本机输出
-    └→ slaveCommands[] → 机间命令
+本机 IMU → 俯仰、偏航、滚转阻尼和单机滚转
+编队主机 IMU + 左侧新状态 + 右侧新状态 → 等效滚转（含构型），分段模式共用反馈
+空速读取 → 油门 PI
 
-B～G：接收模式/目标/上级贡献 → runSlaveController() → mixSlaveCommands()
-                                               → fuseSlaveCommands()
-                                               → PWM → 本机输出
+每 1 ms 运行 Mixer → 读取各路最新已完成结果，无需相同 IMU 序号
+  主机 → mixMasterCommands() → generateSlaveCommand() → 通知 Links 下发
+         ├─ mixCommonChannels()
+         ├─ mixEquivalentRoll() 或 mixSegmentedRoll() → RollAllocation
+         └─ mixCommonAilerons()
+  从机 → mixSlaveCommands() → fuseSlaveCommands()
+  本机输出 → PWM 映射与锁定检查 → FlexPWM 200 Hz
 ```
 
 | 阶段 | 文件 | 输入 → 输出 |
 | --- | --- | --- |
 | 模式与主机目标 | `src/control/control_modes.cpp` | 遥控或接收命令 → 模式、`targets`、上级贡献 |
 | 主机控制 | `src/control/master_controller.cpp` | 目标与测量 → 各控制器输出 |
-| 等效滚转 | `src/control/equivalent_roll_pid_controller.cpp` | 整机目标和 `RollFeedback` → `equivalentRollControlOutput` |
-| 分段滚转 | `src/control/segmented_roll_controller.cpp` | 各段目标和同一份 `RollFeedback` → `segmentedRollControlOutput` |
+| 等效滚转 | `src/control/equivalent_roll/equivalent_roll_controller.cpp` | 整机目标、构型目标及反馈 → 等效滚转和构型输出 |
+| 分段滚转 | `src/control/segmented_roll/segmented_roll_controller.cpp` | 各段目标和同一份 `RollFeedback` → `segmentedRollControlOutput` |
 | 主机公共混控 | `src/allocation/common_master_mixer.cpp` | 选择滚转分配方式，处理俯仰、油门、偏航、构型、刹车、交联和阻尼 |
 | 等效滚转分配 | `src/allocation/equivalent_master_mixer.cpp` | 单路滚转输入 → 各机副翼及策略指定的差动油门和升降舵前馈 |
 | 分段副翼分配 | `src/allocation/segmented_master_mixer.cpp` | 各段滚转 PID 输出 → 两端机身的副翼贡献 |
 | 从机目标与发送命令 | `src/control/command_generation.cpp` | 当周期主分配 → `slaveTargets[]`、`slaveCommands[]` |
-| 从机控制 | `src/control/slave_controller.cpp` | 本机俯仰目标与测量 → PID 或 INDI 输出 |
+| 本机俯仰 | `src/control/control_pipeline.cpp` | 本机俯仰目标与测量 → PID 或 INDI 输出 |
 | 从机分配 | `src/allocation/slave_mixer.cpp` | 本机俯仰或手动贡献 → 本机交联/阻尼与闭环贡献 |
 | 从机融合 | `src/allocation/command_fusion.cpp` | 本机贡献 + 上级贡献 → 最终逻辑指令 |
 
@@ -52,19 +53,37 @@ B～G：接收模式/目标/上级贡献 → runSlaveController() → mixSlaveCo
 
 `ControlTargets` 只保存目标；模式、策略和刹车开关独立存储。主机分配完成后，`generateSlaveCommand()` 才初始化当周期从机俯仰目标、叠加滚转/构型策略修正，并原位叠加从机刹车偏置、整理发送命令，不使用上一周期分配。旧的手动副翼到升降舵反向交联已停用。
 
-舵面采用名义 -1～1、油门采用 0～1。混控末尾不再统一乘 2/5，滚转与构型控制器的归一化换算、俯仰 PID 的 5 倍补偿、阻尼补偿均已合入现有控制参数。以提交 528c840 为物理输出基准：同一控制作用下，PID 副翼主分配、升降舵、阻尼、交联、前馈、刹车和油门保持原 PWM。原版 tag 0.1 的副翼在 1000*u 后另乘 0.4，因此不是 1000 μs/u，而是 400 μs/u；现有 200 μs 行程下的 2 倍换算已经等效，不再额外增强 2.5 倍。核对方法见 [控制输出等效核对](control-output-equivalence.md)。
+舵面采用名义 -1～1、油门采用 0～1。混控末尾不再统一乘 2/5，等效滚转内部的滚转和构型归一化换算、俯仰 PID 的 5 倍补偿、阻尼补偿均已合入现有控制参数。以提交 528c840 为物理输出基准：同一控制作用下，PID 副翼主分配、升降舵、阻尼、交联、前馈、刹车和油门保持原 PWM。原版 tag 0.1 的副翼在 1000*u 后另乘 0.4，因此不是 1000 μs/u，而是 400 μs/u；现有 200 μs 行程下的 2 倍换算已经等效，不再额外增强 2.5 倍。核对方法见 [控制输出等效核对](control-output-equivalence.md)。
 
-主从 mixer 直接使用 PID/INDI 的升降舵输出，不对选用结果再次放大，融合只相加。从机交联仍只使用本机俯仰贡献，不包含上级前馈。INDI 的物理 PWM 逆映射本身已经匹配执行器行程，不额外乘 2/5；按明确选择，增稳 PID/INDI 统一使用滚转和构型控制器的同一副翼尺度，INDI 分配入口不再减半；相较 528c840，INDI 模式的滚转/构型副翼主分配贡献变为 2 倍。该变化不放大升降舵 INDI、本机交联、阻尼、刹车或差动油门，最终仍受物理行程限幅。
+主从 mixer 直接使用 PID/INDI 的升降舵输出，不对选用结果再次放大，融合只相加。从机交联仍只使用本机俯仰贡献，不包含上级前馈。INDI 的物理 PWM 逆映射本身已经匹配执行器行程，不额外乘 2/5；按明确选择，增稳 PID/INDI 统一使用等效滚转中滚转和构型输出的同一副翼尺度，INDI 分配入口不再减半；相较 528c840，INDI 模式的滚转/构型副翼主分配贡献变为 2 倍。该变化不放大升降舵 INDI、本机交联、阻尼、刹车或差动油门，最终仍受物理行程限幅。
 
 俯仰直接读取 `targets.pitch`，没有 mixer 反馈到下一周期的中央机俯仰修正缓存。偏航为机体 Z 轴角速度闭环：`YawRatePidController` 接收 rad/s 目标和 rad 滚转/俯仰目标，协调转弯项为 `g/V_cruise*tan(rollTarget)*cos(pitchTarget)`，叠加后与 `ang_vel_filtered[2]` 比较。FF、P、I、D 各自乘增益后直接相加，不再整体乘 0.573；I 项更新为 `I_prev + Ki*error*dt`，再限幅至 `±i_limit_yaw_rate`。发布 `yawRateControlOutput.pidOutput` 以及 `proportionalTerm`、`integralTerm`、`derivativeTerm`、`feedforwardTerm`，后四项之和等于总输出，未启用时五项均为 0，全部进入 SD 日志。内部增益使用 `Kp_yaw_rate` 等名称，持久化键保留旧名称。实装偏航使用油门差动，rudder 字段继续保留在通用五路接口中。
 
 ## 模式、策略和状态
 
-增稳模式下，A 主机默认使用空速低通与 PI 调节基础油门，油门杆映射目标空速；手动模式直通。原始 `airspeed` 保留，反馈有效性、参数、最低杆处理和回退行为见 [简单空速控制](airspeed-control.md)。从机继续使用主机分配的油门。
+固件默认关闭空速闭环。启用 `airspeed_control_enabled` 后，A 主机在增稳模式下使用空速低通与 PI 调节基础油门，油门杆映射目标空速。手动模式直通。原始 `airspeed` 保留，反馈有效性、参数、最低杆处理和回退行为见 [简单空速控制](airspeed-control.md)。从机继续使用主机分配的油门。
 
-仅有手动（通信编码 0）和增稳（编码 1）两种模式。主机 CH5 大于 0 时为手动，其余位置为增稳；从机使用接收的 `mode`。本机 SD 参数 `pitch_controller` 选择增稳俯仰算法：0 为默认 PID，1 为 INDI。各机独立配置，下一周期生效，不通过机间帧同步算法。
+仅有手动（通信编码 0）和增稳（编码 1）两种模式。主机使用参数 `flight_mode`，从机使用接收的 `mode`。本机 SD 参数 `pitch_controller` 选择增稳俯仰算法：0 为默认 PID，1 为 INDI。各机独立配置，下一周期生效，不通过机间帧同步算法。
 
-滚转、俯仰、构型和空速积分由本机 SD 整数参数 `integralControlEnabled` 控制，默认 1；0 时关闭并清历史。偏航积分独立，不受此开关控制；`Ki_yaw_rate=0` 时清除偏航 I 项。模式或俯仰算法变化触发相应 PID 状态准备和 INDI 重置，INDI 以当前俯仰目标作为差分起点；构型积分不因模式切换统一清零。偏航 `prepare()` 清除切换前积分并重建微分起点，随后 `update()` 在切换当周期即从零开始累加 `Ki*error*dt` 并限幅；首次启用、切换或重新启用的首个周期 D 项为 0。手动不启用俯仰闭环，INDI 模式不计算未使用的俯仰 PID。
+### 各环积分增益
+
+将本机对应的 `Ki` 设为 0，该环在下一次计算时清空积分历史并停止累积。重新设为非零时从零开始。各环原有的积分限幅和抗饱和逻辑保留。
+
+| 控制环 | 地面站和 SD 参数名 | 适用范围 |
+| --- | --- | --- |
+| 滚转角 | `Ki_roll_angle` | 单机、等效滚转和各段滚转共用增益 |
+| 滚转角速度 | `Ki_roll_rate` | 各段分别累积误差 |
+| 俯仰角 | `Ki_pitch_angle` | 各机的俯仰 PID 外环 |
+| 俯仰角速度 | `Ki_pitch_rate` | 各机的俯仰 PID 内环 |
+| 构型相对角速度 | `Ki_FLAP_RATE` | AB、AC、BD、CE、DF、EG 共用增益，分别累积误差 |
+| 空速 | `Ki_airspeed` | 主机空速 PI，在新空速样本到达时更新 |
+| 偏航角速度 | `Ki_yaw` | 主机偏航 PID，固件变量为 `Ki_yaw_rate` |
+
+俯仰 INDI 不使用表中的俯仰 PID 积分。构型外环只有比例项。`configurationControlScale` 控制整条构型通道，单独关闭构型积分时只需调整 `Ki_FLAP_RATE`。
+
+### 模式切换与混控策略
+
+模式或俯仰算法变化触发相应 PID 状态准备和 INDI 重置，INDI 以当前俯仰目标作为差分起点；构型积分不因模式切换统一清零。偏航 `prepare()` 清除切换前积分并重建微分起点，随后 `update()` 在切换当周期即从零开始累加 `Ki*error*dt` 并限幅；首次启用、切换或重新启用的首个周期 D 项为 0。手动不启用俯仰闭环，INDI 模式不计算未使用的俯仰 PID。
 
 主机当前固定 `mixerStrategyCommand=1`。主机由 `flight_mode` 选择手动（0，默认）或增稳（1），从机跟随主机。CH5～8 默认无映射，可在地面站遥控器页绑定该参数或其他可调参数。`brake_enabled` 为主机刹车开关，默认 0，设为 1 启用。主机参数 `configurationAngle` 默认 0°，转换为弧度后，左段目标为整机滚转加该角，右段为整机滚转减该角。独立构型 PID 仍使用左正右负的相邻机身角差目标。`configurationControlScale` 默认 0，关闭时清除构型积分、速率指令和输出，分段角偏置仍生效。构型测量使用相邻 IMU 滚转差，MT6701 只用于测量记录，见 [固件指南](firmware-guide.md#传感器与统一测量接口)。
 
@@ -88,7 +107,7 @@ B～G：接收模式/目标/上级贡献 → runSlaveController() → mixSlaveCo
 
 ## 输出、通信和限制
 
-各节点在融合后调用 `convertControlCommandsToPWM()`，由 `applyActuatorCommands()` 完成锁定检查、限幅和本机输出。主控通过 `publishInteraircraftOutputs()` 发布同周期的命令或本机状态，链路任务负责组帧与发送、转发。物理映射与安全位置见 [固件指南](firmware-guide.md#执行器映射与方向迁移)。
+各节点调用 `mixAndMapControls()` 锁存链路快照，读取控制结果，完成混控与 PWM 映射。实飞由 `applyActuatorCommands()` 执行锁定检查、限幅和本机输出。HIL/SIL 通过同一个 `finalizeActuatorPwm()` 应用虚拟锁定和限幅。主机 Mixer 在有新输入或控制结果时通过 `publishChildCommands()` 发布下行命令，从机 IMU 通过 `publishLocalImuState()` 发布本机状态，链路任务负责组帧、发送和转发。物理映射与安全位置见 [固件指南](firmware-guide.md#执行器映射与方向迁移)。
 
 机间传输 PWM 缩放前的 int16 定点逻辑输出，比例为 4096，范围为 `[-8,32767/4096]`；正常未饱和范围的最近整数舍入误差至多为 1/8192 逻辑量。俯仰目标按 0.1°编码，40 字节命令帧须在所有节点保持同一语义，详见 [机间通讯模块](../src/interaircraft_comm/README.md)。
 
