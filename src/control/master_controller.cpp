@@ -1,6 +1,6 @@
 #include "control/master_controller.h"
 #include "control/controller_instances.h"
-#include "interaircraft_comm/interaircraft_comm.h"
+#include "links/interaircraft_comm.h"
 
 void runYawController(const ControlSample &input, bool restart, YawRateControlOutput &out) {
   controlControllers().yawRate.update(input.intent.targets, input.imu, restart, out);

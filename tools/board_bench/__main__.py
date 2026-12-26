@@ -73,7 +73,8 @@ def main():
     timing = commands.add_parser("timing", help="分析 P1 已采集的实板目录")
     timing.add_argument("directory", type=Path)
     timing.add_argument("--tolerance", type=float, default=.05, help="频率相对容差，默认 0.05")
-    timing.add_argument("--linked", action="store_true", help="多机接线时不套单板滚转判据")
+    # Keep existing command lines working. Timing checks no longer depend on topology.
+    timing.add_argument("--linked", action="store_true", help=argparse.SUPPRESS)
     telemetry = commands.add_parser("telemetry", help="分析 P4 实板流量和 PING 往返时延")
     telemetry.add_argument("directory", type=Path)
     air = commands.add_parser("airspeed", help="P6 分析单次启动的空速状态、调度计数与油门")
@@ -153,7 +154,7 @@ def main():
     if args.action == "timing":
         if not 0 <= args.tolerance < 1:
             cli.error("频率容差应在 [0, 1) 内")
-        analyze(args.directory, args.tolerance, not args.linked)
+        analyze(args.directory, args.tolerance)
         return
     if args.action == "import-rx":
         if not args.log.is_file():
@@ -197,7 +198,7 @@ def main():
     capture(run, devices, args)
     report(run.directory)
     if args.timing:
-        analyze(run.directory, standalone=not args.links and len(devices) == 1)
+        analyze(run.directory)
     if args.links:
         from .links import analyze_links
         analyze_links(run.directory)

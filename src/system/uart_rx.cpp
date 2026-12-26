@@ -2,7 +2,7 @@
 #if !COFLY_BUILD_HIL
 #include "config/flight_config.h"
 #include "config/serial_config.h"
-#include "system/rtos_sync.h"
+#include "tasks/shared_state.h"
 #include <atomic>
 #include <cstring>
 #ifndef COFLY_RX_REPLAY
@@ -77,8 +77,6 @@ void copySpan(uint8_t *dest, uint8_t *src, unsigned count) {
 
 #ifndef COFLY_RX_REPLAY
 std::atomic<bool> usbWake{false};
-constexpr uint8_t irqPriority = 64;
-static_assert(irqPriority >= configMAX_SYSCALL_INTERRUPT_PRIORITY);
 constexpr uint32_t errorsMask = LPUART_STAT_OR | LPUART_STAT_NF | LPUART_STAT_FE | LPUART_STAT_PF;
 constexpr uint32_t statusConfig = LPUART_STAT_MSBF | LPUART_STAT_RXINV | LPUART_STAT_RWUID |
                                   LPUART_STAT_BRK13 | LPUART_STAT_LBKDE;
@@ -109,7 +107,7 @@ bool start(IMXRT_LPUART_t &uart, IRQ_NUMBER_t irq, uint8_t request) {
   dma.attachInterrupt(progressIrq<source>, irqPriority);
   // Configure once, before any application writes. Keep all format, polarity
   // (inverted SBUS), TX FIFO and core transmit interrupt settings intact.
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   const uint32_t ctrl = uart.CTRL;
   uart.CTRL = ctrl & ~(LPUART_CTRL_RE | LPUART_CTRL_TE | LPUART_CTRL_ILIE | LPUART_CTRL_RIE);
   uart.WATER &= ~LPUART_WATER_RXWATER(3);
@@ -199,14 +197,14 @@ void drain(Source source) {
   // Bound the work per wake. A notification arriving while draining is retained.
   uint32_t remaining;
   {
-    TaskCriticalSection guard;
+    SharedStateGuard guard;
     remaining = rx.head - rx.tail;
   }
   auto &discontinuity = rx.discontinuity;
   for (unsigned budget = depth; remaining && budget; --budget) {
     Event event;
     {
-      TaskCriticalSection guard;
+      SharedStateGuard guard;
       const uint32_t pending = rx.head - rx.tail;
       if (pending > depth) {
         rx.tail = rx.head - depth;
@@ -222,7 +220,7 @@ void drain(Source source) {
     copySpan(copy + first, storage[index], event.size - first);
     // A task may have been preempted during either copy, even by many wraps.
     {
-      TaskCriticalSection guard;
+      SharedStateGuard guard;
       if (rx.liveEnd() - (event.end - event.size) > capacity) {
         discontinuity = true;
         continue;

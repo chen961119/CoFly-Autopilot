@@ -23,7 +23,7 @@ FreeRTOS 启动后，一次性任务 `Startup` 等待 GDB 打开调试串口，�
 
 只在地面、执行器动力断开的情况下断点调试。暂停主程序时中断仍可运行，原有 PWM 可能保持。
 TeensyDebug 使用软件断点，单步和部分指令支持存在限制。此前双串口测试中 F10 越过 `prepareLocalElevatorCommand()` 后未再次停住；本版未重新验证 F10。遇到无法停住的位置，可在后续源码行设置断点，再按 F5。
-`main.cpp` 和 `actuator_output.cpp` 使用 `-Og`，其余模块保留 `-O2` 并生成调试符号，部分变量可能显示为 optimized out。
+`main.cpp`、`tasks/startup.cpp`、`tasks/freertos.cpp` 和 `actuator_output.cpp` 使用 `-Og`，其余模块保留 `-O2` 并生成调试符号，部分变量可能显示为 optimized out。
 需要降低其他模块的优化时，在 `build_flags.py` 的 `selected` 集合中添加对应源码路径，再编译上传；不要直接将全部依赖和硬件核心设为无优化。
 调试时不能用循环耗时代表正常固件性能。VS Code 的停止按钮只断开调试连接，重新从头运行请重新上传或让板子重新上电。
 

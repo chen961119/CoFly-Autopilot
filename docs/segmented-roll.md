@@ -8,7 +8,7 @@ CH1 给滚转角，CH2 给俯仰角。单机保留原 PID，手动保留直通�
 
 - **等效滚转** 由 [EquivalentRollController](../src/control/equivalent_roll/equivalent_roll_controller.cpp) 用 `atan2(Σsin φ, Σcos φ)` 计算整机滚转角，以最短角差进入外环。角速度反馈取各机 p 的平均值。
 - **分段滚转** 沿用 TonyAircraftReality 的相邻区段划分。用两端 IMU 滚转角的短弧中点近似梁段平均滚转角，机体滚转角速度 p 取两端均值。每段调用同一份 [RollPid](../src/control/roll_common/roll_pid.cpp)，独立存储积分、差分和滤波历史。
-- **分段目标** 由 [readControlIntent()](../src/control/control_modes.cpp) 写入 `targets.segmentedRoll[]`。每段跟踪自己的绝对滚转角。主机 SD 参数 `configurationAngle` 使用度，默认 0，生成目标时转换为弧度。CH5～8 默认不改变目标，也可在地面站将其中一路绑定到 `configurationAngle`。
+- **分段目标** 由 [readControlIntent()](../src/flight_mode_manager/control_modes.cpp) 写入 `targets.segmentedRoll[]`。每段跟踪自己的绝对滚转角。主机 SD 参数 `configurationAngle` 使用度，默认 0，生成目标时转换为弧度。CH5～8 默认不改变目标，也可在地面站将其中一路绑定到 `configurationAngle`。
 - **等效滚转内部的构型 PID** 读取 `targets.configuration[]`，跟踪子机减父机的滚转角差。倍率 `configurationControlScale=0` 时保留测量，构型输出为零，积分历史失效。恢复首拍积分为零。分段偏置仍然有效。倍率大于 0 时，构型 PID 的输出会另外叠加到副翼上。
 
 ## 对称上反与下反
@@ -52,10 +52,10 @@ B、C 沿用策略 1 的原滚转系数。两端机身各自两片副翼的平�
 | 5 | D B A C E | 2、0、1、3 |
 | 7 | F D B A C E G | 4、2、0、1、3、5 |
 
-[主机控制流程](../src/control/control_pipeline.cpp) 统一调用 [mixMasterCommands()](../src/allocation/common_master_mixer.cpp)。公共部分处理俯仰、方向舵、基础油门和偏航差动。主机每周期只选择一种滚转分配方式。
+[主机混控流程](../src/mixer/mix_controls.cpp) 统一调用 [mixMasterCommands()](../src/mixer/common_master_mixer.cpp)。公共部分处理俯仰、方向舵、基础油门和偏航差动。主机每周期只选择一种滚转分配方式。
 
-- 手动、单机和等效滚转使用 [mixEquivalentRoll()](../src/allocation/equivalent_master_mixer.cpp)。单路滚转量按原系数分到各机副翼，三机策略 2、3 保留滚转差动油门，三机策略 3 保留升降舵前馈。
-- 多机分段增稳使用 [mixSegmentedRoll()](../src/allocation/segmented_master_mixer.cpp)。每段只读取自己的 PID 输出，计算两端机身的副翼贡献。共享机身逐片累加，本拍分段数据无效时返回全零滚转贡献。
+- 手动、单机和等效滚转使用 [mixEquivalentRoll()](../src/mixer/equivalent_master_mixer.cpp)。单路滚转量按原系数分到各机副翼，三机策略 2、3 保留滚转差动油门，三机策略 3 保留升降舵前馈。
+- 多机分段增稳使用 [mixSegmentedRoll()](../src/mixer/segmented_master_mixer.cpp)。每段只读取自己的 PID 输出，计算两端机身的副翼贡献。共享机身逐片累加，本拍分段数据无效时返回全零滚转贡献。
 
 两条路径都返回 `RollAllocation`，按 A、B、C… 顺序保存各机左右副翼的滚转贡献。`mixCommonAilerons()` 每周期调用一次，将滚转与构型项合成，再施加主机刹车、交联和阻尼。从机命令生成、通信协议和最终 PWM 限幅保持原样。
 

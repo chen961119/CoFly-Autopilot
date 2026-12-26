@@ -4,7 +4,7 @@
 #include "math/math_constants.h"
 #include "config/aircraft_config.h"
 #include "parameters/control_parameters.h"
-#include "interaircraft_comm/interaircraft_comm.h"
+#include "links/interaircraft_comm.h"
 using namespace ControlParameters;
 
 void EquivalentRollController::updateAttitude(const ControlSample &input, const AircraftPeerState &peers,

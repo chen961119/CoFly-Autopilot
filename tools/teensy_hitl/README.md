@@ -37,7 +37,7 @@ initHIL
 
 ## 板上 HIL 和本机 SIL 的控制任务
 
-实飞与 HIL 使用同一个 [FreeRTOS 入口](../../src/main.cpp)。HIL 在板上创建实际控制线程，由会话任务在协议允许的阶段唤醒，PC 暂停时控制器不继续积分。SIL 在本机同步调用同一组任务处理函数。两者使用相同的串口帧校验、虚拟锁定与 PWM 返回协议。HIL 不初始化舵机或驱动 FlexPWM。各模式的时钟、输入与任务差异见[运行架构](../../docs/architecture.md#实飞hil-与-sil-的共用范围)。
+实飞与 HIL 使用同一个 [FreeRTOS 入口](../../src/tasks/freertos.cpp)。HIL 在板上创建实际控制线程，由会话任务在协议允许的阶段唤醒，PC 暂停时控制器不继续积分。SIL 在本机同步调用同一组任务处理函数。两者使用相同的串口帧校验、虚拟锁定与 PWM 返回协议。HIL 不初始化舵机或驱动 FlexPWM。各模式的时钟、输入与任务差异见[运行架构](../../docs/architecture.md#实飞hil-与-sil-的共用范围)。
 
 完成本机 SIL 构建后，可在仓库根目录执行 `python tools/rtos_replay/sil_lockstep.py`。该测试加载当前机数的 DLL，建立内存串口并运行两轮会话，检查上行 34 字节状态帧、下行 40 字节命令帧、重复请求、虚拟锁定和逐步 PWM 一致性。它不依赖实板或 Simulink 模型。
 
@@ -51,7 +51,7 @@ initHIL
 |`'loopback'`|[mock](host/mock/mock_boards.py) 按机号和拍号给出预设值或配平值|通信、故障注入和对象回归，不能判断闭环收敛|
 |`'bench'`|有线连接的实物飞控|核对实板执行和物理链路|
 
-[本机编译脚本](host/sil/build.py) 直接编译 [控制器](../../src/control)、[混控](../../src/allocation)、[机间通信](../../src/interaircraft_comm) 及 [HIL 会话](../../src/hil) 等源码。更新控制律、默认参数或机数后重新运行 `buildHIL`。主机编译使用 64 位 Python 和 MATLAB 的 C++17 编译器，不生成 Teensy 固件。
+[本机编译脚本](host/sil/build.py) 直接编译 [姿态控制](../../src/control)、[空速控制](../../src/airspeed)、[混控](../../src/mixer)、[机间通信](../../src/links) 及 [HIL 会话](../../src/hil) 等源码。更新控制律、默认参数或机数后重新运行 `buildHIL`。主机编译使用 64 位 Python 和 MATLAB 的 C++17 编译器，不生成 Teensy 固件。
 
 每次 Run，[Python 服务](host/sil/sil_boards.py) 按机号加载独立的 [C++ 实例](host/sil/node.cpp)，连接左右相邻的内存串口。各机独立保存参数、积分器和滤波历史。每拍由 [hil_runtime.cpp](../../src/hil/hil_runtime.cpp) 按 2 ms 逻辑步长调用实飞的快照发布、控制和混控函数。状态帧按新 IMU 发布，命令帧按混控结果或新收到的上级命令发送。停止后进程退出。READY 行所示目录的 `sil.json` 记录每机实际计算次数 `cycles`、提交应答数、参数应答数及错误。
 
@@ -100,7 +100,7 @@ hilCfg.VirtualParamImport = true;
 
 - 开启导入后，初始化程序按 `hilCfg.Plant` 自动读取 `plants/<Plant>/params/<机号>/params.cfg`，无需另选文件夹。当前 `flexible` 使用 [A 机](plants/flexible/params/A/params.cfg)、[B 机](plants/flexible/params/B/params.cfg) 和 [C 机](plants/flexible/params/C/params.cfg) 的空速闭环参数表。示例使用增稳模式、零构型偏角，刹车关闭。当前仿真通过主机的 `flight_mode`、`configurationAngle` 和 `brake_enabled` 参数设置这三项。所选模型缺表或机数不符时，初始化会报告具体文件和错误。
 - 每机参数表现有 139 项。相较于旧版 136 项表，新增 `roll_controller`（默认 0，整机等效滚转 PID）、`indi_pitch_up_rad` 和 `indi_pitch_down_rad`（默认各 20°，以弧度存储）。旧表缺项时飞控会拒绝导入。升级时请同步更新参数表和 SIL 模块或台架固件。
-- 增稳模式下，反馈有效且油门杆量大于 0.02 时，[主机空速控制器](../../src/control/throttle/throttle_controller.cpp) 根据杆量在 8 至 22 m/s 之间线性设置目标空速。杆量 0.30 对应 12.2 m/s，0.35 对应 12.9 m/s。此时脚本指定的杆量和最终输出的油门可以不同。
+- 增稳模式下，反馈有效且油门杆量大于 0.02 时，[主机空速控制器](../../src/airspeed/throttle_controller.cpp) 根据杆量在 8 至 22 m/s 之间线性设置目标空速。杆量 0.30 对应 12.2 m/s，0.35 对应 12.9 m/s。此时脚本指定的杆量和最终输出的油门可以不同。
 - 设为 `false` 时，SIL 使用主代码编译时的默认值，实物板启动时读取 SD 参数，没有有效表时使用板载默认值，机号仍由板端配置决定。
 - 设为 `true` 后，[初始化程序](host/initialization/coflyReadFlightParams.m) 按机号读取指定目录下的 `A/params.cfg`、`B/params.cfg` 等，校验机数、编号、记录数、格式和 CRC32。每机文件上限 16 KiB。示例为白鹿原“柔性1”三机实飞表，与动力学对象的选择相互独立。可以查看 `hilVars.CL_RT_FlightParams.A.Kp_roll_angle`。此时尚未发送。
 - 每次点击 **Run**，主机先确认所有节点都支持导入，再经本机或台架 UDP 按机号分发。各节点在控制器复位前校验完整表和参数范围，只在 RAM 中生效。全部确认后才进入控制计算。错机号、缺项、非法参数、旧固件或传输失败均中止本次会话，不自动改用其他参数。三机全部确认时 `CoFlyLockstepTrace.VirtualParamMask` 为 7。
@@ -762,7 +762,7 @@ A、B、C 的 `Kp_pitch_rate` 保持试飞值 0.31512678，`Kd_pitch_rate` 保�
 
 最初复制白鹿原“柔性1”的 A、B、C 参数表时，仅修改空速控制开关和 CRC32。每机 136 项，保留俯仰角速度积分上限 0.8 和模型推力斜率 0.01 N/μs。下述对照数据来自后续空速参数整定之前。
 
-用 `initHIL.m` 默认滚转阶跃运行 5000 拍，另跑俯仰阶跃 25000 拍。两次 SIL 会话三机均确认导入，掩码为 7。俯仰阶跃保持与前次相同的杆量，最后 5 秒 A 机平均空速由 18.98 降至 13.12 m/s，三机平均俯仰由 2.32° 提高至 2.98°。目标空速为 12.2 m/s。按[空速控制器](../../src/control/throttle/throttle_controller.cpp) 复算，积分项约在 10.52 秒达到 −0.3 下限，末段 A 机油门约 16.26%。未调整控制增益。对照曲线及 CSV 保存在本机 `runs/flex1_airspeed/`。
+用 `initHIL.m` 默认滚转阶跃运行 5000 拍，另跑俯仰阶跃 25000 拍。两次 SIL 会话三机均确认导入，掩码为 7。俯仰阶跃保持与前次相同的杆量，最后 5 秒 A 机平均空速由 18.98 降至 13.12 m/s，三机平均俯仰由 2.32° 提高至 2.98°。目标空速为 12.2 m/s。按[空速控制器](../../src/airspeed/throttle_controller.cpp) 复算，积分项约在 10.52 秒达到 −0.3 下限，末段 A 机油门约 16.26%。未调整控制增益。对照曲线及 CSV 保存在本机 `runs/flex1_airspeed/`。
 
 ### 2026-12-21 flexible 三机俯仰跟踪误差排查
 

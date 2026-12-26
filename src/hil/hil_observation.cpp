@@ -4,7 +4,7 @@
 #include "config/hil_config.h"
 #if COFLY_BUILD_HIL
 #include "hil/hil_observation.h"
-#include "logging/flight_storage.h"
+#include "tasks/storage_queue.h"
 #include "system/decimal64.h"
 #include "hil/hil_clock.h"
 #include "hil/hil_output.h"
@@ -12,7 +12,7 @@
 #include "config/aircraft_config.h"
 #include "parameters/parameter_service.h"
 #include "config/serial_config.h"
-#include "ground_station_service/ground_station_service.h"
+#include "telemetry/ground_station_service.h"
 #include <Arduino.h>
 #include <SD.h>
 #include <stdio.h>

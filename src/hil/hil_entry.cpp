@@ -3,7 +3,7 @@
 #include "config/hil_config.h"
 #if COFLY_BUILD_HIL
 #include "hil/hil_entry.h"
-#include "logging/flight_storage.h"
+#include "tasks/storage_queue.h"
 #include "hil/hil_firmware_backend.h"
 #include "hil/hil_network.h"
 #include "hil/hil_profile.h"
@@ -13,7 +13,7 @@
 #include "hil/hil_output.h"
 #include "config/aircraft_config.h"
 #include "config/serial_config.h"
-#include "interface/human_interface.h"
+#include "hmi/human_interface.h"
 #include "diagnostics/firmware_debug.h"
 #include <Arduino.h>
 #include <new>

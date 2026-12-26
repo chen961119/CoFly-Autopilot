@@ -71,7 +71,7 @@ node tools/rtos_trace/generate.js trace018.bin
 | YIELD | 0 | [Teensy 兼容任务](../../lib/freertos-teensy/src/portable/teensy_4.cpp#L143) 每 10 ms 计划调用 yield()，根据启用标志检查串口事件和 EventResponder 回调。它和 FreeRTOS 让出 CPU 的 taskYIELD() 用途不同 |
 | IDLE | 0 | [内核空闲任务](../../lib/freertos-teensy/src/tasks.c#L5826) 在其他任务不需要 CPU 时运行，回收自删除任务资源，必要时让出 CPU 给同级就绪任务 |
 
-[Startup](../../src/main.cpp#L436) 由项目创建，优先级 9，初始化服务、传感器和控制任务后自删除。[当前内核](../../lib/freertos-teensy/src/FreeRTOSConfig.h#L84) 开启抢占并关闭同级 Tick 时间片轮转。高优先级任务、主动让出和中断仍可能改变运行顺序。SysTick 是 1 kHz 的硬件中断，在追踪里没有独立任务行。CPU 频率用于换算周期计数，和调度 Tick、传感器采样率是三个量。
+[Startup](../../src/tasks/freertos.cpp#L358) 由项目创建，优先级 9，初始化服务、传感器和控制任务后自删除。[当前内核](../../lib/freertos-teensy/src/FreeRTOSConfig.h#L84) 开启抢占并关闭同级 Tick 时间片轮转。高优先级任务、主动让出和中断仍可能改变运行顺序。SysTick 是 1 kHz 的硬件中断，在追踪里没有独立任务行。CPU 频率用于换算周期计数，和调度 Tick、传感器采样率是三个量。
 
 ### 生成带工况书签的文件
 

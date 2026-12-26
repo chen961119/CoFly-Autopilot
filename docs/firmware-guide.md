@@ -69,7 +69,7 @@ SW1（BTN4）用于 IMU 标定。HAPS50-CAN 接 U20 第 16 脚 D41，D31 留给 
 | 控制值 NaN/Inf | 回退到本通道锁定位置 |
 | 驱动范围 | FlexPWM 独立限制为 1000～2000 μs |
 
-[FlexPWM 驱动](../src/actuators/actuator_flexpwm.cpp)按 200 Hz 输出，每帧 5 ms。500 Hz 控制循环写入缓冲区，各计数器在整帧边界装载最新脉宽。上电先加载五路锁定配平，在低电平期间接通引脚。初始化超时时引脚保持低电平，固件通过 USB 报错并每秒重试。HIL 只回传虚拟执行器指令。
+[FlexPWM 驱动](../src/mixer/actuators/actuator_flexpwm.cpp)按 200 Hz 输出，每帧 5 ms。500 Hz 控制循环写入缓冲区，各计数器在整帧边界装载最新脉宽。上电先加载五路锁定配平，在低电平期间接通引脚。初始化超时时引脚保持低电平，固件通过 USB 报错并每秒重试。HIL 只回传虚拟执行器指令。
 
 拆桨并断开动力后，先用逻辑分析仪检查引脚 2～6 的周期、首个完整脉冲及重新锁定时的配平值。逐路改变指令，确认左右副翼能独立调整，油门锁定值符合电调要求。接入前确认所有舵机和电调支持 200 Hz。
 
@@ -119,7 +119,7 @@ HAPS50-CAN 和 HAPS50-3imuindi 均可使用 5GTR1（U10，GH 1.25 mm 4 芯）。
 
 ### CUAV MEAS/MS4525 空速计接6号口
 
-MS4525 的 7 位地址为 `0x28`。`Startup` 通过 `initializeAuxiliarySensors()` 配置 SDA=25、SCL=24，空速计使用 100 kHz 的 `Wire2`。上电校零仅累计完整四字节、状态为 0 的新压力样本，收齐 1000 个才更新零偏。连续三次未读满四字节就跳过校零并继续启动。对持续返回旧样本的设备，取样窗口为 2.5 秒，已开始的 I²C 事务受驱动自身的超时限制。[应用层校零实现](../src/sensors/airspeed_sensor.cpp)
+MS4525 的 7 位地址为 `0x28`。`Startup` 通过 `initializeAuxiliarySensors()` 配置 SDA=25、SCL=24，空速计使用 100 kHz 的 `Wire2`。上电校零仅累计完整四字节、状态为 0 的新压力样本，收齐 1000 个才更新零偏。连续三次未读满四字节就跳过校零并继续启动。对持续返回旧样本的设备，取样窗口为 2.5 秒，已开始的 I²C 事务受驱动自身的超时限制。[应用层校零实现](../src/air_sensor/airspeed_sensor.cpp)
 
 启动时 MS4525 和 MT6701 各最多探测三次。只有读满四字节的 MS4525 才启动 `AirSensor`，只有两个角度寄存器均读成功的 MT6701 才启动 `Rotate`。未识别的设备本次上电不再探测，也不能发起校准。接好后重新上电。未识别空速计时基础油门跟随遥控杆。
 
@@ -151,12 +151,12 @@ OLED 的 `Relat` 和地面站 `DATA.angle` 显示 MT6701 的 `relativeAngle_read
 | 宏 | 采样方式 | 备注 |
 | --- | --- | --- |
 | `USE_BMI088_SPI` | 陀螺仪 2000 Hz，加速度计 1600 Hz | 每 2 ms 读取两路 FIFO 中已有的样本 |
-| `USE_MPU6050_I2C` | 500 Hz，地址 `0x68` | 旧板选项，量程见 [mpu6050_config.h](../src/sensors/mpu6050_config.h) |
+| `USE_MPU6050_I2C` | 500 Hz，地址 `0x68` | 旧板选项，量程见 [mpu6050_config.h](../src/imu/mpu6050_config.h) |
 | `USE_ICM42688P_I2C` | 500 Hz，地址 `0x69` | 使用前确认 U13 实装及安装方向 |
 
 两种 I²C 配置每 2 ms 直接读取一组六轴数据。寄存器设置参考 [MPU-6050 寄存器手册](https://invensense.tdk.com/wp-content/uploads/2015/02/MPU-6000-Register-Map.pdf#page=12) 和 [ICM-42688-P 数据手册](https://product.tdk.com/system/files/dam/doc/product/sensor/mortion-inertial/imu/data_sheet/ds-000347-icm-42688-p-v1.6.pdf#page=77)。切换型号后需要重新标定，并在台架上核对安装方向、反馈符号和任务时序。驱动初始化失败时保持锁定输出，每秒重试。HIL/SIL 的仿真输入独立于实飞驱动选择。
 
-主程序通过 [imu_sampling.h](../src/sensors/imu_sampling.h) 访问所选驱动。启动时，`initializeInitialAttitude()` 用首帧加速度初始化姿态。进入调度后，`imuTask` 每 2 ms 调用 `Imu::readBatch()`，由 `Imu::filterBatch()` 逐样本更新滤波和姿态，有陀螺仪样本后才发布以下测量值。
+主程序通过 [imu_sampling.h](../src/imu/imu_sampling.h) 访问所选驱动。启动时，`initializeInitialAttitude()` 用首帧加速度初始化姿态。进入调度后，`imuTask` 每 2 ms 调用 `Imu::readBatch()`，由 `Imu::filterBatch()` 逐样本更新滤波和姿态，有陀螺仪样本后才发布以下测量值。
 
 | 接口 | 单位与顺序 |
 | --- | --- |
@@ -188,7 +188,7 @@ SD 日志末尾记录 `commands.local.aileron1`、`commands.local.aileron2`、`c
 
 Serial8 旧 `AA 55` 气动读取和 `55 71` 二进制遥测已停用，避免吞掉地面站命令或混入文本回复；外部气动数据需另行分配串口。
 
-级联协议没有版本字段。改变布局、长度、缩放或方向语义须同步更新所有节点；当前命令/状态帧与旧 50/33 字节版本不兼容。对象、缓存与路由详见 [机间通讯模块](../src/interaircraft_comm/README.md)。
+级联协议没有版本字段。改变布局、长度、缩放或方向语义须同步更新所有节点；当前命令/状态帧与旧 50/33 字节版本不兼容。对象、缓存与路由详见 [机间通讯模块](../src/links/README.md)。
 
 各实飞节点的 `Logger` 以 50 Hz 采集状态，`Storage` 将快照写入 CSV。新版在 `airspeed` 之后直接记录 `relativeAngle_raw`，此处比旧版少五列。跨版本读取请按表头匹配列名。`wingAttitude[i][0]`、`wingAttitude[i][1]` 和 `wingRollRate[i]` 分别为滚转角、俯仰角（rad）和滚转角速度（rad/s）。索引 0～5 对应 B～G。先写六组姿态，再写六个角速度，最后记录左右链路时间。未接收的槽位初始为 0，停帧后保持最近的测量。浮点保留六位小数，枚举和布尔按整数记录。HIL 专有字段接在公共字段之后。
 

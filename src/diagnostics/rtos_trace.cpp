@@ -3,7 +3,7 @@
 #include "diagnostics/rtos_trace_buffer.h"
 #include <Arduino.h>
 #include <SD.h>
-#include "system/rtos_sync.h"
+#include "tasks/shared_state.h"
 
 namespace {
 constexpr uint32_t records = 16384;
@@ -79,7 +79,7 @@ void finish() {
   if (!active() || !file) return;
   uint32_t cycles;
   {
-    TaskCriticalSection guard;
+    SharedStateGuard guard;
     recording.store(false);
     cycles = ARM_DWT_CYCCNT;
   }

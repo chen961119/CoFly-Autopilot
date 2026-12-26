@@ -3,6 +3,7 @@
 
 #if !COFLY_BUILD_HIL
 namespace UartRx {
+constexpr uint8_t irqPriority = 64;
 using FrameRx::Source;
 // After Serial.begin(), before the flight workers start. USB CDC has its own endpoint.
 bool begin(bool master);

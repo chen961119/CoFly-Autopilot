@@ -19,15 +19,20 @@ def sources():
     yield HERE / 'node.cpp'
     yield from sorted((SRC / 'control').rglob('*.cpp'))
     for folder, names in {
-        'allocation': 'common_master_mixer equivalent_master_mixer segmented_master_mixer slave_mixer command_fusion',
+        'flight_mode_manager': 'control_modes',
+        'tasks': 'control_task airspeed_task',
+        'airspeed': 'throttle_controller',
+        'mixer': ('common_master_mixer equivalent_master_mixer segmented_master_mixer '
+                        'slave_mixer command_fusion command_generation mix_controls'),
         'config': 'aircraft_config',
-        'actuators': 'actuator_output',
-        'diagnostics': 'debug_print',
-        'interaircraft_comm': 'interaircraft_common interaircraft_comm',
+        'mixer/actuators': 'actuator_output',
+        'telemetry': 'debug_print',
+        'links': 'interaircraft_common interaircraft_comm',
         'math': 'math_utils',
         'system': 'flight_clock',
-        'sensors': 'filters sensor_processing',
-        'radio_comm': 'radio_comm',
+        'sensors': 'sensor_processing',
+        'imu': 'filters',
+        'radio': 'radio_comm',
         'parameters': 'control_parameters parameter_record parameter_text parameter_registry radio_tuning',
         'hil': ('hil_adapter hil_clock hil_control_lifecycle hil_firmware_backend '
                 'hil_output hil_runtime hil_profile hil_protocol hil_serial_hooks hil_serial_phase '

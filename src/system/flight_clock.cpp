@@ -14,7 +14,7 @@ void updateFlightClock() {
   dt = (current_time - prev_time) / 1000000.0f;
 }
 #else
-#include "system/rtos_sync.h"
+#include "tasks/shared_state.h"
 #include <Arduino.h>
 
 float dt = 0.0f;
@@ -45,7 +45,7 @@ void updateFlightClock() {
 }
 
 void finishFlightCycle(uint32_t imuToPwmUs, uint32_t executionUs, uint32_t missed) {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   ++timing.cycles;
   timing.totalPeriodUs += periodUs;
   timing.missedReleases += missed;
@@ -58,7 +58,7 @@ void finishFlightCycle(uint32_t imuToPwmUs, uint32_t executionUs, uint32_t misse
 }
 
 FlightTimingStats flightTimingStats() {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   return timing;
 }
 #endif

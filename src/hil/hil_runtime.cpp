@@ -6,10 +6,11 @@
 #include "hil/hil_output.h"
 #include "hil/hil_serial_hooks.h"
 #include "config/aircraft_config.h"
+#include "tasks/flight_tasks.h"
 #include "control/control_pipeline.h"
-#include "interaircraft_comm/interaircraft_comm.h"
+#include "links/interaircraft_comm.h"
 #include "sensors/sensor_processing.h"
-#include "sensors/filters.h"
+#include "imu/filters.h"
 #include "parameters/control_parameters.h"
 #include "system/flight_clock.h"
 #include <cstring>
@@ -101,9 +102,9 @@ bool runStep(uint16_t pwm[5]) {
 bool dispatch(Job job) { return execute(job); }
 
 bool dispatchControllers(uint32_t work, const AirspeedSample *sample) {
-  if ((work & ControlWork::Stabilize) && !processStabilize()) return false;
-  if ((work & ControlWork::Manual) && !processManual()) return false;
-  return !sample || processAirspeed(*sample);
+  if ((work & ControlWork::Stabilize) && !FlightTasks::control(ControlWork::Stabilize)) return false;
+  if ((work & ControlWork::Manual) && !FlightTasks::control(ControlWork::Manual)) return false;
+  return !sample || FlightTasks::airspeed(*sample);
 }
 #endif
 } // namespace Hil

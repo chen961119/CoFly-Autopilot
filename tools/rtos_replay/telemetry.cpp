@@ -6,12 +6,14 @@
 #include <io.h>
 #endif
 #include "system/frame_rx.h"
-#include "system/flight_tasks.h"
+#include "tasks/scheduler.h"
 #include "parameters/parameter_service.cpp"
 #include "telemetry/telemetry.h"
-#include "logging/flight_service_sample.h"
-#include "logging/flight_storage.h"
-#include "interaircraft_comm/interaircraft_comm.h"
+#include "logger/flight_service_sample.h"
+#include "logger/logger.h"
+#include "storage/flight_storage.h"
+#include "tasks/storage_queue.h"
+#include "links/interaircraft_comm.h"
 
 static bool telemetryReady;
 #include "system/uart_rx.h"
@@ -104,6 +106,9 @@ AuxiliarySampleTimes lastAuxiliarySampleTimes() { return {}; }
 AuxiliarySensorPresence detectedAuxiliarySensors() { return {true, true}; }
 ImuPipelineStats imuPipelineStats() { return {}; }
 LinkReceiveTimes lastLinkReceiveTimes() { return {}; }
+// This host fixture has no SD log writer or pending log error.
+uint16_t failedLogNumber() { return 0; }
+
 void copyFlightServiceSample(FlightServiceSample &out) {
   out = {};
   out.sampledMs = millis();

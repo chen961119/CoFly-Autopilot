@@ -71,11 +71,11 @@ git diff --check
 
 | 位置 | 文件 | 起始行 |
 | --- | --- | --- |
-| CommandPayload | [src/interaircraft_comm/interaircraft_comm.h](../src/interaircraft_comm/interaircraft_comm.h) | 32 |
-| SensorPayload | [src/interaircraft_comm/interaircraft_comm.h](../src/interaircraft_comm/interaircraft_comm.h) | 92 |
-| setCommandLink | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 31 |
-| getCommandLink | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 120 |
-| 命令 printReceivedData | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 146 |
-| getSensorLink | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 204 |
-| 状态 printReceivedData | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 219 |
-| setSensorLink | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 244 |
+| CommandPayload | [src/links/interaircraft_comm.h](../src/links/interaircraft_comm.h) | 32 |
+| SensorPayload | [src/links/interaircraft_comm.h](../src/links/interaircraft_comm.h) | 92 |
+| setCommandLink | [src/links/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 31 |
+| getCommandLink | [src/links/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 120 |
+| 命令 printReceivedData | [src/links/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 146 |
+| getSensorLink | [src/links/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 204 |
+| 状态 printReceivedData | [src/links/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 219 |
+| setSensorLink | [src/links/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 244 |

@@ -17,6 +17,8 @@ CoFly 表达协同飞行，Autopilot 明确飞控定位；项目名称不限定�
 
 串联构型可扩展至 `F-D-B-A-C-E-G`，飞机身份通过参数配置，机数使用编译宏 `COFLY_AIRCRAFT_COUNT`，也支持单机运行。现有多机混控按构型使用固定系数。通用编队控制属于扩展方向。实现边界见 [架构说明](docs/architecture.md)。
 
+阅读固件可从[线程索引与单轮控制流程](src/README.md)开始。[src/tasks](src/tasks/) 集中存放线程入口与调度代码。控制算法、混控和传感器处理分别位于 [control](src/control/)、[mixer](src/mixer/) 和 [imu](src/imu/) 等功能目录。
+
 ## 快速开始
 
 1. 安装 PlatformIO Core，或在 VS Code 中安装 PlatformIO IDE，并确保终端可以运行 `pio`。

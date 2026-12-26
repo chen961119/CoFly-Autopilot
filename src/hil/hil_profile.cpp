@@ -12,7 +12,7 @@
 #include "hil/hil_virtual_params.h"
 #include "parameters/parameter_registry.h"
 #include "config/aircraft_config.h"
-#include "interaircraft_comm/interaircraft_comm.h"
+#include "links/interaircraft_comm.h"
 #include <SD.h>
 #include <string.h>
 namespace {HilParameterInitReport report;bool explicitIdentity=false;}

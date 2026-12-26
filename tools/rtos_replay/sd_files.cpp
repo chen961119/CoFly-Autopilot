@@ -13,7 +13,7 @@ static int checkedPrint(char *dst, size_t capacity, const char *format, ...) {
   return n;
 }
 #define snprintf checkedPrint
-#include "ground_station_service/sd_file_service.cpp"
+#include "storage/sd_file_service.cpp"
 #undef snprintf
 
 bool isFlightLocked() { return true; }

@@ -3,9 +3,9 @@
 #if COFLY_BUILD_HIL
 #include "hil/hil_output.h"
 #include "hil/hil_protocol.h"
-#include "control/control_pipeline.h"
-#include "interaircraft_comm/interaircraft_comm.h"
-#include "actuators/actuator_output.h"
+#include "mixer/mix_controls.h"
+#include "links/interaircraft_comm.h"
+#include "mixer/actuators/actuator_output.h"
 #include "parameters/control_parameters.h"
 #include "config/aircraft_config.h"
 namespace {

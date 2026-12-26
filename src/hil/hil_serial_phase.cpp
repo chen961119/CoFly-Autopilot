@@ -7,7 +7,7 @@
 #include "hil/hil_serial_phase.h"
 #include "hil/hil_runtime.h"
 #include "hil/hil_topology.h"
-#include "interaircraft_comm/interaircraft_comm.h"
+#include "links/interaircraft_comm.h"
 #include "config/aircraft_config.h"
 #include "config/serial_config.h"
 #include <Arduino.h>

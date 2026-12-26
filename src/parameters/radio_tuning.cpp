@@ -1,8 +1,8 @@
 #include "parameters/radio_tuning.h"
 #include "parameters/parameter_text.h"
-#include "parameters/parameter_sd.h"
-#include "system/rtos_sync.h"
-#include "radio_comm/radio_comm.h"
+#include "storage/parameter_sd.h"
+#include "tasks/shared_state.h"
+#include "radio/radio_comm.h"
 #include <math.h>
 #include <stdio.h>
 
@@ -25,7 +25,7 @@ Input processed[Count]{};
 
 // 一次锁存 CH5～8，计算映射和参数校验时不占用临界区。
 void captureInputs(Input (&inputs)[Count]) {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   for (unsigned i = 0; i < Count; ++i)
     inputs[i].valid = readTuningChannel(FirstChannel + i, inputs[i].value);
 }
@@ -178,7 +178,7 @@ bool update() {
   }
 
   // resolve 只允许立即生效、独立可调的 SD 字段。Parameters 一次提交整帧。
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   for (unsigned i = 0; i < Count; ++i) {
     if (apply[i]) channels[i].target->write(values[i]);
     processed[i] = inputs[i];
@@ -200,7 +200,7 @@ static Status captureStatus() {
 static Status published;
 // 比较 Parameters 实际消费的通道。若等待期间又收到新帧，按最新值重新判断。
 bool inputChanged() {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   for (unsigned i = 0; i < Count; ++i) {
     if (!published.slots[i].name) continue;
     float input = 0;
@@ -212,7 +212,7 @@ bool inputChanged() {
 
 void publishStatus() {
   const Status status = captureStatus();
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   published = status;
 }
 
@@ -220,7 +220,7 @@ Status readStatus() {
 #if COFLY_BUILD_HIL
   return captureStatus(); // The HIL session owns both configuration and observation.
 #else
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   return published;
 #endif
 }

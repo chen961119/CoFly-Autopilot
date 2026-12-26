@@ -5,7 +5,7 @@
 #include "parameters/control_parameters.h"
 #include "system/flight_clock.h"
 #include "sensors/sensor_processing.h"
-#include "actuators/actuator_pwm_mapping.h"
+#include "mixer/actuators/actuator_pwm_mapping.h"
 using namespace ControlParameters;
 
 // 单机俯仰 INDI（Incremental Nonlinear Dynamic Inversion，增量非线性动态逆）。

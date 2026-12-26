@@ -6,9 +6,9 @@
 #include "hil/hil_output.h"
 #include "control/control_pipeline.h"
 #include "sensors/sensor_processing.h"
-#include "sensors/filters.h"
-#include "interaircraft_comm/interaircraft_comm.h"
-#include "actuators/actuator_output.h"
+#include "imu/filters.h"
+#include "links/interaircraft_comm.h"
+#include "mixer/actuators/actuator_output.h"
 void hilResetSharedControl(){
   resetControlPipeline();
   initializeControlFilters();

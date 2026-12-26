@@ -1,5 +1,5 @@
 #include "control/roll_common/roll_feedback.h"
-#include "interaircraft_comm/interaircraft_comm.h"
+#include "links/interaircraft_comm.h"
 #include "control/control_sample.h"
 
 RollFeedback readRollFeedback(const ImuFeedback &imu, const AircraftPeerState &peers) {

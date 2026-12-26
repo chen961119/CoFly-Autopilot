@@ -2,11 +2,11 @@
 
 多机增稳默认使用等效滚转 PID。主机选择 `roll_controller=1` 时，[分段滚转 PID](segmented-roll.md) 复用原增益，每段独立计算。每段的 PID 输出只分配给该段两端机身的四片副翼，共享机身逐片叠加两段贡献。分段模式下各机跟踪共同俯仰指令。
 
-[控制目录](../src/control/) 的顶层保留流水线、模式、主从入口、控制器实例和公共数据类型。控制器按功能放在 `equivalent_roll/`、`segmented_roll/`、`roll_damping/`、`pitch_pid/`、`pitch_indi/`、`yaw_rate_pid/` 和 `throttle/`。`roll_common/` 提供滚转反馈和滚转输出滤波。俯仰 PID 和各路滚转 PID 复用 [CascadePid](../src/control/cascade_pid.h)，俯仰 PID 和 INDI 复用 [机体角速度换算](../src/control/pitch_common/pitch_kinematics.h)。等效滚转控制器内部计算构型，保留单独的构型参数、输出字段和日志。分段模式仅替换滚转算法。
+[Control](../src/control/) 的顶层保留计算流程、快照、控制器实例和公共数据类型。模式选择见 [Flight Mode Manager](../src/flight_mode_manager/)，油门计算见 [Airspeed](../src/airspeed/)。控制器按功能放在 `equivalent_roll/`、`segmented_roll/`、`roll_damping/`、`pitch_pid/`、`pitch_indi/`和 `yaw_rate_pid/`。`roll_common/` 提供滚转反馈和滚转输出滤波。俯仰 PID 和各路滚转 PID 复用 [CascadePid](../src/control/cascade_pid.h)，俯仰 PID 和 INDI 复用 [机体角速度换算](../src/control/pitch_common/pitch_kinematics.h)。等效滚转控制器内部计算构型，保留单独的构型参数、输出字段和日志。分段模式仅替换滚转算法。
 
 ## 主从流程
 
-A 主机（含单机配置）负责整体滚转、偏航角速度、油门、构型及本机俯仰；B～G 从机负责本机俯仰及本机副翼交联/阻尼。`control_pipeline.cpp` 按当前模式发布完整控制结果。详细优先级与触发条件见[任务与数据流](architecture.md#freertos-任务与数据流)。
+A 主机（含单机配置）负责整体滚转、偏航角速度、油门、构型及本机俯仰；B～G 从机负责本机俯仰及本机副翼交联/阻尼。[FlightTasks::control()](../src/tasks/control_task.cpp) 调用 [computeControl()](../src/control/control_pipeline.cpp) 按当前模式计算，通过[控制快照](../src/control/control_snapshots.cpp)发布完整结果。详细优先级与触发条件见[任务与数据流](architecture.md#freertos-任务与数据流)。
 
 ```text
 本机 IMU（约 500 Hz）→ 锁存测量、模式、目标和邻机快照 → Control
@@ -29,17 +29,17 @@ Control 完成 → Mixer
 
 | 阶段 | 文件 | 输入 → 输出 |
 | --- | --- | --- |
-| 模式与主机目标 | `src/control/control_modes.cpp` | 遥控或接收命令 → 模式、`targets`、上级贡献 |
+| 模式与主机目标 | `src/flight_mode_manager/control_modes.cpp` | 遥控或接收命令 → 模式、`targets`、上级贡献 |
 | 主机控制 | `src/control/master_controller.cpp` | 目标与测量 → 各控制器输出 |
 | 等效滚转 | `src/control/equivalent_roll/equivalent_roll_controller.cpp` | 整机目标、构型目标及反馈 → 等效滚转和构型输出 |
 | 分段滚转 | `src/control/segmented_roll/segmented_roll_controller.cpp` | 各段目标和同一份 `RollFeedback` → `segmentedRollControlOutput` |
-| 主机公共混控 | `src/allocation/common_master_mixer.cpp` | 选择滚转分配方式，处理俯仰、油门、偏航、构型、刹车、交联和阻尼 |
-| 等效滚转分配 | `src/allocation/equivalent_master_mixer.cpp` | 单路滚转输入 → 各机副翼及策略指定的差动油门和升降舵前馈 |
-| 分段副翼分配 | `src/allocation/segmented_master_mixer.cpp` | 各段滚转 PID 输出 → 两端机身的副翼贡献 |
-| 从机目标与发送命令 | `src/control/command_generation.cpp` | 当周期主分配 → `slaveTargets[]`、`slaveCommands[]` |
+| 主机公共混控 | `src/mixer/common_master_mixer.cpp` | 选择滚转分配方式，处理俯仰、油门、偏航、构型、刹车、交联和阻尼 |
+| 等效滚转分配 | `src/mixer/equivalent_master_mixer.cpp` | 单路滚转输入 → 各机副翼及策略指定的差动油门和升降舵前馈 |
+| 分段副翼分配 | `src/mixer/segmented_master_mixer.cpp` | 各段滚转 PID 输出 → 两端机身的副翼贡献 |
+| 从机目标与发送命令 | `src/mixer/command_generation.cpp` | 当周期主分配 → `slaveTargets[]`、`slaveCommands[]` |
 | 本机俯仰 | `src/control/control_pipeline.cpp` | 本机俯仰目标与测量 → PID 或 INDI 输出 |
-| 从机分配 | `src/allocation/slave_mixer.cpp` | 本机俯仰或手动贡献 → 本机交联/阻尼与闭环贡献 |
-| 从机融合 | `src/allocation/command_fusion.cpp` | 本机贡献 + 上级贡献 → 最终逻辑指令 |
+| 从机分配 | `src/mixer/slave_mixer.cpp` | 本机俯仰或手动贡献 → 本机交联/阻尼与闭环贡献 |
+| 从机融合 | `src/mixer/command_fusion.cpp` | 本机贡献 + 上级贡献 → 最终逻辑指令 |
 
 角度阈值、角速度限值和积分限幅等常量用 `Units::toRadians(原度数)` 表达，保留其物理含义；常量换算不改变控制器内部弧度运算。控制器内部的角度、角速度、角加速度和误差积分均采用 rad、rad/s、rad/s² 及其时间积分，直接读取 SI 目标与测量。旧 30 和 0.01 等比例已合入现有增益，当前参数直接按弧度单位读取，不兼容或自动换算旧度制参数；遥控显示参数 maxRoll/maxPitch/maxYawRate 与 Trim_pitch_angle 仍在目标生成边界由度转换为弧度，与既有偏航控制一致。控制器按类封装，`controller_instances.cpp` 持有每块飞控的一套实例；积分、滤波历史和 INDI 延迟队列归对应对象。模式由 `control_modes.h/.cpp` 管理，输出由 `control_output.h/.cpp` 发布，层间类型定义在 `control_types.h`。
 
@@ -129,6 +129,6 @@ Control 完成 → Mixer
 
 各节点调用 `mixAndMapControls()` 读取控制结果与该拍的本机、邻机输入，完成混控与 PWM 映射。新链路数据不会替换本拍的输入。实飞由 `applyActuatorCommands()` 执行锁定检查、限幅和本机输出。HIL/SIL 通过同一个 `finalizeActuatorPwm()` 应用虚拟锁定和限幅。主机 Mixer 在采用新控制结果时通过 `publishChildCommands()` 发布下行命令，从机 IMU 通过 `publishLocalImuState()` 发布本机状态，链路任务负责组帧、发送和转发。物理映射与安全位置见 [固件指南](firmware-guide.md#执行器映射与方向迁移)。
 
-机间传输 PWM 缩放前的 int16 定点逻辑输出，比例为 4096，范围为 `[-8,32767/4096]`；正常未饱和范围的最近整数舍入误差至多为 1/8192 逻辑量。俯仰目标按 0.001 rad 编码，48 字节命令帧须在所有节点保持同一语义，详见 [机间通讯模块](../src/interaircraft_comm/README.md)。
+机间传输 PWM 缩放前的 int16 定点逻辑输出，比例为 4096，范围为 `[-8,32767/4096]`；正常未饱和范围的最近整数舍入误差至多为 1/8192 逻辑量。俯仰目标按 0.001 rad 编码，48 字节命令帧须在所有节点保持同一语义，详见 [机间通讯模块](../src/links/README.md)。
 
 当前保留首帧判断、有效帧缓存、校验和转发逻辑，没有新增命令超时后自动切换模式或覆盖输出的策略；`radioInputValid()` 仍用于原有地面站、解锁与校准入口。状态链新鲜度与本机锁定保护不能代替命令超时处理。INDI 计算和融合后舵面估计范围见 [INDI 说明](indi-variable-naming.md#模型与使用限制)；目标验收见 [软件需求](requirements.md)。

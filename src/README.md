@@ -1,42 +1,67 @@
-# 源码目录
+# 按线程读飞控源码
 
-项目头文件与实现均放在 `src`，同一模块的 `.h`、`.cpp` 存在同一目录。`main.cpp` 保留在根目录，编排启动、任务优先级和周期调度。
+[tasks/](tasks/) 只放线程入口、启动与调度相关代码。所有 `*_task.cpp` 都在这一层，打开文件后的第一个函数定义就是 `FlightTasks::任务名()`。算法、驱动、协议和存储实现放在 `src/` 下各自的功能目录。
 
-| 目录 | 职责 |
+以 Control 为例，按需要选择入口。
+
+| 要读的内容 | 文件 |
 | --- | --- |
-| `config` | 固件配置与运行时飞机身份 |
-| `control` | 指令生成、目标归类、主/从控制、模式及运行状态 |
-| `allocation` | 主/从 mixer、俯仰作动器映射、交联和指令融合 |
-| `sensors` | 传感器采样、校准、滤波与姿态估计 |
-| `actuators` | 执行器输出与 PWM 限制 |
-| `interaircraft_comm` | 机间命令、状态接收与发送、级联转发 |
-| `ground_station_service` | USB / X6 地面站设备服务与数据接口 |
-| `radio_comm` | 八路遥控输入与固定范围归一化 |
-| `telemetry` | USB 与 X6 的收发、主动上报、序号和拥塞降频 |
-| `system` | 时钟、飞行锁定与设备重启 |
-| `diagnostics` | 诊断输出与 Teensy 固件调试 |
-| [hil](hil) | HITL 板端会话、协议、虚拟时钟与输入输出。配置见 [hil_config.h](config/hil_config.h) |
-| `interface` | 按键与 OLED 人机界面 |
-| `logging` | Logger 的 50 Hz 快照采样、Storage 的 SD 飞行日志、参数保存调度与 USB 文件请求 |
-| `math` | 数学辅助函数 |
-| `parameters` | 参数注册、默认值、编解码、存储与 USB / X6 参数事务 |
+| 一轮工作怎样组织 | [tasks/control_task.cpp](tasks/control_task.cpp) |
+| 手动与增稳分支、外环与内环的计算顺序 | [control/control_pipeline.cpp](control/control_pipeline.cpp) |
+| 跨线程输入、输出和版本检查 | [control/control_snapshots.cpp](control/control_snapshots.cpp) |
+| 各控制器的实现 | [control/](control/) |
+| 任务何时运行以及完成后通知谁 | [tasks/freertos.cpp](tasks/freertos.cpp) |
 
-新增代码放入对应模块，需要新职责时建立新的模块目录；项目不再建立 `include` 文件夹。项目头文件引用统一使用相对 `src` 的路径，例如：
+## 一次控制怎样完成
 
-```cpp
-#include "config/flight_config.h"
-#include "control/control_modes.h"
-#include "parameters/parameter_service.h"
-```
+~~~text
+IMU       → 锁存本机测量、目标和邻机状态 → Control → Mixer → PWM 和下行指令
+Radio     → Flight Mode Manager → 更新下一轮可用的模式和目标
+Links     → 更新下一轮可用的邻机状态和上级指令
+AirSensor → Airspeed → 更新 Mixer 可用的基础油门
+~~~
 
-PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录。`teensy41` 和 `teensy41_debug` 用 `-<hil/>` 排除板端 HITL 模块。仅 `teensy41_hil` 编译该模块并加载 QNEthernet。各环境的专用库见 [HITL 构建说明](../tools/teensy_hitl/README.md#板端源码和专用库)。
+1. [IMU](tasks/imu_task.cpp) 处理一批样本。控制允许且有新陀螺仪数据时，`publishImuWork()` 把这次测量、目标和邻机状态存成同一份输入。等待中的旧输入由新输入覆盖。
+2. [Control](tasks/control_task.cpp) 通过 `take()` 取一次输入，再调用 [computeControl()](control/control_pipeline.cpp)。增稳分支依次运行 `runOuterLoops()` 和 `runRateLoops()`。手动分支更新滚转测量。两条路径最后更新阻尼并通过 `publish()` 提交整轮结果。
+3. [快照读写](control/control_snapshots.cpp) 在取输入和交结果时各核对一次飞行模式版本。前一次防止使用切换前的输入，后一次防止计算中途切换模式后提交旧结果。控制器计算在临界区外完成。
+4. 成功发布才通知 [Mixer](tasks/mixer_task.cpp)。[mixLatestControls()](mixer/mix_controls.h) 读取完整结果与最新基础油门，[混控实现](mixer/mix_controls.cpp) 生成本机和从机指令。独立锁定请求可单独唤醒 Mixer。
 
-控制流程的七层职责和主从并列运行路径见 [控制架构](../docs/control-architecture.md)。
+多机主机首次收到左右两侧有效状态后，可以重复使用最近的状态。单机无需邻机数据也能执行滚转。判断某侧本轮有没有收到新状态帧时，查看 [Links](tasks/links_task.cpp) 的 `sides`。
 
+## 实飞线程索引
+
+全部入口声明见 [flight_tasks.h](tasks/flight_tasks.h)。下表按数据流排列，优先级和外设归属见[系统架构](../docs/architecture.md#freertos-任务与数据流)。
+
+| 线程 | 单轮入口 | 什么时候运行 | 一轮工作 | 具体实现 |
+| --- | --- | --- | --- | --- |
+| [Radio](tasks/radio_task.cpp#L6) | `FlightTasks::radio()` | 主机接收事件或输入到期 | 解析遥控帧，更新通道 | [radio_comm.cpp](radio/radio_comm.cpp) |
+| [Flight Mode Manager](tasks/flight_mode_manager_task.cpp#L11) | `FlightTasks::flightModeManager()` | 通道或相关参数更新 | 更新模式、杆量与控制目标 | [control_modes.cpp](flight_mode_manager/control_modes.cpp) |
+| [Links](tasks/links_task.cpp#L7) | `FlightTasks::links()` | 左右任一侧接收、待发送或重试 | 收发机间状态和指令 | [interaircraft_comm.cpp](links/interaircraft_comm.cpp) |
+| [IMU](tasks/imu_task.cpp#L13) | `FlightTasks::imu()` | 每 2 ms | 采集、滤波、估计姿态并发布控制输入 | [imu_filter.cpp](imu/imu_filter.cpp) |
+| [Control](tasks/control_task.cpp#L6) | `FlightTasks::control()` | 新 IMU 输入 | 计算手动或增稳结果 | [control_pipeline.cpp](control/control_pipeline.cpp) |
+| [AirSensor](tasks/air_sensor_task.cpp#L8) | `FlightTasks::airSensor()` | 每 5 ms | 读取压力，主机滤波并以 50 Hz 发布 | [airspeed_sampling.cpp](air_sensor/airspeed_sampling.cpp) |
+| [Airspeed](tasks/airspeed_task.cpp#L6) | `FlightTasks::airspeed()` | 新空速结果 | 计算控速油门或直通油门 | [throttle_controller.cpp](airspeed/throttle_controller.cpp) |
+| [Mixer](tasks/mixer_task.cpp#L16) | `FlightTasks::mixer()` | 控制结果或锁定请求 | 混控、映射、写执行器，按需下发指令 | [mix_controls.cpp](mixer/mix_controls.cpp) |
+| [Rotate](tasks/rotate_task.cpp#L8) | `FlightTasks::rotate()` | 每 2 ms | 采集转角、处理归零 | [sensor_processing.cpp](sensors/sensor_processing.cpp) |
+| [HMI](tasks/hmi_task.cpp#L10) | `FlightTasks::hmi()` | 每 2 ms | 处理按键、模式灯和 OLED 分段传输 | [human_interface.cpp](hmi/human_interface.cpp) |
+| [Telemetry](tasks/telemetry_task.cpp#L9) | `FlightTasks::telemetry()` | 收发事件或发送时限 | 处理 USB、X6 通讯与诊断输出 | [telemetry.cpp](telemetry/telemetry.cpp) |
+| [Parameters](tasks/parameters_task.cpp#L9) | `FlightTasks::parameters()` | 收到请求 | 处理内存参数、标定提交与遥控调参 | [parameter_service.cpp](parameters/parameter_service.cpp) |
+| [Logger](tasks/logger_task.cpp#L16) | `FlightTasks::logger()` | 每 20 ms | 采集快照，按需将样本送入日志队列 | [flight_service_sample.cpp](logger/flight_service_sample.cpp) |
+| [Storage](tasks/storage_task.cpp#L9) | `FlightTasks::storage()` | 日志、文件请求或保存期限 | 独占 SD 和 EEPROM，处理日志写入及参数保存 | [flight_log.cpp](storage/flight_log.cpp)、[parameter_storage.cpp](storage/parameter_storage.cpp) |
+
+按设备和身份创建任务。从机省略 Radio 和 Flight Mode Manager，未检测到的空速计和转角传感器省略对应采集任务。
+
+## 修改入口
+
+- [main.cpp](main.cpp) 启动调度器。[startup.cpp](tasks/startup.cpp) 编排硬件和控制状态初始化。[freertos.cpp](tasks/freertos.cpp) 的 `startupTask()` 按顺序创建各线程。
+- `tasks/freertos.cpp` 集中处理栈、优先级、周期等待、通知、中断唤醒、队列和互斥。业务代码通过[调度通知](tasks/scheduler.h)、[共享状态保护](tasks/shared_state.h)和[存储队列](tasks/storage_queue.h)与其他线程协作。[内核配置覆盖](tasks/freertos_config_override.h) 由 PlatformIO 同时提供给内核和应用。
+- [config](config) 管硬件配置和飞机身份。[system](system) 管时钟、锁定、重启及串口接收。[sensors](sensors) 提供多个任务共用的测量和标定接口。[diagnostics](diagnostics) 提供调试和时间轴记录。
+- [HIL](hil) 在板上复用 FreeRTOS 调度，通过仿真步进唤醒工作线程。SIL 直接同步调用共享计算函数。实飞和调试构建排除 `hil/`，配置见[构建说明](../tools/teensy_hitl/README.md#板端源码和专用库)。
+- 新的入口放在 `tasks/`，具体实现放入对应功能目录，头文件路径从 `src` 起算。变更实飞与仿真共用的源文件时，一并检查 [SIL 构建](../tools/teensy_hitl/host/sil/build.py) 和 [回放构建](../tools/rtos_replay/run.py)。
 
 ## 统一惯性测量接口
 
-`sensors/sensor_processing.h` 提供 `ang_vel[3]`（采集角速度）和 `ang_vel_filtered[3]`（所有控制器共用的角速度反馈），单位均为 rad/s。默认配置下，BMI088 在 2000 Hz 原始采样率下对每轴做 40 Hz 二阶低通滤波，每批处理完后发布结果。`ang_acc[3]` 由相邻的 `ang_vel_filtered` 样本差分，再经角加速度低通得到，单位为 rad/s²。`acc[3]` 单位为 m/s²。数组按 X/Y/Z 排列。`sensors/filters.h` 提供 `att[3]`（rad，滚转/俯仰/偏航）和 `quat[4]`，按 W/X/Y/Z 排列，沿用现有姿态算法约定。所选 IMU 的安装轴映射在传感器层完成，控制与日志共用同一套轴向约定。
+`sensors/sensor_processing.h` 提供 `ang_vel[3]`（采集角速度）和 `ang_vel_filtered[3]`（所有控制器共用的角速度反馈），单位均为 rad/s。默认配置下，BMI088 在 2000 Hz 原始采样率下对每轴做 40 Hz 二阶低通滤波，每批处理完后发布结果。`ang_acc[3]` 由相邻的 `ang_vel_filtered` 样本差分，再经角加速度低通得到，单位为 rad/s²。`acc[3]` 单位为 m/s²。数组按 X/Y/Z 排列。`imu/filters.h` 提供 `att[3]`（rad，滚转/俯仰/偏航）和 `quat[4]`，按 W/X/Y/Z 排列，沿用现有姿态算法约定。所选 IMU 的安装轴映射在传感器层完成，控制与日志共用同一套轴向约定。
 
 默认配置下，`IMU` 每 2 ms 通过 SPI 读取 BMI088 两路 FIFO 当时已有的全部样本，完成滤波、姿态和角加速度估计，再发布快照。由本机 IMU 触发 `Control`。增稳时先计算所有角度外环，再计算角速度内环。从机每次有效 IMU 发布都触发状态上行，左右各 500 Hz。编队滚转首次等左右侧都有有效状态，此后每批都用两侧最新快照。详见[任务与数据流](../docs/architecture.md#freertos-任务与数据流)。
 
@@ -44,17 +69,23 @@ PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录�
 
 SD 日志中的姿态列使用 `att[i]`。跨版本解析日志时按列名读取。
 
+## 模式、控制目标与单位
+
 主机目标由 Flight Mode Manager 调用 `readControlIntent()` 计算，Mixer 锁存到全局 `targets`；主分配完成后，`generateSlaveCommand()` 更新 `slaveTargets[]`、`commands.slaves[]` 和独立的发送命令，路由包装结构已删除。`ControlCycleOutput commands` 仅含作动器结果，通信命令保存在独立的 `slaveCommands[]`。`readControlIntent()` 更新各机的俯仰算法选择，并仅在主机设置遥控模式、策略、构型系数和刹车开关，控制器状态重置由各角色的 `run*Controller()` 处理。
 
 所有模式下 `targets.roll/pitch` 均为角度目标（rad），`targets.yawRate` 为偏航角速度目标（rad/s），`targets.throttle` 为 0～1。主机每周期将遥控输入换算为上述目标，切换模式不改变单位。手动直通输入另存为 `manual_input[4]`，顺序为 `[roll, pitch, throttle, yaw]`；roll/pitch/yaw 为 -1～1，throttle 为 0～1。手动混控及从机命令中的手动滚转贡献读取 `manual_input`，物理角度目标仍读取 `targets`。从机俯仰目标使用 rad，需要度制的调用位置直接使用 `Units::toDegrees()`。日志分别记录 `manual_input` 与 `targets`。
 
+## 偏航、滚转与构型
+
 偏航角速度控制器为 `control/yaw_rate_pid/yaw_rate_pid_controller.h/.cpp` 中的 `YawRatePidController`，实例为 `controllers.yawRate`，结果为 `yawRateControlOutput`。内部增益使用 `Kp_yaw_rate` / `Ki_yaw_rate` / `Kd_yaw_rate`，最大角速度使用 `maxYawRate`；SD 和地面站参数键保留 `Kp_yaw` / `Ki_yaw` / `Kd_yaw` / `maxYaw`，继续兼容已保存的参数。
 
-多机增稳滚转由主机 `roll_controller` 选择。默认 0 使用 `controllers.equivalentRoll` 计算整机滚转，1 使用 `controllers.segmentedRoll` 计算相邻各段的 PID 输出。两种控制器读取同一份 `RollFeedback`，各自独立写入等效或分段输出。[主机混控入口](allocation/common_master_mixer.cpp) 在 `mixEquivalentRoll()` 和 `mixSegmentedRoll()` 中选择其一，将返回的 `RollAllocation` 统一交给 `mixCommonAilerons()` 合成副翼指令。分段模式将每段 PID 输出分配到两端机身的四片副翼，共享机身逐片相加。详细参数、日志和无迎角闭环对照见[分段滚转内环](../docs/segmented-roll.md)。
+多机增稳滚转由主机 `roll_controller` 选择。默认 0 使用 `controllers.equivalentRoll` 计算整机滚转，1 使用 `controllers.segmentedRoll` 计算相邻各段的 PID 输出。两种控制器读取同一份 `RollFeedback`，各自独立写入等效或分段输出。[主机混控入口](mixer/common_master_mixer.cpp) 在 `mixEquivalentRoll()` 和 `mixSegmentedRoll()` 中选择其一，将返回的 `RollAllocation` 统一交给 `mixCommonAilerons()` 合成副翼指令。分段模式将每段 PID 输出分配到两端机身的四片副翼，共享机身逐片相加。详细参数、日志和无迎角闭环对照见[分段滚转内环](../docs/segmented-roll.md)。
 
 主机每周期根据 CH1 和 SD 参数 `configurationAngle`（度，默认 0）生成 `targets.segmentedRoll[]`。左段目标为整机滚转加偏置，右段减偏置，正值表示上反。各段独立跟踪绝对滚转角，CH5～8 默认均未分配，可将任意一路映射到 `configurationAngle`。三机整机滚转为 0、参数为 5 时，BA、AC 目标为 +5°、−5°。
 
 `targets.configuration[]` 保存子机减父机的相对滚转角目标，左右取正负偏置。等效滚转控制器内部的构型 PID 输出系数 `configurationControlScale` 默认 0，关闭时分段偏置仍生效。分段均角和机身角差的区别见[对称上反与下反](../docs/segmented-roll.md#对称上反与下反)。
+
+## 控制输出与混控
 
 主机 `Radio` 锁存接收机通道，`Flight Mode Manager` 只发布控制输入，从机在本机 IMU 发布时锁存上级指令。每批有效 IMU 唤醒 `Control`，按该批模式执行手动或增稳并通知 Mixer。上级指令与空速更新不会单独触发混控。每轮混控将结果写入 `control/control_output.h` 声明的全局量，混控后写入 `commands.local/slaves[]`。Logger 每 20 ms 将已混控结果及其本机、邻机测量整理成快照，供诊断、遥测和 Storage 使用。
 
@@ -67,6 +98,8 @@ SD 日志中的姿态列使用 `att[i]`。跨版本解析日志时按列名读�
 编队主机用同一份三方快照计算滚转和构型，两项结果共同发布。单侧中断时沿用该侧最新测量，另一侧更新继续触发计算。单机和从机只刷新构型测量。
 
 俯仰 PID 在 `updateAttitude()` 中发布角速度目标，在 `updateRate()` 中发布内环输出。`AirSensor` 以 200 Hz 采集并滤波，50 Hz 发布结果。`Airspeed` 受发布事件触发，完成 PI 或直通回退，`Mixer` 读取最新基础油门，见[简单空速控制](../docs/airspeed-control.md)。INDI 在 `updateAttitude()` 中生成角速度目标，`updateRate()` 推进舵机估计并生成 `indiOutput`，控制器内部保留物理 PWM 命令和延迟队列，出口按通道映射逆变换后取负，主/从 mixer 再取负使用。模式 0 下 `indiOutput` 为抬头正、配平为零的控制量；日志中的该字段相对旧版反号，舵偏字段与实际 PWM 保持原方向。命令范围统一使用通道3上下限；计算、接口和模型限制见 [俯仰 INDI](../docs/indi-variable-naming.md)。
+
+## 模式切换和积分复位
 
 飞行模式切换时，`modeEpoch`、`pitchEpoch`、`rollEpoch` 和 `throttleEpoch` 同时递增。各环重启的首拍积分为零。仅切换 PID 和 INDI 时只递增 `pitchEpoch`。仅切换等效与分段滚转时只递增 `rollEpoch`，独立构型环继续计算。俯仰 PID 首次启用或重新启用时，以当前角速度误差初始化微分历史，首拍微分为零。Mixer 用俯仰和滚转版本号设置 `controlModeChanged`，飞行模式或任一算法发生变化时标记本轮混控。日志按自身频率采样，可能漏掉单拍标记。将[对应的积分增益](../docs/control-architecture.md#各环积分增益)设为 0 即可单独关闭该环积分，并在该环下次更新时清除积分历史。
 

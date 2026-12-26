@@ -9,14 +9,20 @@
 #include "config/aircraft_config.h"
 #include "config/serial_config.h"
 #include "math/units.h"
-#include "control/control_modes.h"
+#include "tasks/flight_tasks.h"
+#include "flight_mode_manager/control_modes.h"
 #include "control/controller_instances.h"
 #include "control/control_pipeline.h"
+#include "mixer/mix_controls.h"
 #include "control/control_output.h"
-#include "interaircraft_comm/interaircraft_comm.h"
+#include "links/interaircraft_comm.h"
 #include "parameters/control_parameters.h"
-#include "radio_comm/radio_comm.h"
+#include "radio/radio_comm.h"
 #include "sensors/sensor_processing.h"
+
+// Keep the individual mode assertions short. Both paths call the firmware entry point.
+static bool processStabilize() { return FlightTasks::control(ControlWork::Stabilize); }
+static bool processManual() { return FlightTasks::control(ControlWork::Manual); }
 
 float ang_vel[3], ang_vel_filtered[3], ang_acc[3], acc[3], dt = 0.002f;
 float imuGyro[3], imuAccel[3];
@@ -63,6 +69,10 @@ static void checkForwarded(const std::vector<uint8_t> &frame, const std::vector<
 
 static void checkRollStartup() {
   ControlParameters::flight_mode = 1;
+  // A nonzero local rate makes the first equivalent roll result observable.
+  const float savedRate = ang_vel_filtered[0];
+  ang_vel_filtered[0] = .25f;
+  const float expectedRate = .25f / aircraftCount();
   // All six startup orders. The closing wing frame cannot wake a controller.
   constexpr uint8_t local = 4;
   const uint8_t sources[]{local, LinkSide::Left, LinkSide::Right};
@@ -70,22 +80,28 @@ static void checkRollStartup() {
     if (a == b) continue;
     resetControlPipeline();
     AircraftPeerState peers{};
-    bool ran = false;
+    ControlSample frame;
     for (auto source : {a, b, b, uint8_t(7 ^ a ^ b)}) {
       nowUs += 2000;
       if (source == local) {
         assert(publishStep(1, nowUs) == ControlWork::Stabilize);
-        assert(processStabilize(&ran));
+        assert(processStabilize());
       } else {
         publishPeerSamples(source, peers);
         assert(!processStabilize());
       }
     }
-    assert(ran == (a != local && b != local));
+    assert(mixLatestControls(frame));
+    const bool bothBeforeImu = a != local && b != local;
+    assert(std::fabs(equivalentRollControlOutput.equivalentRollRate -
+                     (bothBeforeImu ? expectedRate : 0.f)) < 1e-6f);
     nowUs += 2000;
     assert(publishStep(2, nowUs) == ControlWork::Stabilize);
-    assert(processStabilize(&ran) && ran && !processStabilize());
+    assert(processStabilize() && !processStabilize());
+    assert(mixLatestControls(frame));
+    assert(std::fabs(equivalentRollControlOutput.equivalentRollRate - expectedRate) < 1e-6f);
   }
+  ang_vel_filtered[0] = savedRate;
   resetControlPipeline();
 }
 
@@ -139,7 +155,7 @@ static void master() {
     const auto action = airSchedule.poll((n - 1) * 2000u);
     if (action != AirspeedSchedule::Action::Wait) {
       sensor.update({nowUs, 15.f, true}, nowUs, 2.f);
-      if (action == AirspeedSchedule::Action::Publish) assert(processAirspeed(sensor.publish()));
+      if (action == AirspeedSchedule::Action::Publish) assert(FlightTasks::airspeed(sensor.publish()));
     }
     assert(mixLatestControls(frame) && frame.sequence == n);
     assert(frame.imu.ang_vel_filtered[0] == .25f);
@@ -278,14 +294,14 @@ static void master() {
   ControlParameters::flight_mode = 1;
   nowUs += 2000;
   assert(publishStep(604, nowUs) == ControlWork::Stabilize);
-  assert(processAirspeed(filterAndPublish(sensor, {nowUs, 15.f, true}, nowUs, 2.f)));
+  assert(FlightTasks::airspeed(filterAndPublish(sensor, {nowUs, 15.f, true}, nowUs, 2.f)));
   // The first fresh sample after a long outage restores feedback immediately.
   finishLocal(frame);
   assert(mixLatestControls(frame) && throttleControlOutput.speedControlActive);
   assert(throttleControlOutput.filteredAirspeed == 15.f && throttleControlOutput.integralTerm == 0.f);
   nowUs += 20000;
   assert(publishStep(605, nowUs) == ControlWork::Stabilize);
-  assert(processAirspeed(filterAndPublish(sensor, {nowUs, 14.f, true}, nowUs, 2.f)));
+  assert(FlightTasks::airspeed(filterAndPublish(sensor, {nowUs, 14.f, true}, nowUs, 2.f)));
   finishLocal(frame);
   assert(mixLatestControls(frame) && throttleControlOutput.speedControlActive);
   const auto heldThrottle = throttleControlOutput;
@@ -729,9 +745,9 @@ static void checkRadioAndImuTriggers() {
   AirspeedFilter sensor;
   ControlParameters::airspeed_control_enabled = 1;
   updateFlightModeManager();
-  assert(processAirspeed(filterAndPublish(sensor, {nowUs, 14.f, true}, nowUs, 2.f)));
+  assert(FlightTasks::airspeed(filterAndPublish(sensor, {nowUs, 14.f, true}, nowUs, 2.f)));
   nowUs += 20000;
-  assert(processAirspeed(filterAndPublish(sensor, {nowUs, 14.f, true}, nowUs, 2.f)));
+  assert(FlightTasks::airspeed(filterAndPublish(sensor, {nowUs, 14.f, true}, nowUs, 2.f)));
   assert(!processStabilize() && !processManual());
   assert(publishImuWork(44, nowUs) == ControlWork::Stabilize);
   finishLocal(next);
@@ -1260,7 +1276,7 @@ static void checkThrottleHandover() {
   auto air = [&](float v, bool valid = true, uint32_t age = 0u) {
     const auto revision = frame.revision;
     const auto sample = filterAndPublish(sensor, {nowUs - age, v, valid}, nowUs, airspeed_lpf_hz);
-    assert(processAirspeed(sample));
+    assert(FlightTasks::airspeed(sample));
     assert(!processStabilize() && !processManual() && !mixLatestControls(frame, &revision));
   };
   auto check = [&](float command, bool active) {
@@ -1437,14 +1453,14 @@ int main(int argc, char **argv) {
   ControlSample frame;
   assert(!mixLatestControls(frame));
   ControlParameters::flight_mode = 1;
+  const float savedRate = ang_vel_filtered[0];
+  ang_vel_filtered[0] = .25f;
   const auto work = publishStep(0, 0);
+  ang_vel_filtered[0] = savedRate;
   if (work == ControlWork::Manual) assert(aircraftId() != 1 && processManual());
-  else {
-    bool ran = false;
-    assert(work == ControlWork::Stabilize && processStabilize(&ran));
-    assert(ran == aircraftIsSingle());
-  }
+  else assert(work == ControlWork::Stabilize && processStabilize());
   assert(mixLatestControls(frame) && frame.sequence == 1);
+  assert(equivalentRollControlOutput.equivalentRollRate == (aircraftIsSingle() ? .25f : 0.f));
   assert(mixLatestControls(frame));
   if (aircraftId() == 1) checkIndividualIntegrals();
   if (aircraftId() == 1) checkRadioAndImuTriggers();

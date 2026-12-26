@@ -1,7 +1,7 @@
 #include "system/device_reboot.h"
 #include "system/flight_lock.h"
 #include "sensors/sensor_calibration.h"
-#include "logging/logger.h"
+#include "logger/logger.h"
 #include "config/serial_config.h"
 #include "parameters/parameter_service.h"
 #include <Arduino.h>

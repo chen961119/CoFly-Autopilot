@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Arduino.h>
-#include "sensors/filters.h"
-#include "sensors/airspeed_filter.h"
+#include "imu/filters.h"
+#include "air_sensor/airspeed_filter.h"
 
 // EEPROM 顺序固定为加速度 XYZ（g）、角速度 XYZ（deg/s）。
 struct CalibrationAccGyroData {

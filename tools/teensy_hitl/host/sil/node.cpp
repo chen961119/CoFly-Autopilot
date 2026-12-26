@@ -5,9 +5,9 @@
 #include "hil/hil_serial_phase.h"
 #include "config/aircraft_config.h"
 #include "parameters/parameter_registry.h"
-#include "parameters/parameter_sd.h"
+#include "storage/parameter_sd.h"
 #include "system/flight_clock.h"
-#include "radio_comm/radio_comm.h"
+#include "radio/radio_comm.h"
 #include <optional>
 
 namespace {

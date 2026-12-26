@@ -5,8 +5,8 @@
 #include "config/serial_config.h"
 #include "sensors/sensor_processing.h"
 #include "sensors/sensor_calibration.h"
-#include "sensors/imu_internal.h"
-#include "sensors/imu_sampling.h"
+#include "imu/imu_internal.h"
+#include "imu/imu_sampling.h"
 #include "config/flight_config.h"
 #include "system/flight_clock.h"
 #if defined(COFLY_BUILD_SIL)
@@ -21,9 +21,9 @@ float airspeed;
 
 float relativeAngle_raw, relativeAngle_ready, relativeAngle_offset;
 #else
-#include "system/rtos_sync.h"
+#include "tasks/shared_state.h"
 #include "math/math_utils.h"
-#include "sensors/airspeed_sensor.h"
+#include "air_sensor/airspeed_sensor.h"
 #include "MT6701.h"
 #include <cmath>
 #include <cstring>
@@ -108,7 +108,7 @@ void calibrateAirspeedSensor() {
 bool readAirspeedCalibrationSample(float &pressure) {
   const bool fresh = airspeedSensor.readFreshPressure(pressure);
   const auto diagnostic = readAirspeedDiagnostics();
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   publishPressure(diagnostic);
   return fresh;
 }
@@ -117,7 +117,7 @@ void applyAirspeedCalibration(float pressure) {
   airspeedSensor.MS4525_param.pressure_drift = pressure;
   airspeedSensor.MS4525_param.airspeed = 0;
   const auto diagnostic = readAirspeedDiagnostics();
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   airspeedZeroReady = true;
   published.diagnostic = diagnostic;
   published.airspeed = 0;
@@ -140,7 +140,7 @@ bool validImuOffsets(const CalibrationAccGyroData &data) {
 }
 } // namespace
 
-bool imuCalibrationValid() { TaskCriticalSection guard; return imuCalibrationReady; }
+bool imuCalibrationValid() { SharedStateGuard guard; return imuCalibrationReady; }
 
 // 由 AirSensor 唯一调度。周期内不再二次按 micros() 限频。
 AirspeedReading readAirspeedSensor() {
@@ -149,7 +149,7 @@ AirspeedReading readAirspeedSensor() {
       finiteReading(value) && value >= 0 && value <= 100;
   const AirspeedReading sample{micros(), value, valid};
   const auto diagnostic = readAirspeedDiagnostics();
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   published.airspeed = value;
   publishPressure(diagnostic);
   if (valid) published.lastValid.airspeedMs = millis();
@@ -160,7 +160,7 @@ static bool readRotateAngle() {
   angleReadAttemptTime = micros();
   float angle;
   const bool valid = angleSensor.readAngle(angle);
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   published.angleOk = valid;
   if (valid) {
     published.angleDegrees = angle;
@@ -202,13 +202,13 @@ void getRotateSensor1() {
 }
 
 bool readRotateCalibrationSample(float &degrees) {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   degrees = published.angleDegrees;
   return published.angleOk;
 }
 
 AuxiliarySampleTimes lastAuxiliarySampleTimes() {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   auto result = published.lastValid;
   result.airspeedZeroed = airspeedZeroReady;
   result.rotateZero = relativeAngle_offset;
@@ -217,7 +217,7 @@ AuxiliarySampleTimes lastAuxiliarySampleTimes() {
 
 void latchAuxiliarySensors() {
   {
-    TaskCriticalSection guard;
+    SharedStateGuard guard;
     active = published;
   }
   airspeed = active.airspeed;
@@ -229,7 +229,7 @@ void latchAuxiliarySensors() {
 
 // 验证已恢复的惯性传感器校准参数。
 void loadImuCalibration() {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   float offsets[IMU_CALIBRATION_OFFSET_COUNT]; memcpy(offsets,&calAccGyroData,sizeof(offsets));
   imuCalibrationReady = imuCalibrationValidParameter == 1 &&
       imuCalibrationModelParameter == Imu::calibrationModel && validImuOffsets(calAccGyroData) &&
@@ -307,7 +307,7 @@ void getAngularACC() {
 
 #if !defined(COFLY_BUILD_SIL)
 CalibrationAccGyroData currentImuCalibration() {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   return appliedImuCalibration;
 }
 #endif

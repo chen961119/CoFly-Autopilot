@@ -4,13 +4,13 @@
 #include "config/aircraft_config.h"
 #include "system/flight_lock.h"
 #include "config/serial_config.h"
-#include "ground_station_service/ground_station_service.h"
+#include "telemetry/ground_station_service.h"
 #include "parameters/parameter_service.h"
 #include "system/device_reboot.h"
-#include "system/flight_tasks.h"
+#include "tasks/scheduler.h"
 #include "system/frame_rx.h"
-#include "logging/flight_storage.h"
-#include "logging/logger.h"
+#include "tasks/storage_queue.h"
+#include "logger/logger.h"
 #include "telemetry/parameter_channel.h"
 #include <stdio.h>
 #include <initializer_list>

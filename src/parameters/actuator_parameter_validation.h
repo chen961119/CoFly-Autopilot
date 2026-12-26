@@ -1,6 +1,6 @@
 #pragma once
 
-#include "actuators/actuator_pwm_limits.h"
+#include "mixer/actuators/actuator_pwm_limits.h"
 #include "parameters/parameter_indices.h"
 #include "parameters/parameter_registry.h"
 

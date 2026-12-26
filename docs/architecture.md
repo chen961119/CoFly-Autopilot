@@ -10,22 +10,19 @@ CoFly Autopilot（Collaborative Distributed Autopilot，分布式协同飞控系
 
 ## 模块与修改入口
 
-| 模块 | 职责与主要入口 |
-| --- | --- |
-| `src/main.cpp`、`src/system/flight_clock.cpp` | 初始化、周期任务编排、计时和循环限频 |
-| `src/config/` | `flight_config.h` 定义硬件配置，`aircraft_config.h/.cpp` 定义数量和运行身份，`serial_config.h` 定义串口映射 |
-| `src/sensors/` | 采样、校准、滤波、姿态估计和统一测量接口 |
-| `src/radio_comm/` | 遥控接收和通道归一化 |
-| `src/control/` | 模式准备、主从目标、独立控制器及控制周期编排 |
-| `src/allocation/` | 主/从混控、交联和指令融合 |
-| `src/actuators/`、`src/system/flight_lock.cpp` | PWM 转换、锁定、限幅与硬件输出 |
-| `src/interaircraft_comm/` | 命令链 `AircraftCommandLink`、状态链 `AircraftSensorLink` 的收发与转发 |
-| `src/parameters/` | 参数声明、注册、编解码、SD/EEPROM 格式与 USB/X6 参数服务 |
-| `src/ground_station_service/` | USB 地面站设备服务 |
-| `src/logging/`、`src/telemetry/` | Storage 任务、日志、参数保存调度和遥测 |
-| `src/interface/`、`src/diagnostics/` | 按键、OLED、诊断输出与板上调试 |
+从[按线程读源码](../src/README.md)可以直接进入每个任务的单轮处理函数。下面列出几个跨线程的入口。
 
-头文件与实现同置于 `src/<模块>/`，跨模块引用相对 `src` 根目录，例如 `control/control_modes.h`。详细文件职责见 [源码目录](../src/README.md)。控制接口见 [控制架构](control-architecture.md)，参数注册与格式见 [参数与持久存储](parameter-storage.md)。
+| 要查看的内容 | 入口 |
+| --- | --- |
+| 上电初始化与线程创建顺序 | [startup.cpp](../src/tasks/startup.cpp) 与 [startupTask](../src/tasks/freertos.cpp) |
+| 线程栈、优先级、周期、通知、队列和互斥 | [tasks/freertos.cpp](../src/tasks/freertos.cpp) |
+| 传感器配置、飞机身份和串口映射 | [config](../src/config/) |
+| 控制计算、输入和输出快照 | [控制入口](../src/tasks/control_task.cpp)、[控制计算](../src/control/control_pipeline.cpp) 与 [控制快照](../src/control/control_snapshots.cpp) |
+| 执行器、PWM 和锁定 | [Mixer](../src/mixer/) 与 [flight_lock.cpp](../src/system/flight_lock.cpp) |
+| 内存参数与持久化 | [Parameters](../src/parameters/) 与 [Storage](../src/storage/) |
+| 串口收包、按帧分发 | [UART 驱动](../src/system/uart_rx.cpp) 与 [收包缓冲](../src/system/frame_rx.cpp) |
+
+所有线程入口直接放在 `src/tasks/`。各功能独立成目录，跨模块引用相对 `src` 根目录。控制接口见 [控制架构](control-architecture.md)，参数注册与格式见 [参数与持久存储](parameter-storage.md)。
 
 ## FreeRTOS 任务与数据流
 
@@ -87,7 +84,7 @@ HAPS50 CAN 底板的 U15 引脚 16、1、12、13（INT1 至 INT4）均未接出�
 
 ### Mixer 何时运行
 
-[Mixer](../src/main.cpp) 等待 `Control` 发布一整份结果。上级指令和空速更新均不触发混控。主机直接读取已发布的基础油门，叠加差动，不检查空速或重算 PI。两种模式下没有新陀螺仪样本就不产生新控制结果。锁定和标定可独立唤醒 Mixer 写入锁定位置。FlexPWM 按 200 Hz 重复输出最近写入的脉宽。
+[Mixer](../src/tasks/mixer_task.cpp) 等待 `Control` 发布一整份结果。上级指令和空速更新均不触发混控。主机直接读取已发布的基础油门，叠加差动，不检查空速或重算 PI。两种模式下没有新陀螺仪样本就不产生新控制结果。锁定和标定可独立唤醒 Mixer 写入锁定位置。FlexPWM 按 200 Hz 重复输出最近写入的脉宽。
 
 `imu_missed` 统计跳过的 2 ms IMU 周期。`missed` 统计 Mixer 略过的已发布控制版本。`imu_pwm_us` 在增稳模式表示从本批 IMU 开始读取到写入驱动的时间，手动模式记 0。日志 `dt` 是相邻混控输出间隔。
 
@@ -120,7 +117,7 @@ HAPS50 CAN 底板的 U15 引脚 16、1、12、13（INT1 至 INT4）均未接出�
 
 ### 实飞、HIL 与 SIL 的共用范围
 
-[主入口](../src/main.cpp) 在实飞和 HIL 固件中都启动 FreeRTOS。两种固件在同一处创建 IMU、Links、Radio、Flight Mode Manager、Control、Airspeed 和 Mixer，沿用相同优先级。HIL 在会话中确定身份，仅主机按顺序调度 Radio 注入八通道值，再调度 Flight Mode Manager 更新控制快照。另有一个会话任务管理 UDP、参数配置和观测。HIL 的 `HMI` 仅在收到首次混控模式或模式变化通知时更新模式灯，不轮询按键或周期刷新屏幕，仿真步进无需等待它完成。HIL 通过 `Storage` 读取启动参数，并在仿真允许写盘的窗口提交日志。SIL 在桌面上按相同事件同步调用[任务处理函数](../src/control/control_pipeline.cpp)。
+[主入口](../src/main.cpp) 在实飞和 HIL 固件中都启动 FreeRTOS。两种固件在[同一处](../src/tasks/freertos.cpp)创建 IMU、Links、Radio、Flight Mode Manager、Control、Airspeed 和 Mixer，沿用相同优先级。HIL 在会话中确定身份，仅主机按顺序调度 Radio 注入八通道值，再调度 Flight Mode Manager 更新控制快照。另有一个会话任务管理 UDP、参数配置和观测。HIL 的 `HMI` 仅在收到首次混控模式或模式变化通知时更新模式灯，不轮询按键或周期刷新屏幕，仿真步进无需等待它完成。HIL 通过 `Storage` 读取启动参数，并在仿真允许写盘的窗口提交日志。SIL 在桌面上按相同事件同步调用[任务处理函数](../src/tasks/control_task.cpp)。
 
 | 环节 | 实飞 | HIL | SIL |
 | --- | --- | --- | --- |
@@ -139,6 +136,6 @@ HIL 和 SIL 每步注入一次遥控量，每步生成一组虚拟 PWM 和一版
 ## 兼容性边界
 
 - 参数仅支持共享文本 `COFLY_PARAMS_V8`，USB 响应前缀为 `@COFLY`。旧格式恢复规则见 [存储迁移](parameter-storage.md#格式与介质迁移)。
-- 当前级联命令帧为 48 字节，状态帧为 42 字节。两个方向各附带发送和最近接收时间，仅用于日志。所有节点需使用兼容的布局、缩放和舵面方向语义，详见 [机间通讯模块](../src/interaircraft_comm/README.md)。
+- 当前级联命令帧为 48 字节，状态帧为 42 字节。两个方向各附带发送和最近接收时间，仅用于日志。所有节点需使用兼容的布局、缩放和舵面方向语义，详见 [机间通讯模块](../src/links/README.md)。
 - 执行器锁定、最终限幅和升级时的升降舵方向参数调整统一在 [固件指南](firmware-guide.md) 维护。
 - 目标需求与尚待闭环的问题见 [软件需求](requirements.md)；需求条目和历史检查均不等同于当前实现已通过验收。

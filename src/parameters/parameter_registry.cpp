@@ -1,15 +1,15 @@
 #include "math/units.h"
 #include "parameters/parameter_registry.h"
 #include "parameters/radio_tuning.h"
-#include "parameters/parameter_sd.h"
+#include "storage/parameter_sd.h"
 #include "config/aircraft_config.h"
-#include "actuators/actuator_pwm_limits.h"
-#include "sensors/imu_config.h"
-#include "diagnostics/debug_print.h"
-#include "interaircraft_comm/interaircraft_comm.h"
+#include "mixer/actuators/actuator_pwm_limits.h"
+#include "imu/imu_config.h"
+#include "telemetry/debug_print.h"
+#include "links/interaircraft_comm.h"
 #include "parameters/control_parameters.h"
 #include "sensors/sensor_processing.h"
-#include "radio_comm/radio_comm.h"
+#include "radio/radio_comm.h"
 
 using namespace ControlParameters;
 

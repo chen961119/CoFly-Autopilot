@@ -34,12 +34,12 @@ with tempfile.TemporaryDirectory(dir=work) as include:
             driver = work / "bmi088-init.exe"
             subprocess.run([compiler, "-std=c++17", "-O2", "-I", include, "-I", here / "stubs/bmi088",
                             "-I", here / "stubs", "-I", src, here / "bmi088_init.cpp",
-                            src / "sensors/bmi088_fifo.cpp", "-o", driver], check=True)
+                            src / "imu/bmi088_fifo.cpp", "-o", driver], check=True)
             subprocess.run([driver], check=True)
         exe = work / f"imu-{'default' if option == active[0] else option}.exe"
         subprocess.run([compiler, "-std=c++17", "-O3", "-ffast-math",
                         "-I", include, "-I", here / "stubs", "-I", src,
-                        here / "imu.cpp", src / "sensors/filters.cpp", src / "sensors/imu_filter.cpp",
+                        here / "imu.cpp", src / "imu/filters.cpp", src / "imu/imu_filter.cpp",
                         "-o", exe], check=True)
         subprocess.run([exe], check=True)
 
@@ -58,7 +58,7 @@ subprocess.run([sd_files], check=True)
 calibration = work / "calibration.exe"
 subprocess.run([compiler, "-std=c++17", "-O2", "-ffast-math",
                 "-I", here / "stubs/panel", "-I", here / "stubs", "-I", src,
-                here / "calibration.cpp", src / "sensors/sensor_calibration.cpp", src / "interface/human_interface.cpp",
+                here / "calibration.cpp", src / "sensors/sensor_calibration.cpp", src / "hmi/human_interface.cpp",
                 "-o", calibration], check=True)
 subprocess.run([calibration], check=True)
 
@@ -66,8 +66,8 @@ telemetry = work / "telemetry.exe"
 subprocess.run([compiler, "-std=c++17", "-O2", "-I", here / "stubs", "-I", src,
                 here / "telemetry.cpp", src / "telemetry/telemetry.cpp", *rx_sources,
                 src / "sensors/sensor_calibration.cpp",
-                src / "logging/parameter_storage.cpp", src / "logging/storage_files.cpp",
-                src / "ground_station_service/ground_station_service.cpp",
+                src / "storage/parameter_storage.cpp", src / "storage/storage_files.cpp",
+                src / "telemetry/ground_station_service.cpp",
                 src / "parameters/parameter_record.cpp", src / "parameters/parameter_text.cpp",
                 src / "parameters/radio_tuning.cpp", src / "parameters/control_parameters.cpp",
                 src / "config/aircraft_config.cpp", src / "system/flight_lock.cpp",
@@ -75,10 +75,13 @@ subprocess.run([compiler, "-std=c++17", "-O2", "-I", here / "stubs", "-I", src,
 check_telemetry(telemetry)
 
 files = [here / "replay.cpp", *rx_sources, src / "config/aircraft_config.cpp",
-         src / "radio_comm/radio_comm.cpp", root / "lib/SBUS/SBUS.cpp",
-         src / "sensors/filters.cpp", src / "parameters/control_parameters.cpp"]
-for folder in ("control", "allocation", "interaircraft_comm"):
-    files.extend(sorted((src / folder).rglob("*.cpp")))
+         src / "radio/radio_comm.cpp", root / "lib/SBUS/SBUS.cpp",
+         src / "imu/filters.cpp", src / "parameters/control_parameters.cpp"]
+files.extend(sorted((src / "control").rglob("*.cpp")))
+files.extend([src / "tasks/control_task.cpp", src / "tasks/airspeed_task.cpp",
+              src / "flight_mode_manager/control_modes.cpp"])
+for folder in ("airspeed", "mixer", "links"):
+    files.extend(sorted((src / folder).glob("*.cpp")))
 for count in (map(int, sys.argv[1:]) if sys.argv[1:] else (1, 3, 5, 7)):
     exe = work / f"replay-{count}.exe"
     subprocess.run([compiler, "-std=c++17", "-O3", "-ffast-math",

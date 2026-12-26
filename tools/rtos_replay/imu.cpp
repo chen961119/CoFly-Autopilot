@@ -2,8 +2,8 @@
 #include <Arduino.h>
 #include <cstdio>
 #include "math/units.h"
-#include "sensors/imu_internal.h"
-#include "sensors/imu_sampling.h"
+#include "imu/imu_internal.h"
+#include "imu/imu_sampling.h"
 #include "sensors/sensor_calibration.h"
 
 float imuGyro[3], imuAccel[3], ang_vel[3], ang_vel_filtered[3], ang_acc[3], acc[3];

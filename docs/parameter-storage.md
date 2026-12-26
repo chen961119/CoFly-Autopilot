@@ -11,17 +11,17 @@
 
 新板的编号默认 0（未配置）。保存身份只改变待启动值，主循环使用启动时锁定的身份；运行中改编号不会改变串口路由或控制分配。总数量是编译期常量，修改数量需要重新构建并刷入固件；编号参数的最大值随宏变化。已保存编号超过新数量时回到 0 未配置，其他兼容参数继续恢复。
 
-`COFLY_AIRCRAFT_COUNT=1` 选择单机混控，本机 IMU 滚转角及角速度作为反馈，停止构型控制与机间收发，其他支持的数量使用编队控制路径；单机/编队由该数量宏统一选择。实飞 `Logger` 通过 `sampleFlightServices()` 每 20 ms 采集一份快照，所有飞机使用同一 CSV 表头及字段顺序。
+`COFLY_AIRCRAFT_COUNT=1` 选择单机混控，本机 IMU 滚转角及角速度作为反馈，停止构型控制与机间收发，其他支持的数量使用编队控制路径；单机/编队由该数量宏统一选择。实飞 `Logger` 通过 `FlightTasks::logger()` 每 20 ms 采集一份快照，所有飞机使用同一 CSV 表头及字段顺序。
 
 单机和多机共用参数声明与存储格式。已保存的参数按名称和类型恢复，缺少的字段取参数注册表的统一默认值。重新构建不同飞机数量的固件不会因数量变化重置或替换控制增益。
 
 ## 任务分工
 
-实飞 `Parameters` 收到通知后校验、修改和查询内存中的参数。`Storage` 负责启动恢复与迁移、SD 和 EEPROM 保存、USB 文件访问及日志写入。[保存调度](../src/logging/parameter_storage.cpp)按介质分别计时。普通修改完成后立即返回内存结果，只有需要确认写入的操作才等待存储结果。旧快照写完时，如果对应介质已有更新，仍按新修改的时间保存。
+实飞 `Parameters` 收到通知后校验、修改和查询内存中的参数。`Storage` 负责启动恢复与迁移、SD 和 EEPROM 保存、USB 文件访问及日志写入。[保存调度](../src/storage/parameter_storage.cpp)按介质分别计时。普通修改完成后立即返回内存结果，只有需要确认写入的操作才等待存储结果。旧快照写完时，如果对应介质已有更新，仍按新修改的时间保存。
 
 ## 参数声明
 
-在 `src/parameters/parameter_registry.cpp::flightParameterTable()` 一处注册。固件参数的声明、注册、编解码、存储格式与服务集中在 `src/parameters/`，文件职责见[参数模块说明](../src/parameters/README.md)。控制增益、滤波、限幅及执行器方向/trim 的变量和默认值集中在 `src/parameters/control_parameters.cpp`；身份、传感器和校准变量仍归各自模块所有。控制算法通过 `src/parameters/control_parameters.h` 直接读取同一份 RAM 参数，积分、指令滤波及 INDI 延迟队列由 `control/` 下各控制器对象持有，外部诊断结果由 `control/control_output.h/.cpp` 按控制器持有，模式由 `control/control_modes.cpp` 管理。
+在 `src/parameters/parameter_registry.cpp::flightParameterTable()` 一处注册。参数声明、注册和编解码位于 `src/parameters/`，读写介质的实现位于 `src/storage/`，文件职责见[参数模块说明](../src/parameters/README.md)。控制增益、滤波、限幅及执行器方向/trim 的变量和默认值集中在 `src/parameters/control_parameters.cpp`；身份、传感器和校准变量仍归各自模块所有。控制算法通过 `src/parameters/control_parameters.h` 直接读取同一份 RAM 参数，积分、指令滤波及 INDI 延迟队列由 `control/` 下各控制器对象持有，外部诊断结果由 `control/control_output.h/.cpp` 按控制器持有，模式由 `flight_mode_manager/control_modes.cpp` 管理。
 
 ```cpp
 {1001, "aircraft_id", &aircraftIdParameter, 0, COFLY_AIRCRAFT_COUNT, "Aircraft", "Identity",

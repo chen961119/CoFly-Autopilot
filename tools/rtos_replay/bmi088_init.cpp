@@ -1,4 +1,4 @@
-#include "sensors/imu_sampling.h"
+#include "imu/imu_sampling.h"
 #include <SPI.h>
 #include <cstdio>
 

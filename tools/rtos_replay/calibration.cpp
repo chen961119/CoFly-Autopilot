@@ -4,16 +4,16 @@
 #include <cstdio>
 #include <Adafruit_SSD1306.h>
 #include "config/serial_config.h"
-#include "interface/human_interface.h"
-#include "logging/logger.h"
+#include "hmi/human_interface.h"
+#include "logger/logger.h"
 #include "parameters/parameter_service.h"
-#include "logging/parameter_storage.h"
-#include "sensors/imu_sampling.h"
+#include "storage/parameter_storage.h"
+#include "imu/imu_sampling.h"
 #include "sensors/sensor_calibration.h"
 #include "sensors/sensor_processing.h"
 #include "system/device_reboot.h"
 #include "system/flight_lock.h"
-#include "system/flight_tasks.h"
+#include "tasks/scheduler.h"
 
 namespace {
 unsigned locks, notifications, imuReads, angleReads, pressureReads, zeros, saves;

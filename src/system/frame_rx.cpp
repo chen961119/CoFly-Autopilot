@@ -4,7 +4,7 @@
 #include "telemetry/parameter_channel.h"
 #include "config/serial_config.h"
 #include "config/flight_config.h"
-#include "system/rtos_sync.h"
+#include "tasks/shared_state.h"
 #include <atomic>
 #include <cstring>
 
@@ -176,20 +176,20 @@ FramedPort text[2] = {{lineStorage[0], true}, {lineStorage[1], false}};
 } // namespace
 
 void configureLinks(Protocol left, Protocol right) {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   links[0].protocol = left;
   links[1].protocol = right;
 }
 void enableNotifications() { enabled.store(true, std::memory_order_release); }
 
 ControlWindow::ControlWindow() {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   ++controlDepth;
 }
 ControlWindow::~ControlWindow() {
   unsigned ready;
   {
-    TaskCriticalSection guard;
+    SharedStateGuard guard;
     if (--controlDepth) return;
     ready = deferred;
     deferred = 0;

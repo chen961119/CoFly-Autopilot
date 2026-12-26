@@ -2,12 +2,12 @@
 #include "sensors/sensor_processing.h"
 #include "sensors/sensor_calibration.h"
 #include "system/flight_lock.h"
-#include "system/flight_tasks.h"
+#include "tasks/scheduler.h"
 #include "parameters/parameter_service.h"
 #include "system/device_reboot.h"
-#include "system/rtos_sync.h"
+#include "tasks/shared_state.h"
 #if !COFLY_BUILD_HIL && !defined(COFLY_BUILD_SIL)
-#include "logging/flight_storage.h"
+#include "tasks/storage_queue.h"
 #endif
 
 namespace {
@@ -15,11 +15,11 @@ bool flightLocked = true;
 }
 
 bool isFlightLocked() {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   return flightLocked || parameterRebootRequired() || deviceRebootPending();
 }
 void setFlightLocked(bool locked) {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   const bool previous = flightLocked;
   flightLocked = locked || parameterRebootRequired() || deviceRebootPending() ||
     !aircraftConfigurationValid() || !imuCalibrationValid() || sensorCalibrationBusy() || parameterMaintenanceBusy();

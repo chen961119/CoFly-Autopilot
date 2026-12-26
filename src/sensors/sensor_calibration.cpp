@@ -1,12 +1,12 @@
 #include "sensors/sensor_calibration.h"
 #include "sensors/sensor_processing.h"
-#include "sensors/imu_sampling.h"
+#include "imu/imu_sampling.h"
 #include "parameters/parameter_service.h"
-#include "logging/parameter_storage.h"
+#include "storage/parameter_storage.h"
 #include "system/flight_lock.h"
-#include "system/flight_tasks.h"
+#include "tasks/scheduler.h"
 #include "system/device_reboot.h"
-#include "system/rtos_sync.h"
+#include "tasks/shared_state.h"
 #include <Arduino.h>
 #include <string.h>
 
@@ -28,7 +28,7 @@ bool finiteValue(float value) {
   return (bits & 0x7f800000u) != 0x7f800000u;
 }
 void finish(const char *error, const char *storage = "NONE") {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   job.error = error ? error : "NONE";
   job.status = error ? "FAILED" : "APPLIED";
   job.storage = storage;
@@ -40,7 +40,7 @@ void finish(const char *error, const char *storage = "NONE") {
   phase = Job::Idle;
 }
 const char *beginJob(Job kind, bool fromButton = false) {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   if (phase != Job::Idle || parameterMaintenanceBusy()) return "BUSY";
   if (!isFlightLocked()) return "LOCK_REQUIRED";
   if (parameterRebootRequired() || deviceRebootPending()) return "REBOOT_REQUIRED";
@@ -65,11 +65,11 @@ const char *beginJob(Job kind, bool fromButton = false) {
 }
 }
 
-bool sensorCalibrationBusy() { TaskCriticalSection guard; return phase != Job::Idle; }
-bool airspeedCalibrationActive() { TaskCriticalSection guard; return phase == Job::Airspeed; }
+bool sensorCalibrationBusy() { SharedStateGuard guard; return phase != Job::Idle; }
+bool airspeedCalibrationActive() { SharedStateGuard guard; return phase == Job::Airspeed; }
 
 SensorCalibrationSnapshot sensorCalibrationSnapshot() {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   if (phase == Job::Idle && !strcmp(job.storage, "PENDING") && ParameterStore::saved(calibrationWrite))
     job.storage = "SAVED";
   return job;
@@ -84,7 +84,7 @@ const char *startSensorCalibration(const char *sensor) {
 }
 
 const char *requestButtonImuCalibration() {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   setFlightLocked(true);
   const char *error = beginJob(Job::Imu, true);
   const char *notice = error ? "IMU calibration rejected\n" :
@@ -94,7 +94,7 @@ const char *requestButtonImuCalibration() {
 }
 
 void acknowledgeCalibrationLock() {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   if (phase != Job::Idle && isFlightLocked()) safeOutputApplied = true;
 }
 
@@ -102,7 +102,7 @@ void acknowledgeCalibrationLock() {
 static bool readyToSample(Job owner) {
   bool confirmed;
   {
-    TaskCriticalSection guard;
+    SharedStateGuard guard;
     if (phase != owner) return false;
     confirmed = safeOutputApplied;
   }
@@ -120,7 +120,7 @@ static bool readyToSample(Job owner) {
 void pollRotateCalibration() {
   if (!readyToSample(Job::Rotate)) return;
   if (!readRotateCalibrationSample(result[0])) { finish("SENSOR_INVALID"); return; }
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   phase = Job::SaveRotate;
 #if !COFLY_BUILD_HIL && !defined(COFLY_BUILD_SIL)
   notifyParameterTask();
@@ -137,7 +137,7 @@ void pollImuCalibration() {
     ++samples;
     if (n + 1 < Imu::calibrationReadsPerPoll) delayMicroseconds(100);
   }
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   job.progress = samples * 100u / IMU_SAMPLES;
   if (samples == IMU_SAMPLES) {
     for (unsigned i = 0; i < 6; ++i) result[i] = sums[i] / samples;
@@ -157,7 +157,7 @@ void pollAirspeedCalibration() {
   sums[0] += pressure;
   pressureSquares += static_cast<double>(pressure) * pressure;
   ++samples;
-  { TaskCriticalSection guard; job.progress = samples * 100u / AIRSPEED_SAMPLES; }
+  { SharedStateGuard guard; job.progress = samples * 100u / AIRSPEED_SAMPLES; }
   if (samples < AIRSPEED_SAMPLES) return;
   const double mean = sums[0] / samples;
   // Pressure is PSI; allow 10 Pa standard deviation during no-wind zeroing.
@@ -172,7 +172,7 @@ void pollAirspeedCalibration() {
 void serviceCalibrationParameters() {
   Job kind;
   {
-    TaskCriticalSection guard;
+    SharedStateGuard guard;
     kind = phase;
   }
   if (kind != Job::SaveImu && kind != Job::SaveRotate) return;

@@ -1,33 +1,33 @@
 #include "parameters/parameter_service.h"
-#include "system/flight_tasks.h"
+#include "tasks/scheduler.h"
 #include "telemetry/parameter_channel.h"
 #if !COFLY_BUILD_HIL
 #include "parameters/x6_parameters.h"
 #endif
 #if COFLY_BUILD_HIL
-#include "interaircraft_comm/interaircraft_comm.h"
+#include "links/interaircraft_comm.h"
 #endif
-#include "ground_station_service/ground_station_service.h"
-#include "ground_station_service/sd_file_service.h"
+#include "telemetry/ground_station_service.h"
+#include "storage/sd_file_service.h"
 #include "config/serial_config.h"
 #include "config/aircraft_config.h"
 #include "parameters/imu_calibration_integrity.h"
-#include "parameters/parameter_eeprom.h"
+#include "storage/parameter_eeprom.h"
 #include "parameters/parameter_indices.h"
 #include "parameters/parameter_registry.h"
 #include "parameters/control_parameters.h"
 #include "parameters/radio_tuning.h"
 #include "parameters/actuator_parameter_validation.h"
-#include "logging/parameter_storage.h"
-#include "parameters/parameter_sd.h"
+#include "storage/parameter_storage.h"
+#include "storage/parameter_sd.h"
 #include "parameters/parameter_text.h"
-#include "sensors/imu_config.h"
+#include "imu/imu_config.h"
 #include "sensors/sensor_processing.h"
 #include "sensors/sensor_calibration.h"
 #include "system/device_reboot.h"
 #include "system/flight_lock.h"
-#include "system/rtos_sync.h"
-#include "radio_comm/radio_comm.h"
+#include "tasks/shared_state.h"
+#include "radio/radio_comm.h"
 #include <Arduino.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -140,7 +140,7 @@ void applyCandidateParameters(bool reloadImu = false, bool rebinding = false) {
 #if !COFLY_BUILD_HIL
   bool normalize = false, refreshMode = false;
 #endif
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   for (size_t i = 0; i < count; ++i) {
 #if COFLY_BUILD_HIL
     const bool changed = hilConfiguredValues[i] != candidate[i];
@@ -237,7 +237,7 @@ SaveResult saveOne(size_t index, double value) {
     candidate[marker] = 0;
   }
   {
-    TaskCriticalSection guard;
+    SharedStateGuard guard;
     if (requiresFlightLock(table[index]) && !isFlightLocked())
       return SaveResult::Rejected;
     applyCandidateParameters(calibrationOffset);
@@ -618,7 +618,7 @@ bool initializeHilParameterProfile(bool sdReady, HilParameterInitReport &report)
 
 #if !COFLY_BUILD_HIL
 bool requestRadioTuning() {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   if (tuningPending) return true;
   if (!RadioTuning::inputChanged()) return false;
   tuningPending = true;
@@ -628,13 +628,13 @@ bool requestRadioTuning() {
 
 void serviceRadioTuning(bool enabled) {
   {
-    TaskCriticalSection guard;
+    SharedStateGuard guard;
     if (!tuningPending) return;
   }
   if (!enabled) RadioTuning::clearActivity();
   else if (RadioTuning::update()) markParameterWrites(true, false);
   // 即使开关位置被量化到原值，也要让本帧杆量继续传递。
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   tuningPending = false;
   notifyFlightModeManager();
 }
@@ -959,12 +959,12 @@ void pollParameterService() {
 #endif
 
 void discardDiagnosticOutput() {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   diagnosticCount = 0;
 }
 
 bool takeDiagnosticOutput(char *text, size_t capacity, size_t &length) {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   if (!diagnosticCount) return false;
   const auto &frame = diagnosticQueue[diagnosticRead];
   if (capacity < frame.length) return false;
@@ -979,7 +979,7 @@ bool queueUsbDiagnosticOutput(const char *text, size_t length) {
   if (!text || !length ||
       length >= LINE_SIZE || text[length - 1] != '\n' || deviceRebootPending())
     return false;
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   if (diagnosticCount == diagnosticDepth) return false;
   auto &frame = diagnosticQueue[(diagnosticRead + diagnosticCount) % diagnosticDepth];
   memcpy(frame.text, text, length);
@@ -993,7 +993,7 @@ bool queueUsbDiagnosticOutput(const char *text, size_t length) {
 
 bool parameterMaintenanceBusy() { return maintenanceBusy.load(); }
 LockedParameterMaintenance::LockedParameterMaintenance() {
-  TaskCriticalSection guard;
+  SharedStateGuard guard;
   acquired = isFlightLocked() && !maintenanceBusy.load();
   if (acquired) maintenanceBusy.store(true);
 }

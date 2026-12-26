@@ -72,7 +72,7 @@ def analyze_airspeed(root, session, flight_csv):
                        seconds=round(span,4), ranges=ranges(records, fields))
         if kind == "DT" and span > 0:
             hz = {}
-            for key in ("air_read","air","pub","stabilize","cycles","roll"):
+            for key in ("air_read","air","pub","stabilize","cycles"):
                 steps = [delta(a.get(key), b.get(key)) for a,b in zip(records,records[1:])]
                 if None not in steps:
                     hz[key] = round(sum(steps)/span,3)

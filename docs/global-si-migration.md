@@ -136,7 +136,7 @@ git diff --check
 
 ## 5. 精确修改行清单
 
-下方清单沿用迁移时的编号，已移除的接口不再列出。每项列出新文件位置、旧行号和该块变更的实际行数；验证方式以上一节对应文件/函数为准。只有注释、包含头文件或文档的块使用 A/B，不将它们描述为硬件实测。
+下方清单的名称、行号和编号沿用迁移时的记录，链接指向现有实现，已移除的接口不再列出。每项列出新文件位置、旧行号和该块变更的实际行数；验证方式以上一节对应文件/函数为准。只有注释、包含头文件或文档的块使用 A/B，不将它们描述为硬件实测。
 
 | 编号 | 文件 | 新起始行 | 旧起始行 | 删除/新增行数 | 所属位置（Git 上下文） |
 | --- | --- | --- | --- | --- | --- |
@@ -150,22 +150,22 @@ git diff --check
 | 8 | [src/README.md](../src/README.md) | 48 | 48 | -1 / +1 | `PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录` |
 | 9 | [src/README.md](../src/README.md) | 58 | 58 | -1 / +1 | `PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录` |
 | 10 | [src/README.md](../src/README.md) | 69 | 68 | -0 / +2 | `PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录` |
-| 11 | `src/allocation/master_mixer.cpp`（[现公共混控](../src/allocation/common_master_mixer.cpp)） | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 12 | `src/allocation/master_mixer.cpp`（[现公共混控](../src/allocation/common_master_mixer.cpp)） | 26 | 25 | -3 / +3 | `static void mixLegacyMaster()` |
-| 13 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 14 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 17 | 16 | -1 / +1 | `float targetRollDegrees() {` |
-| 15 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 22 | 21 | -1 / +1 | `float targetPitchDegrees() {` |
-| 16 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 27 | 26 | -1 / +1 | `float targetYawRateDegreesPerSec() {` |
-| 17 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 34 | 33 | -1 / +1 | `void generateSlaveCommand() {` |
-| 18 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 47 | 46 | -2 / +2 | `void generateSlaveCommand() {` |
-| 19 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 50 | 49 | -2 / +2 | `void generateSlaveCommand() {` |
-| 20 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 60 | 59 | -2 / +2 | `void generateSlaveCommand() {` |
-| 21 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 65 | 64 | -3 / +3 | `void generateSlaveCommand() {` |
-| 22 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 69 | 68 | -3 / +3 | `void generateSlaveCommand() {` |
-| 23 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 74 | 73 | -3 / +3 | `void generateSlaveCommand() {` |
-| 24 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 79 | 78 | -4 / +4 | `void generateSlaveCommand() {` |
-| 25 | [src/control/command_generation.cpp](../src/control/command_generation.cpp) | 84 | 83 | -6 / +6 | `void generateSlaveCommand() {` |
-| 26 | [src/control/command_generation.h](../src/control/command_generation.h) | 7 | 7 | -1 / +1 | `extern SlaveCommand slaveCommands[CONTROL_AIRCRAFT_SLOTS];` |
+| 11 | `src/allocation/master_mixer.cpp`（[现公共混控](../src/mixer/common_master_mixer.cpp)） | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 12 | `src/allocation/master_mixer.cpp`（[现公共混控](../src/mixer/common_master_mixer.cpp)） | 26 | 25 | -3 / +3 | `static void mixLegacyMaster()` |
+| 13 | [src/control/command_generation.cpp](../src/mixer/command_generation.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 14 | [src/control/command_generation.cpp](../src/mixer/command_generation.cpp) | 17 | 16 | -1 / +1 | `float targetRollDegrees() {` |
+| 15 | [src/control/command_generation.cpp](../src/mixer/command_generation.cpp) | 22 | 21 | -1 / +1 | `float targetPitchDegrees() {` |
+| 16 | [src/control/command_generation.cpp](../src/mixer/command_generation.cpp) | 27 | 26 | -1 / +1 | `float targetYawRateDegreesPerSec() {` |
+| 17 | [src/control/command_generation.cpp](../src/mixer/command_generation.cpp) | 34 | 33 | -1 / +1 | `void generateSlaveCommand() {` |
+| 18 | [src/control/command_generation.cpp](../src/mixer/command_generation.cpp) | 47 | 46 | -2 / +2 | `void generateSlaveCommand() {` |
+| 19 | [src/control/command_generation.cpp](../src/mixer/command_generation.cpp) | 50 | 49 | -2 / +2 | `void generateSlaveCommand() {` |
+| 20 | [src/control/command_generation.cpp](../src/mixer/command_generation.cpp) | 60 | 59 | -2 / +2 | `void generateSlaveCommand() {` |
+| 21 | [src/control/command_generation.cpp](../src/mixer/command_generation.cpp) | 65 | 64 | -3 / +3 | `void generateSlaveCommand() {` |
+| 22 | [src/control/command_generation.cpp](../src/mixer/command_generation.cpp) | 69 | 68 | -3 / +3 | `void generateSlaveCommand() {` |
+| 23 | [src/control/command_generation.cpp](../src/mixer/command_generation.cpp) | 74 | 73 | -3 / +3 | `void generateSlaveCommand() {` |
+| 24 | [src/control/command_generation.cpp](../src/mixer/command_generation.cpp) | 79 | 78 | -4 / +4 | `void generateSlaveCommand() {` |
+| 25 | [src/control/command_generation.cpp](../src/mixer/command_generation.cpp) | 84 | 83 | -6 / +6 | `void generateSlaveCommand() {` |
+| 26 | [src/control/command_generation.h](../src/mixer/command_generation.h) | 7 | 7 | -1 / +1 | `extern SlaveCommand slaveCommands[CONTROL_AIRCRAFT_SLOTS];` |
 | 27 | [src/control/configuration_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
 | 28 | [src/control/configuration_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 15 | 14 | -12 / +12 | `void ConfigurationController::update(const float (&targets)[6]) {` |
 | 29 | [src/control/configuration_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 31 | 30 | -1 / +1 | `void ConfigurationController::update(const float (&targets)[6]) {` |
@@ -179,13 +179,13 @@ git diff --check
 | 37 | `src/control/control_allocation.cpp` | 1 | 0 | -0 / +1 | `文件级声明/注释` |
 | 38 | `src/control/control_allocation.cpp` | 105 | 104 | -4 / +4 | `void initializeRotationMatrices(Matrix3f& Eab, Matrix3f& Eac, Matrix3f& Ebd, Mat` |
 | 39 | `src/control/control_allocation.cpp` | 437 | 436 | -1 / +1 | `void getpinvBplusmini() {` |
-| 40 | [src/control/control_modes.cpp](../src/control/control_modes.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 41 | [src/control/control_modes.cpp](../src/control/control_modes.cpp) | 18 | 17 | -1 / +1 | `float configurationControlScale = 1.0f;` |
-| 42 | [src/control/control_modes.cpp](../src/control/control_modes.cpp) | 33 | 32 | -1 / +1 | `void initializeInitialControlMode() {` |
-| 43 | [src/control/control_modes.cpp](../src/control/control_modes.cpp) | 46 | 45 | -2 / +2 | `void prepareControlMode() {` |
-| 44 | [src/control/control_modes.cpp](../src/control/control_modes.cpp) | 50 | 49 | -1 / +1 | `void prepareControlMode() {` |
-| 45 | [src/control/control_modes.cpp](../src/control/control_modes.cpp) | 59 | 58 | -3 / +3 | `void prepareControlMode() {` |
-| 46 | [src/control/control_modes.h](../src/control/control_modes.h) | 14 | 14 | -1 / +1 | `extern float configurationControlScale; // 构型控制输出系数，固定为` |
+| 40 | [src/control/control_modes.cpp](../src/flight_mode_manager/control_modes.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 41 | [src/control/control_modes.cpp](../src/flight_mode_manager/control_modes.cpp) | 18 | 17 | -1 / +1 | `float configurationControlScale = 1.0f;` |
+| 42 | [src/control/control_modes.cpp](../src/flight_mode_manager/control_modes.cpp) | 33 | 32 | -1 / +1 | `void initializeInitialControlMode() {` |
+| 43 | [src/control/control_modes.cpp](../src/flight_mode_manager/control_modes.cpp) | 46 | 45 | -2 / +2 | `void prepareControlMode() {` |
+| 44 | [src/control/control_modes.cpp](../src/flight_mode_manager/control_modes.cpp) | 50 | 49 | -1 / +1 | `void prepareControlMode() {` |
+| 45 | [src/control/control_modes.cpp](../src/flight_mode_manager/control_modes.cpp) | 59 | 58 | -3 / +3 | `void prepareControlMode() {` |
+| 46 | [src/control/control_modes.h](../src/flight_mode_manager/control_modes.h) | 14 | 14 | -1 / +1 | `extern float configurationControlScale; // 构型控制输出系数，固定为` |
 | 47 | [src/control/control_types.h](../src/control/control_types.h) | 8 | 8 | -2 / +2 | `enum class PitchController { PID = 0, INDI = 1 };` |
 | 48 | [src/control/control_types.h](../src/control/control_types.h) | 12 | 12 | -1 / +1 | `struct ControlTargets {` |
 | 49 | [src/control/control_types.h](../src/control/control_types.h) | 18 | 18 | -1 / +1 | `struct SlaveControlTargets {` |
@@ -193,9 +193,9 @@ git diff --check
 | 51 | [src/control/control_types.h](../src/control/control_types.h) | 31 | 31 | -3 / +3 | `struct IndiPitchControlOutput {` |
 | 52 | [src/control/control_types.h](../src/control/control_types.h) | 53 | 53 | -1 / +1 | `struct RollControlOutput {` |
 | 53 | [src/control/control_types.h](../src/control/control_types.h) | 67 | 67 | -3 / +3 | `struct ConfigurationControlOutput {` |
-| 54 | [src/control/manual_controller.cpp](../src/control/manual_controller.cpp) | 3 | 2 | -0 / +2 | `文件级声明/注释` |
-| 55 | [src/control/manual_controller.cpp](../src/control/manual_controller.cpp) | 7 | 5 | -2 / +4 | `void ManualController::update(const MasterControlTargets &targets) const {` |
-| 56 | [src/control/manual_controller.cpp](../src/control/manual_controller.cpp) | 12 | 8 | -1 / +1 | `void ManualController::update(const MasterControlTargets &targets) const {` |
+| 54 | `src/control/manual_controller.cpp` | 3 | 2 | -0 / +2 | `文件级声明/注释` |
+| 55 | `src/control/manual_controller.cpp` | 7 | 5 | -2 / +4 | `void ManualController::update(const MasterControlTargets &targets) const {` |
+| 56 | `src/control/manual_controller.cpp` | 12 | 8 | -1 / +1 | `void ManualController::update(const MasterControlTargets &targets) const {` |
 | 57 | [src/control/master_controller.cpp](../src/control/master_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
 | 58 | [src/control/master_controller.cpp](../src/control/master_controller.cpp) | 22 | 21 | -2 / +2 | `void runMasterController()` |
 | 59 | [src/control/master_controller.cpp](../src/control/master_controller.cpp) | 25 | 24 | -2 / +2 | `void runMasterController()` |
@@ -228,55 +228,55 @@ git diff --check
 | 86 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 102 | 101 | -2 / +2 | `void RollPidController::update(float rollTarget, bool enabled) {` |
 | 87 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 159 | 158 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
 | 88 | [src/control/roll_pid_controller.cpp](../src/control/equivalent_roll/equivalent_roll_controller.cpp) | 161 | 160 | -1 / +1 | `void RollPidController::update(float rollTarget, bool enabled) {` |
-| 89 | [src/control/slave_controller.cpp](../src/control/slave_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 90 | [src/control/slave_controller.cpp](../src/control/slave_controller.cpp) | 13 | 12 | -1 / +1 | `void runSlaveController() {` |
-| 91 | [src/control/slave_controller.cpp](../src/control/slave_controller.cpp) | 19 | 18 | -2 / +2 | `void runSlaveController() {` |
+| 89 | `src/control/slave_controller.cpp` | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 90 | `src/control/slave_controller.cpp` | 13 | 12 | -1 / +1 | `void runSlaveController() {` |
+| 91 | `src/control/slave_controller.cpp` | 19 | 18 | -2 / +2 | `void runSlaveController() {` |
 | 92 | [src/control/yaw_rate_pid_controller.cpp](../src/control/yaw_rate_pid/yaw_rate_pid_controller.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
 | 93 | [src/control/yaw_rate_pid_controller.cpp](../src/control/yaw_rate_pid/yaw_rate_pid_controller.cpp) | 26 | 25 | -1 / +1 | `void YawRatePidController::update(float yawRateTarget, float rollTarget, float p` |
-| 94 | [src/diagnostics/debug_print.cpp](../src/diagnostics/debug_print.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 95 | [src/diagnostics/debug_print.cpp](../src/diagnostics/debug_print.cpp) | 37 | 36 | -1 / +1 | `void printControlMode(int enabled) {` |
-| 96 | [src/diagnostics/debug_print.cpp](../src/diagnostics/debug_print.cpp) | 43 | 42 | -1 / +1 | `void printControlMode(int enabled) {` |
-| 97 | [src/diagnostics/debug_print.cpp](../src/diagnostics/debug_print.cpp) | 139 | 138 | -1 / +1 | `void printConfigurationData() {` |
-| 98 | [src/ground_station_service/ground_station_service.cpp](../src/ground_station_service/ground_station_service.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 99 | [src/ground_station_service/ground_station_service.cpp](../src/ground_station_service/ground_station_service.cpp) | 21 | 19 | -0 / +8 | `namespace {` |
-| 100 | [src/ground_station_service/ground_station_service.cpp](../src/ground_station_service/ground_station_service.cpp) | 44 | 35 | -1 / +1 | `bool readGroundAircraftAttitude(int id, float &roll, float &pitch) {` |
-| 101 | [src/ground_station_service/ground_station_service.cpp](../src/ground_station_service/ground_station_service.cpp) | 46 | 37 | -2 / +2 | `bool readGroundAircraftAttitude(int id, float &roll, float &pitch) {` |
-| 102 | [src/ground_station_service/ground_station_service.cpp](../src/ground_station_service/ground_station_service.cpp) | 141 | 132 | -3 / +3 | `void handleGroundStationCommand(char *line, char *response, size_t capacity) {` |
-| 103 | [src/ground_station_service/ground_station_service.cpp](../src/ground_station_service/ground_station_service.cpp) | 157 | 148 | -3 / +3 | `void handleGroundStationCommand(char *line, char *response, size_t capacity) {` |
-| 104 | [src/interaircraft_comm/README.md](../src/interaircraft_comm/README.md) | 34 | 34 | -1 / +1 | `文件级声明/注释` |
-| 105 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 106 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 10 | 9 | -1 / +1 | `文件级声明/注释` |
-| 107 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 45 | 44 | -2 / +2 | `bool AircraftCommandLink::setCommandLink(unsigned int index, const SlaveCommand` |
-| 108 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 57 | 56 | -1 / +1 | `bool AircraftCommandLink::setCommandLink(unsigned int index, const SlaveCommand` |
-| 109 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 124 | 123 | -1 / +1 | `const SlaveCommand &AircraftCommandLink::getCommandLink() {` |
-| 110 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 206 | 205 | -4 / +4 | `void AircraftSensorLink::getSensorLink() {` |
-| 111 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 239 | 238 | -1 / +1 | `void AircraftSensorLink::setSensorLink() {` |
-| 112 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 246 | 245 | -2 / +2 | `void AircraftSensorLink::setSensorLink() {` |
-| 113 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 255 | 254 | -2 / +2 | `void AircraftSensorLink::setSensorLink() {` |
-| 114 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 258 | 257 | -1 / +1 | `void AircraftSensorLink::setSensorLink() {` |
-| 115 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 260 | 259 | -2 / +2 | `void AircraftSensorLink::setSensorLink() {` |
-| 116 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/interaircraft_comm/interaircraft_comm.cpp) | 263 | 262 | -2 / +2 | `void AircraftSensorLink::setSensorLink() {` |
-| 117 | [src/interaircraft_comm/interaircraft_comm.h](../src/interaircraft_comm/interaircraft_comm.h) | 13 | 13 | -1 / +1 | `public:` |
-| 118 | [src/interaircraft_comm/interaircraft_comm.h](../src/interaircraft_comm/interaircraft_comm.h) | 131 | 131 | -1 / +1 | `bool isSensorDataFresh(bool left);` |
-| 119 | [src/interaircraft_comm/interaircraft_comm.h](../src/interaircraft_comm/interaircraft_comm.h) | 133 | 133 | -1 / +1 | `extern float att_B[3], att_C[3], att_D[3], att_E[3], att_F[3], att_G[3];` |
-| 120 | [src/interface/human_interface.cpp](../src/interface/human_interface.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 121 | [src/interface/human_interface.cpp](../src/interface/human_interface.cpp) | 271 | 270 | -1 / +1 | `void displayAttitude() {` |
-| 122 | [src/interface/human_interface.cpp](../src/interface/human_interface.cpp) | 283 | 282 | -1 / +1 | `void displayAttitude() {` |
-| 123 | [src/interface/human_interface.cpp](../src/interface/human_interface.cpp) | 292 | 291 | -1 / +1 | `void displayAttitude() {` |
-| 124 | [src/interface/human_interface.cpp](../src/interface/human_interface.cpp) | 301 | 300 | -1 / +1 | `void displayAttitude() {` |
-| 125 | [src/logging/logger.cpp](../src/logging/logger.cpp) | 167 | 166 | -0 / +3 | `namespace` |
-| 126 | [src/logging/logger.cpp](../src/logging/logger.cpp) | 209 | 206 | -1 / +1 | `namespace` |
-| 127 | [src/logging/logger.cpp](../src/logging/logger.cpp) | 229 | 226 | -1 / +1 | `namespace` |
-| 128 | [src/logging/logger.cpp](../src/logging/logger.cpp) | 231 | 228 | -3 / +3 | `namespace` |
-| 129 | [src/logging/logger.cpp](../src/logging/logger.cpp) | 236 | 233 | -3 / +3 | `namespace` |
-| 130 | [src/logging/logger.cpp](../src/logging/logger.cpp) | 243 | 240 | -3 / +3 | `namespace` |
+| 94 | [src/diagnostics/debug_print.cpp](../src/telemetry/debug_print.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 95 | [src/diagnostics/debug_print.cpp](../src/telemetry/debug_print.cpp) | 37 | 36 | -1 / +1 | `void printControlMode(int enabled) {` |
+| 96 | [src/diagnostics/debug_print.cpp](../src/telemetry/debug_print.cpp) | 43 | 42 | -1 / +1 | `void printControlMode(int enabled) {` |
+| 97 | [src/diagnostics/debug_print.cpp](../src/telemetry/debug_print.cpp) | 139 | 138 | -1 / +1 | `void printConfigurationData() {` |
+| 98 | [src/ground_station_service/ground_station_service.cpp](../src/telemetry/ground_station_service.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 99 | [src/ground_station_service/ground_station_service.cpp](../src/telemetry/ground_station_service.cpp) | 21 | 19 | -0 / +8 | `namespace {` |
+| 100 | [src/ground_station_service/ground_station_service.cpp](../src/telemetry/ground_station_service.cpp) | 44 | 35 | -1 / +1 | `bool readGroundAircraftAttitude(int id, float &roll, float &pitch) {` |
+| 101 | [src/ground_station_service/ground_station_service.cpp](../src/telemetry/ground_station_service.cpp) | 46 | 37 | -2 / +2 | `bool readGroundAircraftAttitude(int id, float &roll, float &pitch) {` |
+| 102 | [src/ground_station_service/ground_station_service.cpp](../src/telemetry/ground_station_service.cpp) | 141 | 132 | -3 / +3 | `void handleGroundStationCommand(char *line, char *response, size_t capacity) {` |
+| 103 | [src/ground_station_service/ground_station_service.cpp](../src/telemetry/ground_station_service.cpp) | 157 | 148 | -3 / +3 | `void handleGroundStationCommand(char *line, char *response, size_t capacity) {` |
+| 104 | [src/interaircraft_comm/README.md](../src/links/README.md) | 34 | 34 | -1 / +1 | `文件级声明/注释` |
+| 105 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 106 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 10 | 9 | -1 / +1 | `文件级声明/注释` |
+| 107 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 45 | 44 | -2 / +2 | `bool AircraftCommandLink::setCommandLink(unsigned int index, const SlaveCommand` |
+| 108 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 57 | 56 | -1 / +1 | `bool AircraftCommandLink::setCommandLink(unsigned int index, const SlaveCommand` |
+| 109 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 124 | 123 | -1 / +1 | `const SlaveCommand &AircraftCommandLink::getCommandLink() {` |
+| 110 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 206 | 205 | -4 / +4 | `void AircraftSensorLink::getSensorLink() {` |
+| 111 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 239 | 238 | -1 / +1 | `void AircraftSensorLink::setSensorLink() {` |
+| 112 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 246 | 245 | -2 / +2 | `void AircraftSensorLink::setSensorLink() {` |
+| 113 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 255 | 254 | -2 / +2 | `void AircraftSensorLink::setSensorLink() {` |
+| 114 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 258 | 257 | -1 / +1 | `void AircraftSensorLink::setSensorLink() {` |
+| 115 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 260 | 259 | -2 / +2 | `void AircraftSensorLink::setSensorLink() {` |
+| 116 | [src/interaircraft_comm/interaircraft_comm.cpp](../src/links/interaircraft_comm.cpp) | 263 | 262 | -2 / +2 | `void AircraftSensorLink::setSensorLink() {` |
+| 117 | [src/interaircraft_comm/interaircraft_comm.h](../src/links/interaircraft_comm.h) | 13 | 13 | -1 / +1 | `public:` |
+| 118 | [src/interaircraft_comm/interaircraft_comm.h](../src/links/interaircraft_comm.h) | 131 | 131 | -1 / +1 | `bool isSensorDataFresh(bool left);` |
+| 119 | [src/interaircraft_comm/interaircraft_comm.h](../src/links/interaircraft_comm.h) | 133 | 133 | -1 / +1 | `extern float att_B[3], att_C[3], att_D[3], att_E[3], att_F[3], att_G[3];` |
+| 120 | [src/interface/human_interface.cpp](../src/hmi/human_interface.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 121 | [src/interface/human_interface.cpp](../src/hmi/human_interface.cpp) | 271 | 270 | -1 / +1 | `void displayAttitude() {` |
+| 122 | [src/interface/human_interface.cpp](../src/hmi/human_interface.cpp) | 283 | 282 | -1 / +1 | `void displayAttitude() {` |
+| 123 | [src/interface/human_interface.cpp](../src/hmi/human_interface.cpp) | 292 | 291 | -1 / +1 | `void displayAttitude() {` |
+| 124 | [src/interface/human_interface.cpp](../src/hmi/human_interface.cpp) | 301 | 300 | -1 / +1 | `void displayAttitude() {` |
+| 125 | [src/logging/logger.cpp](../src/storage/flight_log.cpp) | 167 | 166 | -0 / +3 | `namespace` |
+| 126 | [src/logging/logger.cpp](../src/storage/flight_log.cpp) | 209 | 206 | -1 / +1 | `namespace` |
+| 127 | [src/logging/logger.cpp](../src/storage/flight_log.cpp) | 229 | 226 | -1 / +1 | `namespace` |
+| 128 | [src/logging/logger.cpp](../src/storage/flight_log.cpp) | 231 | 228 | -3 / +3 | `namespace` |
+| 129 | [src/logging/logger.cpp](../src/storage/flight_log.cpp) | 236 | 233 | -3 / +3 | `namespace` |
+| 130 | [src/logging/logger.cpp](../src/storage/flight_log.cpp) | 243 | 240 | -3 / +3 | `namespace` |
 | 131 | [src/parameters/README.md](../src/parameters/README.md) | 38 | 38 | -1 / +1 | `文件级声明/注释` |
-| 132 | [src/sensors/filters.cpp](../src/sensors/filters.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
-| 133 | [src/sensors/filters.cpp](../src/sensors/filters.cpp) | 86 | 85 | -2 / +3 | `void Madgwick() {` |
-| 134 | [src/sensors/filters.cpp](../src/sensors/filters.cpp) | 187 | 185 | -2 / +1 | `void Madgwick6DOF(float gx, float gy, float gz, float ax, float ay, float az,` |
-| 135 | [src/sensors/filters.cpp](../src/sensors/filters.cpp) | 189 | 188 | -4 / +2 | `void Madgwick6DOF(float gx, float gy, float gz, float ax, float ay, float az,` |
-| 136 | [src/sensors/filters.h](../src/sensors/filters.h) | 20 | 20 | -2 / +2 | `extern PX4LowPassFilter2p gyroFiltYIndi, gyroFiltXIndi, gyroFiltZIndi;` |
-| 137 | [src/sensors/imu_internal.h](../src/sensors/imu_internal.h) | 3 | 2 | -0 / +1 | `文件级声明/注释` |
+| 132 | [src/sensors/filters.cpp](../src/imu/filters.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
+| 133 | [src/sensors/filters.cpp](../src/imu/filters.cpp) | 86 | 85 | -2 / +3 | `void Madgwick() {` |
+| 134 | [src/sensors/filters.cpp](../src/imu/filters.cpp) | 187 | 185 | -2 / +1 | `void Madgwick6DOF(float gx, float gy, float gz, float ax, float ay, float az,` |
+| 135 | [src/sensors/filters.cpp](../src/imu/filters.cpp) | 189 | 188 | -4 / +2 | `void Madgwick6DOF(float gx, float gy, float gz, float ax, float ay, float az,` |
+| 136 | [src/sensors/filters.h](../src/imu/filters.h) | 20 | 20 | -2 / +2 | `extern PX4LowPassFilter2p gyroFiltYIndi, gyroFiltXIndi, gyroFiltZIndi;` |
+| 137 | [src/sensors/imu_internal.h](../src/imu/imu_internal.h) | 3 | 2 | -0 / +1 | `文件级声明/注释` |
 | 138 | [src/sensors/sensor_processing.cpp](../src/sensors/sensor_processing.cpp) | 1 | 0 | -0 / +1 | `文件级声明/注释` |
 | 139 | [src/sensors/sensor_processing.cpp](../src/sensors/sensor_processing.cpp) | 23 | 22 | -1 / +1 | `Adafruit_BMP280 bmp(&BMP280_I2C);` |
 | 140 | [src/sensors/sensor_processing.cpp](../src/sensors/sensor_processing.cpp) | 128 | 127 | -1 / +1 | `const float inv_gyr_lsb = 1.0f / 16.384f;` |
@@ -318,7 +318,7 @@ git diff --check
 | 179 | [src/telemetry/telemetry.cpp](../src/telemetry/telemetry.cpp) | 65 | 64 | -1 / +1 | `void telemetry() // 主机数传` |
 | 180 | [tools/flight_data_browser/README.md](../tools/flight_data_browser/README.md) | 81 | 80 | -0 / +2 | `MATLAB 参考文件作为实现参考读取，原脚本与原始飞行日志不` |
 | 181 | [src/math/units.h](../src/math/units.h) | 1 | 新增 | +13 | 完整新文件，验证见第 2 节 |
-| 182 | [tools/verification/verify_si_units.py](../tools/verification/verify_si_units.py) | 1 | 新增 | +527 | 完整新文件，验证见第 2 节 |
+| 182 | `tools/verification/verify_si_units.py` | 1 | 新增 | +527 | 完整新文件，验证见第 2 节 |
 
 ## 控制器内部弧度化补充
 

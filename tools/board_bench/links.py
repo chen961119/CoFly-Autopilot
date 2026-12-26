@@ -10,7 +10,7 @@ from statistics import median
 from .timing import delta, segments, periods
 
 SIDES = {"B": ("L", "left", "ab"), "C": ("R", "right", "ac")}
-KEYS = ("pub", "stabilize", "manual", "cycles", "roll", "rx.L", "rx.R",
+KEYS = ("pub", "stabilize", "manual", "cycles", "rx.L", "rx.R",
         "rx.P", "tx.state", "tx.L", "tx.R", "rx_drop.L", "rx_drop.R",
         "missed", "imu_missed", "fifo_reset", "log_drops", "log_write_errors")
 
@@ -233,7 +233,7 @@ def restart_window(frames, ts, board, restart, summary):
                 summary.append(f"- {label}完整诊断不足。")
                 continue
             a, b = values[0], values[-1]
-            keys = (target, other, "roll", "stabilize", "pub") if board == "A" else (
+            keys = (target, other, "stabilize", "pub") if board == "A" else (
                 target, "pub", "cycles", "tx.state")
             counts = "，".join(f"{k} +{number(delta(a['counts'].get(k), b['counts'].get(k)))}"
                                for k in keys)
@@ -252,8 +252,6 @@ def count_window(topology, first, last, dt, restart):
             expected["rx."+letter] = 500 if peer in topology else 0
             if hz["cycles"] is not None:
                 expected["tx."+letter] = hz["cycles"]
-        if mode == "STABILIZE":
-            expected["roll"] = 500 if topology == "ABC" else 0
     else:
         expected["tx.state"] = 500
         expected["cycles"] = 500
@@ -382,7 +380,7 @@ def analyze_links(directory, topology=None, restart=None, start_s=0, end_s=None,
     summary = [f"# P3 机间通讯 · {topology}", "", settings.get("condition", ""),
                "", "时间从主机采集开始计算。L 对应 events.jsonl 行号。稳定计数剔除前 2 秒，"
                "频率初筛容差 ±5%。检验增稳、IMU 和各有效方向约 500 Hz，"
-               "A 下行跟随混控，编队滚转在单侧启动时为 0，双侧增稳时约 500 Hz。"
+               "A 下行跟随混控。编队滚转请结合已知倾斜动作和 SD 日志中的等效滚转角核对。"
                "30 秒拓扑、300 秒增稳以及动作和复位需另核实际覆盖。"]
     if start_s or end_s is not None:
         summary += ["", f"选取范围 {start_s} s 至 {str(end_s)+' s' if end_s else '结束'}。"]

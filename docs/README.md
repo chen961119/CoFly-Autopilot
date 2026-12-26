@@ -30,7 +30,7 @@ CoFly Autopilot（Collaborative Distributed Autopilot，分布式协同飞控系
 | [板上调试](../tools/teensy_debug/README.md) | TeensyDebug 环境与 VS Code 调试 |
 | [参数板上测试记录](../tools/ground_station/BOARD_TEST_REPORT.md) | 2026-10-07 的测试范围与结果 |
 
-源码维护入口见 [源码目录](../src/README.md)、[参数模块](../src/parameters/README.md) 和 [机间通讯模块](../src/interaircraft_comm/README.md)。
+源码维护入口见 [源码目录](../src/README.md)、[参数模块](../src/parameters/README.md) 和 [机间通讯模块](../src/links/README.md)。
 
 ## 研究与历史
 

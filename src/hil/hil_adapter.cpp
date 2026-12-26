@@ -8,8 +8,8 @@
 #include "hil/hil_clock.h"
 #include "hil/hil_output.h"
 #include "sensors/sensor_processing.h"
-#include "sensors/filters.h"
-#include "radio_comm/radio_comm.h"
+#include "imu/filters.h"
+#include "radio/radio_comm.h"
 #include "math/units.h"
 #include <math.h>
 bool hilApplyLocalState(const Hil::State&s,uint32_t step,bool first){

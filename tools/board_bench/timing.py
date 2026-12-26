@@ -7,7 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 
 COUNT = ("gyr", "acc", "pub", "air_read", "air", "sbus_rx", "manual", "stabilize",
-         "roll", "cycles", "rx.L", "rx.R", "rx.P", "tx.state", "tx.L", "tx.R",
+         "cycles", "rx.L", "rx.R", "rx.P", "tx.state", "tx.L", "tx.R",
          "intervals_ge_2ms")
 ERRORS = ("missed", "imu_missed", "fifo_reset", "execution_gt_1ms", "log_drops",
           "log_write_errors", "sbus_rx_err", "rx_drop.L", "rx_drop.R", "rx_drop.X6", "rx_drop.USB")
@@ -142,23 +142,21 @@ def periods(frames, clocks):
         next_start += 1
 
 
-def targets(board, mode, standalone, air_present=True):
+def targets(board, mode, air_present=True):
     expected = dict(gyr=2000, acc=1600, pub=500, air_read=200 if air_present else 0,
                     air=50 if air_present and board == "A" else 0)
     if mode == "MANUAL":
         expected.update(manual=500, stabilize=0, cycles=500)
     if mode == "STABILIZE":
         expected.update(stabilize=500, manual=0, cycles=500)
-        if standalone and board == "A":
-            expected.update(roll=0)
     if board in ("B", "C"):
         expected["tx.state"] = 500
     return expected
 
 
-def measure(first, last, duration, tolerance, standalone):
+def measure(first, last, duration, tolerance):
     a, b = first["counts"], last["counts"]
-    expected = targets(first["board"], first["mode"], standalone, a.get("aux.air", 1))
+    expected = targets(first["board"], first["mode"], a.get("aux.air", 1))
     values = {}
     issues, missing = [], []
     for k in COUNT + ERRORS:
@@ -191,7 +189,7 @@ def details(frames):
     return highs, lows, warnings
 
 
-def analyze(directory, tolerance=.05, standalone=True):
+def analyze(directory, tolerance=.05):
     root = Path(directory)
     events = defaultdict(list)
     marks = []
@@ -245,7 +243,7 @@ def analyze(directory, tolerance=.05, standalone=True):
             skipped = [(a, b) for length, a, b in gaps if length > .15]
             base = len(rows)
             for window, clock, first, last, dt in slices:
-                metrics, bad, missing = measure(first, last, dt, tolerance, standalone)
+                metrics, bad, missing = measure(first, last, dt, tolerance)
                 if zero:
                     bad.extend("stack."+k for k in zero)
                 status = "失败" if bad else "证据不足" if (dt < 10 or
@@ -271,7 +269,7 @@ def analyze(directory, tolerance=.05, standalone=True):
                 f"超过 150 ms 的诊断间隔共 {len(skipped)} 处。"
                 + (f"首处见第 {skipped[0][0]}、{skipped[0][1]} 行。" if skipped else ""),
                 "", "| 指标 | 全段 | 预期 |", "|---|---:|---:|"])
-            expected = targets(frames[0]["board"], full["mode"], standalone,
+            expected = targets(frames[0]["board"], full["mode"],
                                frames[0]["counts"].get("aux.air", 1))
             for key in COUNT + ERRORS:
                 goal = 0 if key in ERRORS else expected.get(key, "仅记录")
