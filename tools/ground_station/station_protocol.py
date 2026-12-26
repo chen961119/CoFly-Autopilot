@@ -48,8 +48,7 @@ def decode_fields(kind, fields):
         if any(key not in result for key in required) or result["version"] != "1":
             raise ValueError("不支持的地面站协议版本")
     elif kind == "TIMES":
-        keys = ("ms", "airspeed_ms", "rotate_ms", "strain_ms",
-                "left_ms", "right_ms", "parent_ms")
+        keys = ("ms", "airspeed_ms", "rotate_ms", "left_ms", "right_ms", "parent_ms")
         if "sbus_lost_frames" in result:
             keys += ("sbus_lost_frames",)
         extra = ("gyro_ms", "accel_ms", "airspeed_rx_ms", "pressure_ms", "airspeed_zeroed", "imu_calibrated")

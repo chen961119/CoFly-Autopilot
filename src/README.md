@@ -42,7 +42,7 @@ PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录�
 
 各机发送本机的 `ang_vel_filtered[0]`。接收机解码后直接将它作为对应飞机的滚转角速度反馈，机间数组 `ang_vel_B[3]` 至 `ang_vel_G[3]` 中仅 `[0]` 有测量。SD 日志使用 `ang_vel[i]` 和 `ang_vel_filtered[i]` 记录本机滤波前后的角速度，并记录 `ang_acc[i]`、`acc[i]` 和 `quat[i]`。
 
-五路应变测量统一通过 `strain_value[5]`（`int32_t` 数组）读取，索引 0～4 对应传感器通道 1～5；保持原报文解析和数值单位。SD 日志中的姿态和应变列分别使用 `att[i]`、`strain_value[i]`。
+SD 日志中的姿态列使用 `att[i]`。跨版本解析日志时按列名读取。
 
 主机目标由 Flight Mode Manager 调用 `readControlIntent()` 计算，Mixer 锁存到全局 `targets`；主分配完成后，`generateSlaveCommand()` 更新 `slaveTargets[]`、`commands.slaves[]` 和独立的发送命令，路由包装结构已删除。`ControlCycleOutput commands` 仅含作动器结果，通信命令保存在独立的 `slaveCommands[]`。`readControlIntent()` 更新各机的俯仰算法选择，并仅在主机设置遥控模式、策略、构型系数和刹车开关，控制器状态重置由各角色的 `run*Controller()` 处理。
 

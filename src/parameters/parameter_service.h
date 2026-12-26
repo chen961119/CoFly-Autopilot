@@ -13,6 +13,7 @@ void serviceRadioTuning(bool enabled);
 #endif
 // Telemetry drains best-effort diagnostics on idle USB only.
 bool takeDiagnosticOutput(char *text, size_t capacity, size_t &length);
+void discardDiagnosticOutput();
 bool queueUsbDiagnosticOutput(const char *text, size_t length);
 // Keep locked-only, durable transactions locked until verified or rejected.
 bool parameterMaintenanceBusy();

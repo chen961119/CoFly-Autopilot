@@ -159,6 +159,50 @@ const SchedulerTrace = (() => {
       }
     }
   }
-  return {Decoder,labels,running,waiting,csv,CREATE,READY,IN,RUNNABLE,BLOCKED,DELETE,GAP,END};
+  // Raw CFT1 has no flight-mode flags or notification IDs. Offer only landmarks
+  // that can be derived from the observed, complete scheduling intervals.
+  function landmarks(trace) {
+    const one=name=>{
+      const matches=trace.lanes.filter(lane=>lane.name===name);
+      if(matches.length===1) return matches[0];
+    };
+    const imu=one('IMU'), control=one('Control'), mixer=one('Mixer'), storage=one('Storage');
+    const since=one('Startup')?.deletedAt ?? 0, marks=[];
+    function add(label,lane,a,span) {
+      if(!a) return;
+      marks.push({label, task_id:lane.id, index:lane.at(a.start), span_us:span});
+    }
+    function downstream(a,lane) {
+      if(!a || !lane) return;
+      let result;
+      for(let i=lane.at(a.stop);i>=0 && lane.t[i]>=a.start;--i) {
+        if(lane.k[i]!==READY) continue;
+        if(result) return;
+        result=lane.activation(i);
+      }
+      if(result?.complete) return result;
+    }
+    let first, wait, chain, duration=0, longest;
+    if(imu) for(const a of imu.activations()) {
+      if(!a.complete) continue;
+      first ??= a;
+      if(a.ready<since || a===first) continue;
+      if(!wait || a.wait>wait.wait) wait=a;
+      const last=downstream(downstream(a,control),mixer);
+      if(last && last.stop-a.ready>duration) {
+        chain=a; duration=last.stop-a.ready;
+      }
+    }
+    if(storage) for(const a of storage.activations()) {
+      if(a.complete && a.ready>=since && (!longest || a.stop-a.ready>longest.stop-longest.ready))
+        longest=a;
+    }
+    add('首次 IMU',imu,first,700);
+    add('最长控制候选',imu,chain,Math.max(280,duration*1.5));
+    if(wait) add('IMU 首次等待最长',imu,wait,Math.max(280,(wait.stop-wait.ready)*1.5));
+    if(longest) add('Storage 总耗时最长',storage,longest,Math.max(1000,(longest.stop-longest.ready)*1.25));
+    return {marks,focus:chain ? 1 : 0};
+  }
+  return {Decoder,labels,running,waiting,csv,landmarks,CREATE,READY,IN,RUNNABLE,BLOCKED,DELETE,GAP,END};
 })();
 if(typeof module!=='undefined') module.exports=SchedulerTrace;

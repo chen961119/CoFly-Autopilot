@@ -69,3 +69,52 @@ $python = "tools/ground_station/.venv/Scripts/python.exe"
 - `links.md` 记录各段收发、模式和有效标志。`links.csv` 保存全段和滑窗统计。`links-timeline.csv` 保留提示、实测信号变化和观察到的停顿。动作标记根据 CONFIG 与起始值之差超过 8°、回到 3° 内提取，供定位波形，需和人工动作核对。重复分析使用新文件名。
 - 只验证所测方向。A 的发送成功不证明 B/C 已收到。不同板按主机时间取重叠区间，分母各用自身有效观测时长。板载时间戳只在本板内比较。诊断的 rx_drop 同时计入快照覆盖和串口接收异常。缺少时序打印时仍可用 TIMES 和 CONFIG 核对方向与中断，不能从查询条数推断帧率。
 - `--start` 和 `--end` 只裁剪 USB 或数传的主机记录。可选的 `--flight-csv` 使用本次启动的 A 板日志，保留整段板载时间，报告首个非零滚转角、相对角峰值和输出范围。不会把零角度判成无效帧。取文件前段时只统计完整行。
+
+## P4 数传基线
+
+用同一块 A 板分别录制 USB、X6 和双链路。先确认实际端口和锁定。使用 `--ping` 后，握手结束便以设定频率发送只读 PING，拥堵标志固定为 0。单次 PING 超时会记录为现场事件，后续测量使用新请求编号。
+
+```powershell
+& $python -B -X utf8 -m tools.board_bench capture --live --ping --port A=COM4 --port A-X6=COM9 --seconds 304 --condition "A 双链路基线"
+& $python -B -X utf8 -m tools.board_bench telemetry "build/board_bench/<实板采集目录>"
+```
+
+汇总保存为 `telemetry.json`。各会话从打开后的第 2 秒起统计主动消息，按共享消息序号计算缺口，按电脑时钟统计频率、最大到达间隔及 PING 往返。链路带宽字段仅计有效主动消息，附带回复和无线协议开销另计。
+
+## P5 参数与 SD
+
+`capture --storage` 标记 P5。根据操作者授权在各检查点加 `--read-params` 留存一次完整参数表。确认无卡的独立工况加 `--check-sd --expect-no-sd`。无卡时应收到 NO_SD 且保持锁定。保存通知按介质合并，核对修改值需要结合 PENDING、SAVED、重启读回和最终复原的各次参数快照。
+
+先确认同板串口、当前日志编号和前一次启动的已关闭日志。下例中的 13、12 和盘符仅示范参数用法。
+
+```powershell
+& $python -B -X utf8 -m tools.board_bench storage --live --port A=COM4 --reference $confirmedRun --active 13 --closed 12 --seconds 62 --condition "A 原卡，012 为第一次热重启，013 为第二次"
+& $python -B -X utf8 -m tools.board_bench csv-check E:\datalog012.csv --board A --condition "A 原卡，第一次热重启" --compare $downloadRun --params $restoredSnapshot --baseline $originalSnapshot --config E:\params.cfg
+```
+
+`--reference` 是登记同一块板 USB 身份的采集目录，`--compare` 是对应的 storage 目录。下载检查每块偏移、长度、CRC32 和整文件 CRC32，退出后核对当前文件增长及已关闭文件大小稳定。结果在 storage.json。更换卡前断电。只用明确指向原卡或其只读副本的路径，禁止按编号跨板猜测。csv-check 归档指定文件，核对 SHA-256、时间间隔、回绕、列数、非有限值、行尾和逻辑指令，结果在 csv-check.json。参数路径使用采集生成的 *.parameters.json。配平比对仅是数值对照，锁定须看同一启动的串口记录。超过 30 ms 的样本间隔仅作定位，应结合 SD 文件会话判断。
+
+## P6 空速
+
+```powershell
+& $python -B -X utf8 -m tools.board_bench capture --live --airspeed --port A=COM4 --seconds 66 --times-hz 4 --condition "A 无空速计"
+& $python -B -X utf8 -m tools.board_bench airspeed $run --session A-001 --flight-csv $sameBootLog
+```
+
+仅分析指定会话，附带日志须来自同一块板的同一次启动。无法确认时省略 `--flight-csv`。结果在 airspeed-会话名.json。缺少诊断的区段显示 null。air_read 是读取尝试，air 是完成的处理，均非传感器有效帧数。无传感器时结合 aux.air 和 TIMES 判断。开启控速且有有效非零杆量时才能验证反馈失效后的基础油门直通。正常采集、校零、失效及恢复应分段观测，50 Hz 日志不能还原全部采集过程。
+
+## P7 实板调度追踪
+
+1. 在普通版记录相同接线、模式、调试输出和参数操作下的诊断计数。保留发布版 HEX 和 SHA-256，记录原参数、板号、锁定状态及测试卡上的文件名。
+2. 保持动力隔离，使用 A 的测试卡。按[追踪说明](../rtos_trace/README.md)单独构建 `teensy41`。可在独立的构建副本里给全局 build_flags 追加 `-D COFLY_RTOS_TRACE=1`，使内核和应用同时启用追踪，日常配置保持默认 0。
+3. 核对目标板并烧录，启动后记录 30～60 秒。期间不要打开 SD 文件或执行 `--check-sd`。结束前确认锁定、参数已保存。首次有效的 USB SD LIST 或 OPEN 会结束追踪。下载新建的 traceNNN.bin，校验文件并退出文件会话。
+4. 恢复临时开关和原模式，刷回已留档的普通版，复核锁定、模式、诊断开关和日志增长。先留存原始文件再分析。
+
+```powershell
+& $python -B -X utf8 -m tools.board_bench trace-check $traceBin --condition "A 三机全程"
+& $python -B -X utf8 -m tools.board_bench trace-check $activationCsv --start 3 --end 20 --condition "A 三机增稳"
+```
+
+命令只读本地实板文件。`--out` 指定新目录。二进制输入通过 Node.js 调用原时间轴解码器，生成可独立打开的 timeline.html、activations.csv、trace_meta.json 和 trace-check.json。[时间轴生成器和读图指南](../rtos_trace/README.md)介绍了按钮及后台线程。时间轴保留全程，统计可按窗口截取。可直接分析[查看器](../rtos_trace/index.html)导出的 CSV，此时不需要 Node.js，也无法重建完整时间轴。CSV 缺少全局缺口、创建和结束标记，应先从源文件核对。时间窗以首个内核事件为零点，单位为秒。完整激活须在窗口内，全文件不完整数单列。跨已知缺口、跨不完整激活的间隔不参与统计。生命周期按全文件统计，时延和周期按窗口统计，分位数采用最近秩，最差位置是激活 CSV 行号，含表头。
+
+下游就绪事件落在上游首次切入至结束之间，仅表示候选关联。通知可合并，启动初次阻塞、缺失设备和同优先级切换要另行判断。分段运行含主动让出，运行片段含期间中断。通过同工况串口诊断计数增量对比两版，普通版没有 trace_drops。不能据此推断具体 ISR 耗时或实测 PWM 波形。

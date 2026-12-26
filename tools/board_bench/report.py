@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from .live import EXPECTED, HANDSHAKE
+from .frames import Parameters
 
 HEADER = ("链路", "串口", "会话", "检查", "结论", "实际", "期望", "观察窗", "证据位置")
 
@@ -24,7 +25,7 @@ def window(items):
     return timestamp(items[0]) + " – " + timestamp(items[-1])
 
 
-def checks(items, live):
+def checks(items, live, expect_no_sd=False):
     label = items[0]["label"]
     session = items[0]["session"]
     prefix = [label, items[0]["port"] or "未知", session or "未打开"]
@@ -41,9 +42,12 @@ def checks(items, live):
             yield result("打开串口", "证据不足", e["reason"], "指定端口可用", [e])
         yield result("实板身份与锁定", "未测", "无实板数据", "CONFIG、DATA", [])
         return
-    issues = [e for e in items if e.get("error") or e["kind"] in
-              ("OVERFLOW", "PASSIVE", "DISCONNECT", "ERROR") or
-              e.get("match") in ("late", "late_or_unmatched", "wrong_kind")]
+    probes = {e.get("id") for e in items if e["direction"] == "TX" and e["kind"] == "SD_BEGIN"}
+    absent = [e for e in items if e["kind"] == "ERROR" and e.get("match") == "reply"
+              and e.get("id") in probes and e.get("data", [])[:1] == ["NO_SD"]]
+    issues = [e for e in items if not (expect_no_sd and e in absent) and (e.get("error") or e["kind"] in
+              ("OVERFLOW", "PASSIVE", "DISCONNECT", "ERROR", "PING_TIMEOUT") or
+              e.get("match") in ("late", "late_or_unmatched", "wrong_kind"))]
     for e in issues[:10]:
         detail = e.get("reason") or e.get("error") or e.get("match") or e.get("dropped", "")
         yield result("异常记录", "证据不足", f"{e['kind']} {detail}", "连续有效数据", [e])
@@ -61,7 +65,10 @@ def checks(items, live):
         yield result("主动流", "通过" if counts["CONFIG"] and counts["DATA"] else "证据不足",
                      str(dict(counts)), "收到 CONFIG 和 DATA", streams)
         sd = [e for e in items if e["kind"] in ("SD_BEGIN", "SD_CANCEL")]
-        if sd:
+        if expect_no_sd and "-" not in label:
+            yield result("无卡状态", "通过" if absent else "证据不足",
+                         "NO_SD" if absent else "未收到 NO_SD", "NO_SD", absent or sd)
+        elif probes:
             confirmed = [e for e in rx if e["kind"] in ("SD_BEGIN", "SD_CANCEL", "ERROR")
                          and e.get("match") == "reply"]
             kinds = [e["kind"] for e in confirmed]
@@ -89,16 +96,26 @@ def checks(items, live):
         yield result(kind + " " + "/".join(keys), status, actual, str(target), wrong or frames)
 
     reads = [e for e in items if e["direction"] == "TX" and e["kind"] == "READ"]
-    snapshots = [e for e in rx if e.get("snapshot")]
     if reads:
-        yield result("完整参数表", "通过" if snapshots else "证据不足",
-                     snapshots[0]["snapshot"] if snapshots else "未收齐",
-                     "BEGIN、唯一 VALUE 和 END 计数一致", reads + snapshots)
+        for read in reads:
+            replies = [e for e in rx if e.get("id") == read["id"] and e["line"] > read["line"]
+                       and e["kind"] in ("BEGIN", "VALUE", "END")]
+            table = Parameters()
+            snapshot = None
+            try:
+                for e in replies:
+                    snapshot = table.accept(e["kind"], e["data"])
+                detail = (f"{len(snapshot['parameters'])} 项，{snapshot['begin'][3]}"
+                          if snapshot else "未收齐")
+            except ValueError as exc:
+                snapshot, detail = None, str(exc)
+            yield result("完整参数表", "通过" if snapshot else "证据不足", detail,
+                         "BEGIN、唯一 VALUE 和 END 计数一致", [read, *replies])
     else:
         yield result("参数与标定状态", "未测", "本次无主动读表记录", "另核对已有备份", [])
 
 
-def report(directory):
+def report(directory, suffix="", *, expect_no_sd=None):
     directory = Path(directory)
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf8"))
     live = manifest["source"] == "serial"
@@ -108,14 +125,16 @@ def report(directory):
             item = json.loads(text)
             item["line"] = line
             groups[(item["label"], item["session"])].append(item)
-    rows = [r for items in groups.values() for r in checks(items, live)]
+    if expect_no_sd is None:
+        expect_no_sd = manifest["settings"].get("expect_no_sd", False)
+    rows = [r for items in groups.values() for r in checks(items, live, expect_no_sd)]
     if not groups:
         rows.append(["—", "—", "—", "采集", "未测", "没有事件", "收到实板数据", "无", "events.jsonl"])
-    with (directory / "metrics.csv").open("x", encoding="utf-8-sig", newline="") as f:
+    with (directory / f"metrics{suffix}.csv").open("x", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(HEADER)
         writer.writerows(rows)
-    with (directory / "report.md").open("x", encoding="utf8") as f:
+    with (directory / f"report{suffix}.md").open("x", encoding="utf8") as f:
         print(f"# {manifest['stage']} 三板台架登记\n", file=f)
         print("实板串口。时间窗以本次采集开始为零点。" if live else
               "地面站纯 RX。窗口是原文件字节偏移，主机收发时间未知。", file=f)
@@ -128,4 +147,4 @@ def report(directory):
     for row in rows:
         if row[4] not in ("通过", "未测"):
             print(row[0], row[3], row[4], row[5])
-    print("报告", directory.name + "/report.md")
+    print("报告", directory.name + f"/report{suffix}.md")

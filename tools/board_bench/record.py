@@ -51,7 +51,8 @@ class Run:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.directory = ROOT / "build/board_bench" / f"{stamp}_{uuid4().hex[:8]}"
         self.directory.mkdir(parents=True)
-        stage = ("P4" if settings.get("ping") else "P3" if settings.get("links")
+        stage = ("P7" if settings.get("trace") else "P6" if settings.get("airspeed") else "P5" if settings.get("storage")
+                 else "P4" if settings.get("ping") else "P3" if settings.get("links")
                  else "P1" if settings.get("timing") else "P0")
         save(self.directory / "manifest.json", {
             "schema": 1, "stage": stage,

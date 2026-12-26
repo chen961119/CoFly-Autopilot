@@ -1,22 +1,48 @@
 'use strict';
 const T=SchedulerTrace, $=id=>document.getElementById(id);
 const canvas=$('canvas'), c=canvas.getContext('2d');
-const topPad=36, row=36, label=156;
+const topPad=32, row=26, label=204;
+const roles=new Map(Object.entries({
+  Startup:'CoFly 启动任务。初始化硬件、存储和控制器，创建业务任务后自删除。',
+  'Tmr Svc':'FreeRTOS 软件定时器服务。Teensy 每 1 ms 用 event_t 推进 MillisTimer。系统 Tick 中断本身没有单独的线程行。',
+  EVENT:'Teensy 事件服务。等待 EventResponder 通知，处理挂起的回调。没有事件时可一直阻塞。',
+  YIELD:'Teensy 兼容任务。每 10 ms 计划调用 yield()，按启用标志处理串口和 EventResponder 回调。优先级低，可能推迟运行。',
+  IDLE:'FreeRTOS 空闲任务。空闲时运行并回收自删除任务的资源。它通常一直就绪，频繁切入或完整激活数为零都可能正常。',
+  IMU:'约每 2 ms 读 FIFO、滤波、发布本机状态。有效陀螺仪批次可唤醒 Control。',
+  Control:'按本轮模式执行手动或增稳控制。成功提交结果后通知 Mixer。',
+  Mixer:'接收混控或锁定通知，分配并写入输出。调度切片不显示实际 PWM 边沿。',
+  Links:'处理左右机状态和指令收发。可由接收、新状态或新指令唤醒。切入次数不等于单侧帧数。',
+  Radio:'接收遥控数据并通知 Flight Mode Manager。在 SBUS 配置下，无新输入时通常处于阻塞状态。',
+  'Flight Mode Manager':'根据遥控快照和参数生成飞行模式、目标与杆量。参数变更也可能唤醒本任务。',
+  AirSensor:'启动时检测到空速计才创建。校零后，约每 5 ms 采集滤波，主机约每 20 ms 发布。',
+  Airspeed:'等待空速样本，更新控速油门或回退值。无空速计时可能仅启动切入一次。',
+  HMI:'处理按键、模式指示和屏幕传输。任务调度周期与整屏刷新周期不同。',
+  Rotate:'检测到角度传感器时创建，负责角度采集和标定。',
+  Logger:'约每 20 ms 采集一份日志快照，交给 Storage 写入。',
+  Parameters:'响应参数请求、遥控调参和标定结果。没有请求时等待通知。',
+  Telemetry:'处理 USB 和数传收发、主动遥测、诊断输出及发送超时。',
+  Storage:'处理日志、参数持久化、SD 文件操作和可选的调度追踪。长激活中可多次切出，分段查看对控制的影响。'
+}));
 let data, source, span, left, cursor, width, selected, playing=false, lastTick=0, drag=null, generation=0;
 const clamp=(x,min,max)=>Math.max(min,Math.min(x,max));
 const us=x=>x==null?'—':x.toFixed(2)+' µs';
 const stamp=t=>Math.abs(t)>=1e6?(t/1e6).toFixed(5)+' s':(t/1000).toFixed(3)+' ms';
+const position=t=>span<=20000 ? us(t) : stamp(t);
 const plot=()=>width-label-13;
 const toX=t=>label+(t-left)*plot()/span;
 const toTime=x=>left+(x-label)*span/plot();
 const length=()=>Math.max(data.time,1);
 
-function show(trace,name,demo=false) {
+const heading=document.querySelector('h1'), defaultHeading=heading.textContent;
+function show(trace,name,demo=false,options={}) {
   pause(); data=trace; source=name; selected=null; left=0; cursor=demo?300:0;
   span=Math.min(length(),demo?5000:20000);
+  heading.textContent=options.title || defaultHeading;
+  document.title='CoFly · '+heading.textContent;
   $('source').textContent=name;
   $('status').textContent=data.lanes.length+' 个线程　'+data.records.toLocaleString()+' 个事件　'+
-    stamp(data.time)+'　'+(data.hz/1e6)+' MHz　丢失 '+data.drops.toLocaleString();
+    stamp(data.time)+'　'+(data.hz/1e6)+' MHz　丢失 '+data.drops.toLocaleString()+
+    (data.partial?'　记录不完整':'　结束标记完整');
   const warnings=[];
   if(data.partial) warnings.push('缺少完整结束标记，仅显示可验证的切片。');
   if(data.drops) warnings.push('存在 '+data.gaps.length+' 个记录缺口，缺口两侧的激活分开处理。');
@@ -25,6 +51,30 @@ function show(trace,name,demo=false) {
   const index=lane.k.subarray(0,lane.n).indexOf(T.IN);
   if(index>=0) selected={lane,index};
   resize(); detail();
+  $('marks').replaceChildren();
+  if(!demo) setMarks(options.marks ? options : T.landmarks(trace));
+}
+function setMarks({marks,focus}) {
+  if(!marks.length) return;
+  const box=$('marks');
+  box.append('跳转到');
+  const buttons=marks.map(mark=>{
+    const lane=data.tasks.get(mark.task_id), index=mark.index;
+    const b=document.createElement('button');
+    b.textContent=mark.label;
+    b.title=lane.name+' · '+stamp(lane.t[index]);
+    b.onclick=()=>{
+      pause();
+      selected={lane,index}; cursor=lane.t[index];
+      span=clamp(mark.span_us,Math.min(10,length()),length());
+      left=(lane.activation(index)?.ready ?? cursor)-span*.1;
+      for(const other of buttons) other.setAttribute('aria-pressed',String(other===b));
+      draw(); detail();
+    };
+    box.append(b);
+    return b;
+  });
+  buttons[focus].click();
 }
 async function loadFile(file) {
   if(!file) return;
@@ -58,12 +108,12 @@ function draw() {
   c.clearRect(0,0,width,h);
   c.fillStyle='#f4f7fb'; c.fillRect(0,0,width,topPad);
   c.font='12px "Segoe UI","Microsoft YaHei",sans-serif';
-  c.fillStyle='#546b80';c.fillText('线程',15,23);c.fillText('优先级',103,23);
+  c.fillStyle='#546b80';c.fillText('线程',15,22);c.fillText('优先级',label-49,22);
   for(let i=0;i<data.lanes.length;i++) {
     const lane=data.lanes[i], y=topPad+row*i;
     c.fillStyle=selected?.lane===lane?'#e5f5f3':i%2?'#f8fafc':'#ffffff'; c.fillRect(0,y,width,row);
-    c.fillStyle='#173146';c.font='600 13px Consolas, monospace';c.fillText(lane.name,15,y+23,98);
-    c.fillStyle='#63778a';c.font='12px Consolas, monospace';c.fillText(lane.priority,118,y+22);
+    c.fillStyle='#173146';c.font='600 13px Consolas, monospace';c.fillText(lane.name,15,y+18,label-69);
+    c.fillStyle='#63778a';c.font='12px Consolas, monospace';c.fillText(lane.priority,label-34,y+17);
     c.fillStyle='#e5ebf0'; c.fillRect(label,y+row/2,plot(),1);
     if(lane===current) {c.fillStyle='#07867c'; c.fillRect(0,y+4,5,row-8);}
   }
@@ -118,11 +168,12 @@ function draw() {
   const x=toX(cursor);
   if(x>=label && x<=width-12) {c.fillStyle='#d55643';c.fillRect(x,topPad,1.5,h-topPad);}
   c.restore();
-  $('window').textContent='可见区间　'+stamp(left)+' – '+stamp(left+span);
-  $('position').textContent=stamp(cursor); $('scrub').value=Math.round(1e6*cursor/length());
+  $('window').textContent='可见区间　'+position(left)+' – '+position(left+span);
+  $('position').textContent=position(cursor); $('scrub').value=Math.round(1e6*cursor/length());
 }
 function detail() {
   const lane=selected?.lane, i=selected?.index, a=lane?.activation(i);
+  $('role').textContent=roles.has(lane?.name) ? lane.name+'　'+roles.get(lane.name) : '';
   const items=[
     ['线程 / 事件',lane?lane.name+' · '+T.labels[lane.k[i]]:'请选择切片'],
     ['就绪时刻',us(a?.ready)],['首次切入',us(a?.start)],['首次等待',us(a?.wait)],
@@ -136,7 +187,8 @@ function detail() {
     'ID '+lane.id+'　创建 '+us(lane.createdAt)+'　删除 '+us(lane.deletedAt)+'　事件时刻 '+us(lane.t[i])+'　'+(a?.complete?
       '结束 '+us(a.stop)+'　从就绪到结束 '+us(a.stop-a.ready)+'　切片间等待 '+us(Math.max(0,a.stop-a.start-a.cpu)):
       a?'记录不完整，仅统计已结束的切片。':'该事件没有对应的执行区间。')+
-    '　全程切入 '+lane.count.toLocaleString()+' 次，累计运行 '+stamp(lane.total);
+    '　全程切入 '+lane.count.toLocaleString()+' 次，累计运行 '+stamp(lane.total)+
+    (data.time && !data.partial && !data.gaps.length ? '，占记录时长 '+(100*lane.total/data.time).toFixed(2)+'%' : '');
 }
 function zoom(s,focus=cursor) {
   const anchor=focus>=left && focus<=left+span?focus:left+span/2;
@@ -215,10 +267,14 @@ canvas.onpointerleave=()=>$('tooltip').style.display='none';
 canvas.onpointermove=e=>{
   if(drag) {left=drag.left-(e.offsetX-drag.x)*span/plot();draw();return;}
   const target=hit(e), tip=$('tooltip');
-  if(!target) {tip.style.display='none';return;}
-  const {lane,index:i}=target, k=lane.k[i];
-  tip.textContent=lane.name+'　'+T.labels[k]+'\n'+us(lane.t[i])+
-    ((T.running(k)||T.waiting(k)) && lane.k[i+1]<T.GAP?'　持续 '+us(lane.t[i+1]-lane.t[i]):'');
+  const rowLane=data.lanes[Math.floor((e.offsetY-topPad)/row)];
+  if(e.offsetX<label && rowLane) {
+    tip.textContent=rowLane.name+' · 创建优先级 '+rowLane.priority+'\n'+(roles.get(rowLane.name)||'点击查看生命周期');
+  } else if(target) {
+    const {lane,index:i}=target, k=lane.k[i];
+    tip.textContent=lane.name+'　'+T.labels[k]+'\n'+us(lane.t[i])+
+      ((T.running(k)||T.waiting(k)) && lane.k[i+1]<T.GAP?'　持续 '+us(lane.t[i+1]-lane.t[i]):'');
+  } else {tip.style.display='none';return;}
   tip.style.display='block';tip.style.left=Math.min(innerWidth-tip.offsetWidth-8,e.clientX+14)+'px';
   tip.style.top=Math.min(innerHeight-tip.offsetHeight-8,e.clientY+14)+'px';
 };
@@ -292,5 +348,32 @@ function demo() {
   out(4998,8);emit(5000,0,T.END);
   d.add(t.subarray(0,p)); show(d.finish(),'模拟示例 · 非实测',true);
 }
-$('example').onclick=demo;
-demo();
+function startViewer() {
+  const capture=$('capture');
+  if(!capture) {
+    $('example').onclick=demo;
+    demo();
+    return;
+  }
+  // A standalone page always opens its embedded recording, never the demo.
+  $('example').textContent='回到本次记录';
+  try {
+    const spec=JSON.parse(capture.textContent);
+    capture.remove();
+    const d=new T.Decoder(), chunk=3*1024*1024;
+    for(let i=0;i<spec.base64.length;i+=chunk) {
+      const binary=atob(spec.base64.slice(i,i+chunk));
+      const bytes=new Uint8Array(binary.length);
+      for(let j=0;j<bytes.length;++j) bytes[j]=binary.charCodeAt(j);
+      d.add(bytes);
+    }
+    delete spec.base64;
+    const actual=d.finish();
+    $('example').onclick=()=>{ ++generation; show(actual,spec.name,false,spec); };
+    $('example').click();
+  } catch(error) {
+    $('alert').textContent='无法读取内嵌记录。'+error.message;
+    $('example').disabled=true;
+  }
+}
+startViewer();

@@ -98,7 +98,6 @@ SW1（BTN4）用于 IMU 标定。HAPS50-CAN 接 U20 第 16 脚 D41，D31 留给 
 | `LeftLinkSerial` | `Serial3` | 左侧邻机，921600 baud；A/左翼为下级，右翼为上级 |
 | `RightLinkSerial` | `Serial5` | 右侧邻机，921600 baud；A/右翼为下级，左翼为上级 |
 | `SbusSerial` | `Serial1`（默认）或 `Serial2` | 主机 SBUS，5GTR1 / D0 或原 H1 第 6 路 / D7 |
-| `StrainSensorSerial` | `Serial7` | Modbus 应变，115200 baud |
 | `TelemetrySerial` | `Serial8` | 3DR X6 双向地面站，115200 / 8N1，无流控（TX=35、RX=34） |
 
 机间通信只初始化 Serial3、Serial5，Serial6 已释放。各相邻节点的右接口 Serial5 接另一节点的左接口 Serial3，TX/RX 交叉、GND 共地；旧接在从机 Serial6 的上级线需迁移。翼尖仍配置未接线的下级端口，沿用现有收发判断。6号口现用于空速计 Wire2，不得同时启用 Serial6。
@@ -166,7 +165,6 @@ OLED 的 `Relat` 和地面站 `DATA.angle` 显示 MT6701 的 `relativeAngle_read
 | `acc[3]` | g，X/Y/Z |
 | `att[3]` | deg，滚转/俯仰/偏航 |
 | `quat[4]` | W/X/Y/Z，沿用姿态算法约定 |
-| `strain_value[5]` | int32，应变通道 1～5，保持原数值单位 |
 
 传感器层统一 X/Z 角速度符号。状态帧携带发送机的 `ang_vel_filtered[0]`，接收端直接用作对应飞机的滚转反馈。`ang_vel_B[3]`～`ang_vel_G[3]` 仅 `[0]` 有测量。
 
@@ -176,7 +174,9 @@ OLED 右上角显示日志状态。`CHK` 表示等待首个有效控制周期或
 
 - `MISS` 表示 SD 卡挂载失败。
 - `PAUS` 表示地面站正在浏览或下载 SD 文件，结束会话后恢复记录。
-- `ERR` 表示无法新建文件、编号已用尽，或表头写入、同步、读回校验失败。本次启动停止写日志，故障标记保留到重启。
+- `ERR` 表示选取日志编号失败，或当前日志无法安全续写。此时本次启动停止记录。已取得编号的文件发生不可恢复错误时，USB 和 X6 均通知地面站，弹窗显示板号和文件名。
+
+每次启动独占新建 `datalogNNN.csv`，创建失败用同一编号再试一次，不覆盖旧文件。表头首次失败时，仅在本次新建且尚未写入数据行的文件中重写表头并重新校验。数据行写入失败时，Storage 按原路径重新打开文件，核对写前偏移、前一行换行符和尾段长度。只移除本次短写的残行，重试一次原样本。如果整行已经落盘且逐字节一致，直接继续下一行。每两秒及打开文件会话、重启前的同步失败可单独重试一次，同步恢复后核对文件末尾，不重发整行。无法确认边界或重试失败时停止。诊断中的 `log_write_errors` 统计失败尝试，包含已恢复的故障。
 
 SD 日志末尾记录 `commands.local.aileron1`、`commands.local.aileron2`、`commands.local.elevator`、`commands.local.throttle`、`commands.local.rudder` 五路本机逻辑指令。这些是本周期混控/融合后、PWM 映射前的归一化量，按原值保留六位小数；混控贡献可能超出标准范围。实际锁定/限幅后的 PWM 仍由 `ActuatorOutput[0..4]` 记录。
 
@@ -184,14 +184,13 @@ SD 日志末尾记录 `commands.local.aileron1`、`commands.local.aileron2`、`c
 | --- | --- | --- |
 | 级联命令 | `55 60` | 48 字节，模式、五路定点逻辑输出、俯仰目标及收发时间 |
 | 状态汇总 | `55 71` | 42 字节，左右标志、相对角、滚转角速度、三轴姿态及收发时间 |
-| 应变 | Modbus RTU | 五通道请求，CRC16/Modbus |
 | 地面站 | `GCS` / `PARAM` | USB / Serial8 ASCII 行协议 |
 
 Serial8 旧 `AA 55` 气动读取和 `55 71` 二进制遥测已停用，避免吞掉地面站命令或混入文本回复；外部气动数据需另行分配串口。
 
 级联协议没有版本字段。改变布局、长度、缩放或方向语义须同步更新所有节点；当前命令/状态帧与旧 50/33 字节版本不兼容。对象、缓存与路由详见 [机间通讯模块](../src/interaircraft_comm/README.md)。
 
-各实飞节点的 `Logger` 以 50 Hz 采集状态，`Storage` 将快照写入 CSV。前 163 列顺序保持不变，末尾追加 `wingAttitude[i][0]`、`wingAttitude[i][1]` 和 `wingRollRate[i]`，分别为滚转角、俯仰角（rad）和滚转角速度（rad/s）。索引 0～5 对应 B～G。先写六组姿态，再写六个角速度。未接收的槽位初始为 0，停帧后保持最近的测量。浮点保留六位小数，枚举和布尔按整数记录。HIL 专有字段接在公共字段之后。
+各实飞节点的 `Logger` 以 50 Hz 采集状态，`Storage` 将快照写入 CSV。新版在 `airspeed` 之后直接记录 `relativeAngle_raw`，此处比旧版少五列。跨版本读取请按表头匹配列名。`wingAttitude[i][0]`、`wingAttitude[i][1]` 和 `wingRollRate[i]` 分别为滚转角、俯仰角（rad）和滚转角速度（rad/s）。索引 0～5 对应 B～G。先写六组姿态，再写六个角速度，最后记录左右链路时间。未接收的槽位初始为 0，停帧后保持最近的测量。浮点保留六位小数，枚举和布尔按整数记录。HIL 专有字段接在公共字段之后。
 
 实飞有新输出时，本机 IMU 和邻机输入来自本次混控采用的控制快照。`dt` 表示相邻混控输出间隔。无新输出时，`dt` 为 0，表示保持命令并刷新当前测量。
 
@@ -213,6 +212,6 @@ python tools/regression/flight_storage/run.py
 python tools/regression/run_calibration.py
 ```
 
-三个测试分别检查主从控制及线上帧的基线等价性、CSV 与 SD 事务，以及标定任务交接、应变帧和时钟回绕。
+三个测试分别检查主从控制及线上帧的基线等价性、CSV 与 SD 事务，以及标定任务交接和时钟回绕。
 
 修改控制逻辑后完成完整构建，硬件行为变更还需拆桨地面测试及相应飞行记录。历史数值报告及其产物已清理，不代表当前工作区已重新构建或完成板上验证。

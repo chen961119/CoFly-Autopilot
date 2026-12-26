@@ -9,6 +9,8 @@ bool loggerSdReady();
 LoggerStatus loggerStatus();
 void flushLogger();
 unsigned int loggerFileNumber();
+// Nonzero only after an unrecoverable failure of this boot's log.
+uint16_t failedLogNumber();
 // Logger 每 20 ms 采集一份快照供数传、诊断和 Storage 使用。
 struct ControlSample;
 void sampleFlightServices(const ControlSample &mixed);

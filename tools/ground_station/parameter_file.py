@@ -3,7 +3,10 @@ from dataclasses import replace
 import re
 import zlib
 
-from protocol import format_value, parse_integer, validate_edit
+if __package__:
+    from .protocol import format_value, parse_integer, validate_edit
+else:
+    from protocol import format_value, parse_integer, validate_edit
 
 FILE_LIMIT = 103168
 FILE_VERSION = "COFLY_PARAMS"

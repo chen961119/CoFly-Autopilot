@@ -107,7 +107,7 @@ FLASHMEM __attribute__((noinline)) void openHilLog(unsigned node){
   logFile=SD.open(name,FILE_WRITE);if(!logFile){sdReady=false;++errors;return;}
   static DMAMEM char header[HeaderBytes];size_t n=formatHilFlightLog(true,header,sizeof(header));
   if(!n){sdReady=false;++errors;return;}
-  const char*columns=",hil_node,hil_session,hil_step,hil_sim_us,hil_wall_us,hil_local_commit,hil_virtual_permit,hil_physical_output_enabled,hil_acc_valid,hil_strain_valid,hil_airdata_valid,hil_rotate_valid,hil_raw_rc_valid,hil_normalized_rc_valid\n";
+  const char*columns=",hil_node,hil_session,hil_step,hil_sim_us,hil_wall_us,hil_local_commit,hil_virtual_permit,hil_physical_output_enabled,hil_acc_valid,hil_airdata_valid,hil_rotate_valid,hil_raw_rc_valid,hil_normalized_rc_valid\n";
   if(!writeBytes(header,n)||!writeBytes(columns,strlen(columns)))return;
   const uint32_t start=micros();logFile.flush();measureSd(start);lastFlush=millis();
 }
@@ -125,7 +125,7 @@ FLASHMEM __attribute__((noinline)) void hilObserveCommittedStep(uint32_t session
   char*row=rows[tail];size_t n=formatHilFlightLog(false,row,RowBytes);
   if(!n){++errors;return;}
   DecimalBuffer timeUs;
-  const int extra=snprintf(row+n,RowBytes-n,",%u,%lu,%lu,%s,%lu,1,%u,0,0,0,0,0,0,%u\n",nodeId,
+  const int extra=snprintf(row+n,RowBytes-n,",%u,%lu,%lu,%s,%lu,1,%u,0,0,0,0,0,%u\n",nodeId,
     static_cast<unsigned long>(session),static_cast<unsigned long>(step),
     decimal64(uint64_t(step)*HilConfig::StepUs,timeUs),static_cast<unsigned long>(micros()),unsigned(!hilVirtualOutputLocked()),unsigned(nodeId==1));
   if(extra<0||size_t(extra)>=RowBytes-n){++errors;return;}

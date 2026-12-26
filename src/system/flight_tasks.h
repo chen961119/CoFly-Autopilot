@@ -11,7 +11,7 @@ void notifyFlightModeManager();
 
 // Minimum unused stack since boot, in 32-bit words. Read from diagnostics only.
 struct FlightStackMargins {
-  uint32_t storage, parameter, airSensor, rotate, strain, hmi;
+  uint32_t storage, parameter, airSensor, rotate, hmi;
   uint32_t links, imu, control, airspeed, mixer, radio, flightModeManager;
   uint32_t telemetry, logger;
 };

@@ -958,6 +958,11 @@ void pollParameterService() {
 }
 #endif
 
+void discardDiagnosticOutput() {
+  TaskCriticalSection guard;
+  diagnosticCount = 0;
+}
+
 bool takeDiagnosticOutput(char *text, size_t capacity, size_t &length) {
   TaskCriticalSection guard;
   if (!diagnosticCount) return false;

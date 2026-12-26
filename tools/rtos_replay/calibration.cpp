@@ -11,7 +11,6 @@
 #include "sensors/imu_sampling.h"
 #include "sensors/sensor_calibration.h"
 #include "sensors/sensor_processing.h"
-#include "sensors/strain_frame.h"
 #include "system/device_reboot.h"
 #include "system/flight_lock.h"
 #include "system/flight_tasks.h"
@@ -234,24 +233,7 @@ static void checkCalibration() {
   puts("OK SW1 IMU, SW3 rotate and lock, LEDs, OLED progress, save, failure and busy");
 }
 
-static void checkStrain() {
-  StrainFrameDecoder decoder;
-  int32_t values[5]{};
-  uint8_t frame[25] = {1, 3, 20, 0xff, 0xfe, 0xff, 0xff, 0x12, 0x34, 0x56, 0x78};
-  const auto crc = modbusCrc16(frame, 23);
-  frame[23] = crc;
-  frame[24] = crc >> 8;
-  frame[5] ^= 1;
-  for (auto byte : frame) assert(!decoder.push(byte, values));
-  frame[5] ^= 1;
-  for (unsigned i = 0; i < 12; ++i) assert(!decoder.push(frame[i], values));
-  for (unsigned i = 0; i < 24; ++i) assert(!decoder.push(frame[i], values));
-  assert(values[0] == 0 && decoder.push(frame[24], values));
-  assert(values[0] == -2 && values[1] == 0x56781234);
-}
-
 int main() {
   checkCalibration();
-  checkStrain();
-  puts("OK calibration: sensor ownership, lock, save, timeout, fresh pressure; strain CRC and recovery");
+  puts("OK calibration: sensor ownership, lock, save, timeout, fresh pressure");
 }

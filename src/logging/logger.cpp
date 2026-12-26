@@ -53,7 +53,7 @@ namespace
     bool result;
     SemaphoreHandle_t done;
   };
-  constexpr unsigned logDepth = 8;
+  constexpr unsigned logDepth = 16;
   StaticQueue_t logQueueState, requestQueueState;
   alignas(FlightServiceSample) uint8_t logBuffer[logDepth * sizeof(FlightServiceSample)];
   alignas(StorageRequest *) uint8_t requestBuffer[sizeof(StorageRequest *)];
@@ -63,10 +63,29 @@ namespace
   std::atomic<uint32_t> drops{0};
   void writeSample(const FlightServiceSample &sample);
   void stopFailedLog() {
-    status = LoggerStatus::Error;
     ++writeFailures;
-    logFileOpen.store(false);
-    dataFile.close();
+    logFileOpen = false;
+    status = LoggerStatus::Error;
+    if (dataFile.isOpen()) dataFile.close();
+  }
+
+  // Only recover the file created exclusively by this boot. The saved offset
+  // is the end of the last complete row, never a position guessed by scanning.
+  bool reopenLog(uint64_t start, size_t maxTail) {
+    if (dataFile.isOpen()) dataFile.close();
+    if (!dataFile.open(&SD.sdfs, filename_sd, O_RDWR)) return false;
+    const uint64_t size = dataFile.fileSize();
+    if (size < start || size - start > maxTail) return false;
+    if (start && (!dataFile.seekSet(start - 1) || dataFile.read() != '\n')) return false;
+    return dataFile.curPosition() == start;
+  }
+
+  void syncLog() {
+    if (!logFileOpen || dataFile.sync()) return;
+    ++writeFailures;
+    const uint64_t end = dataFile.curPosition();
+    // A sync failure doesn't establish that the row was lost. Never resend it.
+    if (!dataFile.sync() || !reopenLog(end, 0)) stopFailedLog();
   }
 
   void drainLogQueue() {
@@ -156,17 +175,19 @@ void initializeLogger()
     ++writeFailures;
     return;
   }
-  sprintf(filename_sd, "datalog%03d.csv", fileNumber);
-  dataFile = SD.sdfs.open(filename_sd, O_RDWR | O_CREAT | O_EXCL);
-  logFileOpen = static_cast<bool>(dataFile);
-  if (logFileOpen) status = LoggerStatus::Checking;
-  if (!logFileOpen)
-  {
-    status = LoggerStatus::Error;
+  snprintf(filename_sd, sizeof(filename_sd), "datalog%03u.csv", fileNumber);
+  // Never append to a file from another boot, even if directory enumeration failed.
+  constexpr oflag_t createFlags = O_RDWR | O_CREAT | O_EXCL;
+  if (!dataFile.open(&SD.sdfs, filename_sd, createFlags)) {
     ++writeFailures;
-    USBSerial.println("Error opening datalog.csv");
+    if (!dataFile.open(&SD.sdfs, filename_sd, createFlags)) {
+      stopFailedLog();
+      USBSerial.println("Error opening datalog.csv");
+      return;
+    }
   }
-  // delay(10);
+  logFileOpen = true;
+  status = LoggerStatus::Checking;
   USBSerial.print("新建日志文件：");
   USBSerial.println(filename_sd);
 }
@@ -185,12 +206,15 @@ void flushLogger()
     RtosTrace::finish();
 #endif
     drainLogQueue();
-    if (logFileOpen && !dataFile.sync()) stopFailedLog();
+    syncLog();
     return true;
   }, nullptr);
 }
 
 unsigned int loggerFileNumber() { return fileNumber; }
+uint16_t failedLogNumber() {
+  return status.load() == LoggerStatus::Error && filename_sd[0] ? fileNumber : 0;
+}
 
 namespace
 {
@@ -246,7 +270,6 @@ namespace
     LOG_ARRAY(ang_acc);
     LOG_ARRAY(acc);
     LOG_FIELD(airspeed);
-    LOG_ARRAY(strain_value);
     LOG_FIELD(relativeAngle_raw);
     LOG_FIELD(relativeAngle_ready);
     writer.field("rotateSensorValid()", sample.rotateValid);
@@ -360,12 +383,42 @@ namespace
 #undef LOG_FIELD
   }
 
+  bool writeRow() {
+    return dataFile.println(dataString.c_str()) == dataString.length() + 2 && !dataFile.getWriteError();
+  }
+
+  bool readBack(const String &expected) {
+    alignas(4) char buffer[512];
+    size_t offset = 0;
+    while (offset < expected.length()) {
+      const size_t remaining = expected.length() - offset;
+      const size_t count = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+      if (dataFile.read(buffer, count) != static_cast<int>(count) ||
+          memcmp(buffer, expected.c_str() + offset, count) != 0) return false;
+      offset += count;
+    }
+    return dataFile.curPosition() == dataFile.fileSize();
+  }
+
   bool appendCsvLine() {
     const uint64_t start = dataFile.curPosition();
-    if (dataFile.println(dataString.c_str()) == dataString.length() + 2 && !dataFile.getWriteError())
-      return true;
-    // A short write must not leave half a row followed by a valid-looking record.
-    dataFile.truncate(start);
+    if (writeRow()) return true;
+    ++writeFailures;
+    // Only remove bytes belonging to this failed row. Nothing before start
+    // may be modified. Rebuild neither the header nor the sample.
+    const size_t length = dataString.length() + 2;
+    if (reopenLog(start, length)) {
+      if (dataFile.fileSize() == start + length) {
+        // A sticky error may accompany an actually complete row. Keep it once.
+        dataString += "\r\n";
+        if (dataString.length() == length && readBack(dataString)) return true;
+      } else if (dataFile.fileSize() == start || dataFile.truncate(start)) {
+        if (writeRow()) return true;
+        // Best effort to leave a complete CSV even on a second short write.
+        const uint64_t end = dataFile.fileSize();
+        if (end > start && end < start + length) dataFile.truncate(start);
+      }
+    }
     stopFailedLog();
     return false;
   }
@@ -381,22 +434,19 @@ namespace
         dataFile.fileSize() != dataString.length()) return false;
 
     // 读完时文件指针正好在表头末尾，后续直接顺序写数据行。
-    alignas(4) char buffer[512];
-    size_t offset = 0;
-    while (offset < dataString.length()) {
-      const size_t remaining = dataString.length() - offset;
-      const size_t count = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
-      if (dataFile.read(buffer, count) != static_cast<int>(count) ||
-          memcmp(buffer, dataString.c_str() + offset, count) != 0) return false;
-      offset += count;
-    }
-    return dataFile.curPosition() == dataFile.fileSize();
+    return readBack(dataString);
   }
   bool writeLoggerHeader(const FlightServiceSample &sample) {
     if (headerWritten) return true;
     if (!writeAndVerifyHeader(sample)) {
-      stopFailedLog();
-      return false;
+      ++writeFailures;
+      // No data rows exist until the header passes the complete read-back.
+      if (!reopenLog(0, dataString.length()) ||
+          (dataFile.fileSize() && !dataFile.truncate(0)) ||
+          !writeAndVerifyHeader(sample)) {
+        stopFailedLog();
+        return false;
+      }
     }
     status = LoggerStatus::Recording;
     headerWritten = true;
@@ -422,7 +472,6 @@ void captureFlightServices(FlightServiceSample &s, const ControlSample *mixed) {
   memcpy(s.ang_vel_filtered, mixedImu ? mixedImu->ang_vel_filtered : ang_vel_filtered, sizeof(s.ang_vel_filtered));
   memcpy(s.ang_acc, mixedImu ? mixedImu->ang_acc : ang_acc, sizeof(s.ang_acc));
   memcpy(s.acc, mixedImu ? mixedImu->acc : acc, sizeof(s.acc));
-  memcpy(s.strain_value, strain_value, sizeof(s.strain_value));
   memcpy(s.ActuatorOutput, ActuatorOutput, sizeof(s.ActuatorOutput));
   memcpy(s.manual_input, manual_input, sizeof(s.manual_input));
   s.airspeed = airspeed;
@@ -525,7 +574,7 @@ void writeSample(const FlightServiceSample &sample) {
   buildLoggerRecord(sample, false);
   if (!appendCsvLine()) return;
   if (millis() - fileCycle > 2000) {
-    if (!dataFile.sync()) stopFailedLog();
+    syncLog();
     fileCycle = millis();
   }
 }

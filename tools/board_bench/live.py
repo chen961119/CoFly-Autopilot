@@ -129,7 +129,10 @@ class Session:
             return
         elif stamp > self.deadline:
             frame["match"] = "late"
-            self.halt("应答超时")
+            if self.pending[1] == "PING":
+                self.expire_ping(stamp)
+            else:
+                self.halt("应答超时")
             return
         else:
             expected = self.pending[1]
@@ -182,6 +185,11 @@ class Session:
         if kind in ("TIMES", "PING"):
             self.due = self.sent + self.interval
 
+    def expire_ping(self, stamp):
+        self.emit("SYS", stamp, kind="PING_TIMEOUT", id=self.pending[0], reason="PING 请求超时")
+        self.pending = None
+        self.due = stamp
+
     def tick(self, device):
         now = time.monotonic_ns()
         if self.passive:
@@ -203,7 +211,10 @@ class Session:
                 while self.lines.outgoing:
                     self.send(device, self.lines.outgoing.pop(0), now, "REPEAT", self.pending[0])
             if now > self.deadline:
-                self.halt(f"{self.pending[1]} 请求超时")
+                if self.pending[1] == "PING":
+                    self.expire_ping(now)
+                else:
+                    self.halt(f"{self.pending[1]} 请求超时")
             return
         if self.step < len(HANDSHAKE):
             if not self.step and now < self.due:
@@ -236,7 +247,8 @@ class Session:
             payload = self.lines.outgoing.pop()
         if self.send(device, payload, now, kind, request):
             self.sent, self.pending = now, (request, kind)
-            self.deadline = now + (8 if kind in ("CAPS", "READ") else 3)*SECOND
+            timeout = 8 if kind in ("CAPS", "READ") else 1.5 if kind == "PING" else 3
+            self.deadline = now + int(timeout * SECOND)
 
     def send(self, device, payload, now, kind, request):
         try:

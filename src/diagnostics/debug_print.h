@@ -15,14 +15,13 @@ int32_t &accelDebugSetting();
 int32_t &attitudeDebugSetting();
 int32_t &quaternionDebugSetting();
 
-// enabled=1 时以 10 Hz 打印最终物理 PWM，其他值不打印。
+// Telemetry 统一每 100 ms 调用 runDebugPrints。各项仅在 enabled=1 时尝试入队。
+// 最终物理 PWM。
 void printActuatorOutput(int enabled = 0);
-// enabled=1 时以 10 Hz 打印 initializeInitialControlMode 涉及变量的当前值。
+// initializeInitialControlMode 涉及变量的当前值。
 void printControlMode(int enabled = 0);
-// enabled=1 时以独立的 10 Hz 节流打印本机空速（m/s）。
+// 本机空速（m/s）。
 void printAirspeed(int enabled = 0);
-
-// USB 非阻塞诊断输出；默认关闭，仅 enabled=1 时按各自 10 Hz 节流打印。
 void printRadioData(int enabled = 0);
 void printDesiredState(int enabled = 0);
 void printConfigurationData(int enabled = 0);

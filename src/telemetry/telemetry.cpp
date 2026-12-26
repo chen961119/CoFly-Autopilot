@@ -10,6 +10,7 @@
 #include "system/flight_tasks.h"
 #include "system/frame_rx.h"
 #include "logging/flight_storage.h"
+#include "logging/logger.h"
 #include "telemetry/parameter_channel.h"
 #include <stdio.h>
 #include <initializer_list>
@@ -77,7 +78,7 @@ public:
       : port(port), channel(channel), usb(usb) {}
 
   void poll(uint32_t session, bool ready, uint32_t now);
-  void diagnostic(const char *text, size_t length);
+  void serviceUsbDiagnostics(uint32_t now);
   uint32_t delayMs(uint32_t now) const;
 
 private:
@@ -97,8 +98,9 @@ private:
   const char *tx = nullptr;
   size_t length = 0, offset = 0;
   ParameterChannel *borrowed = nullptr;
-  bool idle = false;
   Schedule heartbeat, data, config, quality;
+  bool logErrorSent = false;
+  uint32_t lastLogError = 0;
   uint32_t sequence = 0, skipped = 0, stalls = 0, lastProgress = 0, slowUntil = 0;
   bool congested = false, stalled = false;
   bool readingList = false, lowBandwidth = false;
@@ -266,6 +268,25 @@ void Link::selectFrame(uint32_t now) {
     return;
   }
 
+  // Repeat terminal errors for late connections and lossy radio links.
+  // These are notifications, independent of periodic stream sequence numbers.
+  const uint16_t failed = failedLogNumber();
+  if (failed && (!logErrorSent || now - lastLogError >= 5000)) {
+    const uint8_t node = aircraftConfigurationValid() ? aircraftId() : 0;
+    if (usb) {
+      snprintf(frame, sizeof(frame), "@COFLY\t0\tLOG_ERROR\t%u\t%u\n",
+               unsigned(node), unsigned(failed));
+      start(frame, strlen(frame));
+    } else {
+      X6::Writer w(frame, sizeof(frame), X6::LogError, 0);
+      w.byte(node);
+      w.put16(failed);
+      start(frame, w.finish());
+    }
+    logErrorSent = true;
+    lastLogError = now;
+    return;
+  }
   if (!usb) return selectRadio(now,reply);
   const uint32_t configPeriod = congested ? 1000 : 500;
   if (heartbeat.due(now, 1000, skipped)) {
@@ -325,6 +346,7 @@ void Link::send(uint32_t now) {
             updateBandwidth(now);
           }
           releaseReply(*borrowed);
+          borrowed = nullptr;
         }
       }
       return;
@@ -338,17 +360,18 @@ void Link::send(uint32_t now) {
 }
 
 void Link::poll(uint32_t session, bool ready, uint32_t now) {
-  idle = false;
   if (session != epoch) {
     // Retain a complete line waiting for its mailbox. Only TX belongs to the old port.
     tx = nullptr;
     borrowed = nullptr;
     congested = stalled = readingList = lowBandwidth = false;
     pingId = sequence = skipped = stalls = 0;
+    logErrorSent = false;
     epoch = session;
     channel.epoch.store(epoch);
     notifyParameterTask();
     if (usb) {
+      discardDiagnosticOutput();
       usbFiles.epoch.store(epoch);
       wakeStorage();
     }
@@ -373,7 +396,6 @@ void Link::poll(uint32_t session, bool ready, uint32_t now) {
   if (!tx) {
     lastProgress = now;
     selectFrame(now);
-    idle = !tx;
   }
   send(now);
 }
@@ -396,12 +418,22 @@ uint32_t Link::delayMs(uint32_t now) const {
   return wait;
 }
 
-void Link::diagnostic(const char *text, size_t size) {
-  if (!idle || complete || used || overflow || pingId || congested ||
-      channel.replySize.load() || channel.commandReady.load() || FrameRx::hasLine(usb)) return;
-  memcpy(frame, text, size);
-  start(frame, size);
-  lastProgress = millis();
+void Link::serviceUsbDiagnostics(uint32_t now) {
+  // Never replay stale diagnostics across sessions, congestion or command traffic.
+  if (!usbOnline || congested || complete || used || overflow || pingId || borrowed ||
+      channel.replySize.load() || channel.commandReady.load() || FrameRx::hasLine(usb) ||
+      usbFiles.replySize.load() || usbFiles.commandReady.load()) {
+    discardDiagnosticOutput();
+    return;
+  }
+  // A periodic USB frame can span several writes. Keep the diagnostic queued
+  // until the frame is complete and no protocol message is due.
+  if (tx || delayMs(now) == 0) return;
+  size_t size;
+  if (takeDiagnosticOutput(frame, sizeof(frame), size)) {
+    start(frame, size);
+    lastProgress = now;
+  }
 }
 } // namespace
 
@@ -430,10 +462,6 @@ void telemetry() {
                      usbFiles.replySize.load());
     return;
   }
-  char diagnostic[ParameterChannel::capacity];
-  size_t length;
-  if (!deviceRebootPending() && takeDiagnosticOutput(diagnostic, sizeof(diagnostic), length)) {
-    usbLink.diagnostic(diagnostic, length);
-  }
+  usbLink.serviceUsbDiagnostics(now);
 }
 #endif

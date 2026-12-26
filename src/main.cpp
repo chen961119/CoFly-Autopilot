@@ -77,9 +77,9 @@ static_assert(airSensorPeriod * 1000u == AirspeedSamplePeriodUs, "Air sensor per
 DMAMEM StackType_t parameterStack[3072], loggerStack[1024], telemetryStack[2048];
 StaticTask_t loggerTcb, parameterTcb, telemetryTcb;
 TaskHandle_t loggerHandle, parameterHandle, telemetryHandle;
-DMAMEM StackType_t airSensorStack[1024], rotateStack[768], strainStack[768], hmiStack[1536];
-StaticTask_t airSensorTcb, rotateTcb, strainTcb;
-TaskHandle_t airSensorHandle, rotateHandle, strainHandle;
+DMAMEM StackType_t airSensorStack[1024], rotateStack[768], hmiStack[1536];
+StaticTask_t airSensorTcb, rotateTcb;
+TaskHandle_t airSensorHandle, rotateHandle;
 StaticSemaphore_t wire1MutexStorage;
 SemaphoreHandle_t wire1Mutex;
 // Mixer 在两次等待之间不阻塞。低优先级 Logger 和 HMI 在临界区读取已输出的这一拍。
@@ -317,14 +317,6 @@ void rotateTask(void *) {
   }
 }
 
-void strainTask(void *) {
-  TickType_t release = xTaskGetTickCount();
-  for (;;) {
-    Strain_read_all(); // 10 Hz 发请求，每 2 ms 处理已到达的应答字节。
-    waitForPeriod(release, pdMS_TO_TICKS(2));
-  }
-}
-
 // 模式灯不依赖 OLED 初始化结果、刷新频率或 Wire1 总线锁。
 void hmiTask(void *) {
   initializeFlightModeIndicators();
@@ -446,7 +438,6 @@ void startupTask(void *) {
   initializeFirmwareDebug();
   beginTelemetryLink();
   beginInteraircraftLinks();
-  beginStrainSensorLink();
 
   initializeHumanInterface();
   // Wait for the same storage owner used in flight, including boot migrations.
@@ -500,7 +491,7 @@ void startupTask(void *) {
   // Startup outranks every worker until it deletes itself. Keep scheduling enabled.
   airQueue = xQueueCreateStatic(1, sizeof(AirspeedSample), airStorage, &airControl);
   hmiHandle = xTaskCreateStatic(hmiTask, "HMI",
-      sizeof(hmiStack) / sizeof(hmiStack[0]), nullptr, 3, hmiStack, &hmiTcb);
+      sizeof(hmiStack) / sizeof(hmiStack[0]), nullptr, 2, hmiStack, &hmiTcb);
 #if COFLY_BUILD_HIL
   done = xEventGroupCreateStatic(&doneStorage);
   const TaskHandle_t session = xTaskCreateStatic(runSession, "HIL", 6144, nullptr, 3, sessionStack, &sessionTcb);
@@ -513,12 +504,10 @@ void startupTask(void *) {
   if (sensors.rotate)
     rotateHandle = xTaskCreateStatic(rotateTask, "Rotate",
         768, nullptr, sensorPriority, rotateStack, &rotateTcb);
-  strainHandle = xTaskCreateStatic(strainTask, "Strain",
-      768, nullptr, sensorPriority, strainStack, &strainTcb);
   loggerHandle = xTaskCreateStatic(loggerTask, "Logger",
       1024, nullptr, 3, loggerStack, &loggerTcb);
   const bool servicesReady = parameterHandle && telemetryHandle && loggerHandle &&
-      (!sensors.rotate || rotateHandle) && strainHandle;
+      (!sensors.rotate || rotateHandle);
 #endif
   // HIL selects the board role at session start, after the workers are created.
   const bool needsRadio = COFLY_BUILD_HIL || aircraftId() == 1;
@@ -626,7 +615,6 @@ FlightStackMargins flightStackMargins() {
     uxTaskGetStackHighWaterMark(parameterHandle),
     airSensorHandle ? uxTaskGetStackHighWaterMark(airSensorHandle) : 0u,
     rotateHandle ? uxTaskGetStackHighWaterMark(rotateHandle) : 0u,
-    uxTaskGetStackHighWaterMark(strainHandle),
     uxTaskGetStackHighWaterMark(hmiHandle),
     uxTaskGetStackHighWaterMark(linksHandle),
     uxTaskGetStackHighWaterMark(imuHandle),

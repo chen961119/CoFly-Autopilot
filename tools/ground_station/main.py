@@ -65,6 +65,8 @@ class GroundStation(ParameterConsole):
         self.pages = {}
         self.nav = {}
         self.caps = {}
+        self.log_error = None
+        self.last_heartbeat_ms = None
         self.terminal_filter = AutomaticQueryFilter()
         self.gcs_pending = None
         self.deferred_action = None
@@ -776,6 +778,12 @@ class GroundStation(ParameterConsole):
             values = decode_fields(kind, fields)
             if "seq" not in values or not self.monitor.accept(kind, values, now):
                 return
+            if kind == "HEARTBEAT":
+                stamp = values["ms"]
+                if (self.last_heartbeat_ms is not None and
+                        (stamp - self.last_heartbeat_ms) % 2**32 >= 2**31):
+                    self.log_error = None
+                self.last_heartbeat_ms = stamp
             if kind in ("DATA", "CONFIG"):
                 self._apply_sample(kind, values)
                 if kind == "DATA":
@@ -821,6 +829,22 @@ class GroundStation(ParameterConsole):
 
     def _handle_reply(self, reply):
         request_id, kind, fields = reply
+        if not self.hitl and request_id == 0 and kind == "LOG_ERROR":
+            if len(fields) != 2 or not all(1 <= len(s) <= 3 and s.isascii() and s.isdigit()
+                                           for s in fields):
+                return
+            node, number = map(int, fields)
+            if node > 7 or not 1 <= number <= 999 or self.log_error == (node, number):
+                return
+            self.log_error = (node, number)
+            aircraft = f"{chr(64+node)} 机" if node else "当前飞控"
+            message = (f"{aircraft}的飞行日志已停止记录。\n\n"
+                       f"datalog{number:03d}.csv 写入失败，重试后仍无法继续记录。\n"
+                       "请在断电后检查 SD 卡和剩余空间。")
+            self._link_event("log_error", message)
+            # Let the serial poll complete and schedule its next iteration first.
+            self.root.after_idle(lambda: messagebox.showerror("SD 卡日志记录失败", message, parent=self.root))
+            return
         if not self.hitl and request_id == 0 and kind in STREAM_KINDS:
             self._receive_stream(kind, fields)
             return
@@ -1192,6 +1216,8 @@ class GroundStation(ParameterConsole):
         self.last_data = self.last_configuration = 0
 
     def disconnect(self):
+        self.log_error = None
+        self.last_heartbeat_ms = None
         if self.connected or self.reconnecting:
             self._link_event("disconnected")
         self._reset_transactions()

@@ -8,7 +8,6 @@ struct FlightServiceSample {
   unsigned long current_time, sampledMs;
   float dt, quat[4], att[3], ang_vel[3], ang_vel_filtered[3], ang_acc[3], acc[3];
   float airspeed, relativeAngle_raw, relativeAngle_ready;
-  int32_t strain_value[5];
   bool rotateValid, locked, radioValid, leftFresh, rightFresh;
   AirspeedDiagnostics airspeedStatus;
   int radioRaw[8];

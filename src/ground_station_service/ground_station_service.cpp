@@ -190,13 +190,12 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
     const auto links = lastLinkReceiveTimes();
     const auto imu = imuPipelineStats();
     const int written = snprintf(response, capacity,
-      "@COFLY\t%lu\tTIMES\tms=%lu\tairspeed_ms=%lu\trotate_ms=%lu\tstrain_ms=%lu"
+      "@COFLY\t%lu\tTIMES\tms=%lu\tairspeed_ms=%lu\trotate_ms=%lu"
       "\tleft_ms=%lu\tright_ms=%lu\tparent_ms=%lu\tsbus_lost_frames=%lu"
       "\tgyro_ms=%lu\taccel_ms=%lu\tairspeed_rx_ms=%lu\tpressure_ms=%lu"
       "\tairspeed_zeroed=%d\timu_calibrated=%d\tmt_zero=%.9g\n",
       static_cast<unsigned long>(id), static_cast<unsigned long>(millis()),
       static_cast<unsigned long>(aux.airspeedMs), static_cast<unsigned long>(aux.rotateMs),
-      static_cast<unsigned long>(aux.strainMs),
       static_cast<unsigned long>(links.leftMs), static_cast<unsigned long>(links.rightMs),
       static_cast<unsigned long>(links.parentMs), static_cast<unsigned long>(sbusLostFrameCount()),
       static_cast<unsigned long>(imu.gyroMs), static_cast<unsigned long>(imu.accelMs),

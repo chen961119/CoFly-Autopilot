@@ -144,7 +144,7 @@ USB 的 CAPS/DATA 返回 TSV 的 `key=value` 字段，定义见 `station_protoco
 | 字段 | 含义 |
 | --- | --- |
 | `ms` | 处理查询时的本机时间 |
-| `airspeed_ms`、`rotate_ms`、`strain_ms` | 已校零的有效空速、转角、通过 CRC 的应变帧的最后有效时间 |
+| `airspeed_ms`、`rotate_ms` | 已校零的有效空速、转角的最后有效时间 |
 | `gyro_ms`、`accel_ms` | 陀螺仪和加速度计最近读到非空 FIFO 的时间 |
 | `airspeed_rx_ms`、`pressure_ms` | 空速计最近响应和最近完整新压力样本的时间，均不要求已校零 |
 | `imu_calibrated`、`airspeed_zeroed` | 飞控校验后的陀螺仪/加速度计校准标记和本次上电的空速校零标记 |

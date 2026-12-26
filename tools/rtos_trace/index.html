@@ -14,12 +14,18 @@ button,select,.open{border:1px solid #cfdae3;background:white;color:#1e384c;font
 #alert{color:#933911;background:#fff0df;border-radius:6px;padding:9px 13px;margin-top:10px}#alert:empty{display:none}
 nav{padding:14px 16px;border-bottom:1px solid #e2e9ef}.push{margin-left:auto}#position{font:600 14px Consolas,monospace;color:#006864;min-width:94px}
 #scrub{display:block;width:100%;accent-color:#007e75;margin:0}#scroller{padding:10px 16px;background:#f8fafb}
-#canvasBox{position:relative;max-height:65vh;overflow:auto}canvas{display:block;cursor:crosshair;touch-action:none;width:100%}
+#canvasBox{position:relative;max-height:72vh;overflow:auto}canvas{display:block;cursor:crosshair;touch-action:none;width:100%}
 .keys{font-size:12px;color:#476078;gap:17px;padding:12px 18px;border-top:1px solid #e4ebef}.keys b{display:inline-block;width:12px;height:10px;margin-right:5px;border-radius:2px;vertical-align:middle}
 #detail{display:grid;grid-template-columns:1.4fr repeat(5,1fr);padding:17px 22px;gap:10px;align-items:center}
 #detail span{color:#657587;font-size:12px}#detail strong{display:block;margin-top:4px;font:600 16px "Segoe UI",sans-serif;overflow-wrap:anywhere}
 #detail strong:first-child{color:#006864}#info{padding:12px 19px;background:#f8fafb;font-size:13px;color:#455965;border-top:1px solid #e4ebef}
 #hint{color:#577087;font-size:12px;margin-left:auto}#tooltip{display:none;position:fixed;z-index:4;background:#132f43;color:#fff;font-size:12px;border-radius:6px;padding:8px 12px;white-space:pre;pointer-events:none;line-height:1.65}
+#marks{margin-top:14px;font-size:13px;color:#465e73}#marks:empty,#role:empty{display:none}
+#marks button{padding:5px 11px}#marks button[aria-pressed=true]{background:#deefec;border-color:#73b7af;color:#005d5b}
+#role{padding:10px 19px;background:#edf7f6;color:#145750}
+details{margin-top:12px;padding:10px 16px;border:1px solid #d8e2e9;border-radius:10px;background:white}
+summary{font-weight:600;color:#006e6c;cursor:pointer}details ol{padding-left:22px;line-height:1.8}details p{margin:6px 0}
+#tooltip{max-width:min(460px,90vw);white-space:pre-wrap}
 @media(max-width:900px){#detail{grid-template-columns:repeat(3,1fr)}.push{margin-left:0}#hint{display:none}header{gap:16px}main{padding:14px}.keys{gap:8px}}
 </style>
 <main>
@@ -29,21 +35,34 @@ nav{padding:14px 16px;border-bottom:1px solid #e2e9ef}.push{margin-left:auto}#po
 </header>
 <div class="row" id="summary"><div><span class="badge" id="source"></span><span id="status"></span></div><small id="window"></small></div>
 <div id="alert" role="alert"></div>
+<details>
+<summary>读图指南 · 怎样检查一轮控制</summary>
+<ol>
+<li>先核对文件名、丢失数和结束标记。全程用于看启动、长时间停顿和粉红缺口。浅绿仅表示一个像素中出现了活动，放大后再判断是否连续运行。</li>
+<li>点 20 ms 看 IMU 是否大约每 2 ms 就绪一次，Logger 是否大约每 20 ms 就绪一次。点 2 ms 看一轮，滚轮继续放大，横拖平移。窗口宽度不会改变实际数据。</li>
+<li>看 IMU、Control、Mixer 三行。黄色起点表示就绪或切出后仍就绪，深绿表示在运行。点绿色或黄色看整次激活。总耗时等于首次等待、累计运行、切片间等待三者之和。多段运行可能由抢占或主动让出造成。</li>
+<li>红线是当前时刻，深色框是所选激活。上一次和下一次切入跨线程查找。回放和滑块移动红线，底部保留所选事件。0.001× 下，图中 2 ms 约用 2 秒播放。点线程名可看任务职责和生命周期。</li>
+<li>自动定位只看完整激活。若记录到 Startup 删除，最长等待和总耗时从删除后统计。控制候选要求 Control 和 Mixer 各自唯一地在上游首次切入至结束间就绪。时间关系不能证明通知来源。模式书签来自外部实测记录。</li>
+</ol>
+<p>优先级数字越大越优先，显示创建时的值。深绿时长含期间中断，空白常表示等待通知或下次周期。结合漏周期、FIFO 复位和日志丢样计数核对异常。CSV 按线程分组，统计时排除 complete=0 及缺口。</p>
+</details>
+<div class="controls" id="marks" aria-label="跳转到记录片段"></div>
 <section class="panel">
 <nav>
 <button id="play">▶ 回放</button><button id="prev" title="上一个切入">上一次切入</button><button id="next" title="下一个切入">下一次切入</button>
-<select id="speed" aria-label="回放速度"><option value=".0001">0.0001×</option><option value=".001" selected>0.001×</option><option value=".01">0.01×</option><option value=".1">0.1×</option><option value="1">1×</option></select>
+<select id="speed" aria-label="回放速度" title="0.001× 时，2 ms 的调度过程约用 2 秒回放"><option value=".0001">0.0001×</option><option value=".001" selected>0.001×</option><option value=".01">0.01×</option><option value=".1">0.1×</option><option value="1">1×</option></select>
 <span id="position"></span><span id="current" class="badge"></span>
 <button class="push" id="zoomOut" title="缩小">−</button><button id="zoomIn" title="放大">＋</button>
-<button data-span="2000">2 ms</button><button data-span="20000">20 ms</button><button id="all">全程</button>
+<button data-span="2000" title="显示约一个 IMU 周期">2 ms</button><button data-span="20000" title="显示约十个 IMU 周期">20 ms</button><button id="all">全程</button>
 </nav>
 <div id="scroller"><input type="range" aria-label="全程时间位置" min="0" max="1000000" step="1" value="0" id="scrub"></div>
 <div id="canvasBox"><canvas id="canvas"></canvas></div>
-<div class="keys"><span><b style="background:#07867c"></b>运行</span><span><b style="background:#e9b451"></b>就绪等待</span><span style="color:#2677c1">◆ 创建</span><span style="color:#c44946">× 删除</span><span><b style="background:#ffc9c6"></b>数据缺口</span><span id="hint">滚轮缩放 · 拖动平移 · 点击线程名看生命周期，点击切片看激活详情</span></div>
+<div class="keys"><span><b style="background:#07867c"></b>运行</span><span><b style="background:#e9b451"></b>就绪等待</span><span><b style="background:#68aca8"></b>缩略活动</span><span style="color:#2677c1">◆ 创建</span><span style="color:#c44946">× 删除</span><span><b style="background:#ffc9c6"></b>数据缺口</span><span id="hint">滚轮缩放 · 拖动平移 · 点击线程名看职责，点击切片看激活详情</span></div>
 </section>
-<section class="panel"><div id="detail"></div><div id="info"></div></section>
+<section class="panel"><div id="role"></div><div id="detail"></div><div id="info"></div></section>
 <div class="sub">支持拖入 traceNNN.bin，数据仅在本机处理。时间相对首个事件。运行时长按调度切片相加，包含切片内的中断时间。就绪等待包含首次运行前及被切出后的等待。</div>
 <div id="tooltip"></div>
 </main>
+<!-- embedded-recording -->
 <script src="trace.js"></script><script src="viewer.js"></script>
 </html>

@@ -7,7 +7,6 @@
 #include "sensors/sensor_calibration.h"
 #include "sensors/imu_internal.h"
 #include "sensors/imu_sampling.h"
-#include "sensors/strain_frame.h"
 #include "config/flight_config.h"
 #include "system/flight_clock.h"
 #if defined(COFLY_BUILD_SIL)
@@ -16,7 +15,6 @@ CalibrationAccGyroData calAccGyroData;
 namespace { CalibrationAccGyroData appliedImuCalibration; }
 int32_t imuCalibrationValidParameter = 0, imuCalibrationModelParameter = Imu::calibrationModel;
 int32_t imuCalibrationChecksumParameter = 0;
-int32_t strain_value[5] = {};
 float imuAccel[3];
 float imuGyro[3];
 float airspeed;
@@ -30,9 +28,6 @@ float relativeAngle_raw, relativeAngle_ready, relativeAngle_offset;
 #include <cmath>
 #include <cstring>
 #include <Wire.h>
-
-// 以 115200 波特率启动应变传感器所用的 StrainSensorSerial。
-void beginStrainSensorLink() { StrainSensorSerial.begin(115200); }
 
 // 在启动阶段反复读取 IMU 并迭代姿态滤波器，使姿态估计预热。
 // 使用当前驱动的陀螺仪更新频率。
@@ -49,7 +44,6 @@ CalibrationAccGyroData calAccGyroData;
 namespace { CalibrationAccGyroData appliedImuCalibration; }
 int32_t imuCalibrationValidParameter = 0, imuCalibrationModelParameter = Imu::calibrationModel;
 int32_t imuCalibrationChecksumParameter = 0;
-int32_t strain_value[5] = {};
 float imuAccel[3];
 float imuGyro[3];
 float airspeed;
@@ -60,7 +54,6 @@ struct AuxiliarySample {
   AuxiliarySampleTimes lastValid;
   float airspeed = 0, angleDegrees = 0;
   bool angleOk = false;
-  int32_t strain[5]{};
   AirspeedDiagnostics diagnostic{};
 };
 AuxiliarySample published, active;
@@ -69,50 +62,6 @@ bool finiteReading(float value) {
   memcpy(&bits, &value, sizeof(bits));
   return (bits & 0x7f800000u) != 0x7f800000u;
 }
-unsigned long last_read_Strain_Time = 0;
-unsigned int read_Strain_freq = 10; // 读取应变数据频率
-}
-
-// 发送功能码 0x03 的寄存器读取请求。
-// 构造应变传感器的 8 字节 Modbus 读取请求并写入 StrainSensorSerial。
-// addr 为设备地址，fcode 为功能码，reg 为起始寄存器，num 为寄存器数量。
-void sendStrainCommand(uint8_t addr, uint16_t fcode, uint16_t reg,
-                       uint16_t num) {
-
-  uint8_t frame[8];
-
-  frame[0] = addr;
-  frame[1] = fcode;
-  frame[2] = reg >> 8;
-  frame[3] = reg & 0xFF;
-  frame[4] = num >> 8;
-  frame[5] = num & 0xFF;
-
-  uint16_t crc = modbusCrc16(frame, 6);
-
-  frame[6] = crc & 0xFF; // CRC低位
-  frame[7] = crc >> 8;   // CRC高位
-
-  // USBSerial.write(frame, 8);
-  StrainSensorSerial.write(frame, 8);
-}
-
-// 按设定频率请求 10 个寄存器，并在收到足够长的响应时更新五路应变值。
-void Strain_read_all() {
-  static StrainFrameDecoder decoder;
-  const uint32_t now = micros();
-  if (now - last_read_Strain_Time >= 1000000u / read_Strain_freq) {
-    last_read_Strain_Time = now;
-    sendStrainCommand(1, 0x03, 0x0000, 10);
-  }
-  for (unsigned budget = 64; budget && StrainSensorSerial.available(); --budget) {
-    int32_t values[5];
-    if (decoder.push(static_cast<uint8_t>(StrainSensorSerial.read()), values)) {
-      TaskCriticalSection guard;
-      memcpy(published.strain, values, sizeof(values));
-      published.lastValid.strainMs = millis();
-    }
-  }
 }
 
 float relativeAngle_raw, relativeAngle_ready, relativeAngle_offset;
@@ -272,7 +221,6 @@ void latchAuxiliarySensors() {
     active = published;
   }
   airspeed = active.airspeed;
-  memcpy(strain_value, active.strain, sizeof(strain_value));
   if (active.angleOk) {
     relativeAngle_raw = Units::toRadians(active.angleDegrees);
     relativeAngle_ready = Units::toRadians(MT6701::relativeAngle(active.angleDegrees, relativeAngle_offset));

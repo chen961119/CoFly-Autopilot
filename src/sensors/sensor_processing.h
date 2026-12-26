@@ -16,13 +16,6 @@ extern int32_t imuCalibrationValidParameter, imuCalibrationModelParameter;
 extern int32_t imuCalibrationChecksumParameter;
 // 持久化标定参数保持度制；不是运行时物理状态。
 extern float relativeAngle_offset;
-// 五路应变原始测量值，顺序与传感器报文通道 1～5 一致。
-extern int32_t strain_value[5];
-
-void sendStrainCommand(uint8_t addr, uint16_t fcode, uint16_t reg,
-                       uint16_t num);
-// 传感器读取函数更新下方共享的测量值，调用方不持有硬件接口。
-void Strain_read_all();
 
 // MT6701 原始绝对角和归零后的相对角，均为 rad。
 extern float relativeAngle_raw, relativeAngle_ready;
@@ -38,7 +31,7 @@ struct AirspeedDiagnostics {
 AirspeedDiagnostics airspeedDiagnostics();
 // Local millis() of the last successful measurement. Diagnostic data only.
 struct AuxiliarySampleTimes {
-  uint32_t airspeedMs = 0, rotateMs = 0, strainMs = 0;
+  uint32_t airspeedMs = 0, rotateMs = 0;
   // Pressure can be present before a zero exists. Never infer wiring from speed.
   uint32_t airspeedRxMs = 0, pressureMs = 0;
   bool airspeedZeroed = false;
@@ -57,7 +50,6 @@ void updateSensorMeasurements(bool reset = false);
 // 直接读取一组样本用于预热，运行中由 IMU 任务按批次处理。
 void updateInertialSensors();
 
-void beginStrainSensorLink();
 void loadImuCalibration();
 bool imuCalibrationValid();
 void initializeInitialAttitude();

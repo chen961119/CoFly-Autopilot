@@ -178,6 +178,11 @@ class RadioLink:
         elif kind == x.STORAGE:
             medium, saved = struct.unpack("<BB", body)
             label, values = "STORAGE", [("SD","EEPROM")[medium], ("FAILED","SAVED")[saved]]
+        elif kind == x.LOG_ERROR:
+            node, number = struct.unpack("<BH", body)
+            if ident or node > 7 or not 1 <= number <= 999:
+                raise ValueError("日志告警字段无效")
+            label, values = "LOG_ERROR", [str(node), str(number)]
         elif kind == x.ACK:
             if ident not in self.writes:
                 return []
