@@ -1,11 +1,14 @@
 #include "math/units.h"
+#include "telemetry/x6_wire.h"
 #include "logging/flight_service_sample.h"
+#include "logging/parameter_storage.h"
 #include "control/control_modes.h"
 #include "config/aircraft_config.h"
 #include "ground_station_service/ground_station_service.h"
 #include "sensors/filters.h"
 #include "sensors/imu_config.h"
 #include "system/flight_lock.h"
+#include "system/flight_tasks.h"
 #include "system/device_reboot.h"
 #include "sensors/sensor_processing.h"
 #include "sensors/sensor_calibration.h"
@@ -68,6 +71,44 @@ void calibrationReply(uint32_t id, const char *kind, char *response, size_t capa
 // [HIL OBS 2026-10-28 v1.0] 低频地面站格式化放Flash，普通实飞内存布局不变。
 FLASHMEM __attribute__((noinline))
 #endif
+#if !COFLY_BUILD_HIL
+size_t x6GroundSample(bool config, bool requested, uint32_t id, char *dst, size_t size) {
+  FlightServiceSample s;
+  copyFlightServiceSample(s);
+  if (!config) {
+    X6::Writer w(dst, size, requested ? X6::DataReply : X6::Data, id);
+    w.put32(s.sampledMs);
+    for (float v : s.att) w.real(Units::toDegrees(v));
+    for (float v : s.ang_vel) w.real(Units::toDegrees(v));
+    for (float v : s.acc) w.real(Units::gravityUnits(v));
+    w.real(s.airspeed);
+    for (int v : s.radioRaw) w.put16(v);
+    w.byte(s.currentFlightMode == MANUAL_MODE ? 0 : 1);
+    w.byte(s.locked | (s.radioValid << 1) | (bool(RadioTuning::readStatus().sdSave) << 2) |
+           (s.airspeedStatus.readOk << 3));
+    return w.finish();
+  }
+  const int local = aircraftConfigurationValid() ? aircraftId() : 0;
+  X6::Writer w(dst, size, requested ? X6::ConfigReply : X6::Config, id);
+  w.put32(s.sampledMs);
+  w.byte(aircraftCount());
+  w.byte(local);
+  w.byte((local != 0) | (s.leftFresh << 1) | (s.rightFresh << 2));
+  uint8_t valid = 0;
+  float roll[7]{}, pitch[7]{};
+  for (int i=0; i<aircraftCount(); ++i)
+    if (i+1 != local && readGroundAircraftAttitude(s,i+1,roll[i],pitch[i])) valid |= 1u << i;
+  w.byte(valid);
+  // Only downstream aircraft have slots. A ground station on B never receives A.
+  for (int i=1; i<aircraftCount(); ++i) {
+    if (local>1 && (i+1 <= local || (i+1)%2 != local%2)) continue;
+    w.real(roll[i]);
+    w.real(pitch[i]);
+  }
+  return w.finish();
+}
+#endif
+
 void handleGroundStationCommand(char *line, char *response, size_t capacity) {
   char *tokens[20], *save;
   size_t count = 0;
@@ -92,7 +133,8 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
                static_cast<unsigned long>(id), code);
     else
       snprintf(response, capacity, "@COFLY\t%lu\tRC_MAP\tstatus=%s\n", static_cast<unsigned long>(id),
-               ParameterSD::saveEnabled ? "SAVED" : "RAM_ONLY");
+               !ParameterSD::saveEnabled ? "RAM_ONLY" :
+               ParameterStore::dirty(ParameterStorage::SD) ? "PENDING" : "SAVED");
     return;
   }
   if (!strcmp(tokens[1], "RC_SAVE") && count == 19) {
@@ -123,11 +165,6 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
   }
 #endif
   if (!strcmp(tokens[1], "CAPS") && count == 3) {
-#if defined USE_BAROMETER
-    const char *barometer = barometerAvailable() ? "SAMPLED_2HZ" : "OFFLINE";
-#else
-    const char *barometer = "DISABLED";
-#endif
 #if defined USE_SBUS_RX
     const char *radio = "SBUS";
 #elif defined USE_PPM_RX
@@ -143,22 +180,28 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
     const char *stream = "\tstream=1";
 #endif
     snprintf(response, capacity,
-      "@COFLY\t%lu\tCAPS\tversion=1\timu=%s\timu_sampled=1\tairspeed=MS4525\trotate=MT6701\tbarometer=%s\tradio=%s\tcalibration=SUPPORTED\tsensor_setting=STUB\tflight_modes=REMOVED\treboot=SUPPORTED\tradio_calibration=SUPPORTED\trc_map=3\tparam_reset_sd=1\tsd_files=USB_V1\tsd_block=4096%s\n",
-      static_cast<unsigned long>(id), Imu::name, barometer, radio, stream);
+      "@COFLY\t%lu\tCAPS\tversion=1\timu=%s\timu_sampled=1\tairspeed=MS4525\trotate=MT6701\tradio=%s\tcalibration=SUPPORTED\tsensor_setting=STUB\tflight_modes=REMOVED\treboot=SUPPORTED\tradio_calibration=SUPPORTED\trc_map=3\tparam_reset_sd=1\tsd_files=USB_V1\tsd_block=4096%s\n",
+      static_cast<unsigned long>(id), Imu::name, radio, stream);
     return;
   }
   if (!strcmp(tokens[1], "TIMES") && count == 3) {
     // Read diagnostics on demand. Keep the periodic DATA and CONFIG frames unchanged.
     const auto aux = lastAuxiliarySampleTimes();
     const auto links = lastLinkReceiveTimes();
+    const auto imu = imuPipelineStats();
     const int written = snprintf(response, capacity,
-      "@COFLY\t%lu\tTIMES\tms=%lu\tairspeed_ms=%lu\trotate_ms=%lu\tstrain_ms=%lu\tbarometer_ms=%lu"
-      "\tleft_ms=%lu\tright_ms=%lu\tparent_ms=%lu\tsbus_lost_frames=%lu\n",
+      "@COFLY\t%lu\tTIMES\tms=%lu\tairspeed_ms=%lu\trotate_ms=%lu\tstrain_ms=%lu"
+      "\tleft_ms=%lu\tright_ms=%lu\tparent_ms=%lu\tsbus_lost_frames=%lu"
+      "\tgyro_ms=%lu\taccel_ms=%lu\tairspeed_rx_ms=%lu\tpressure_ms=%lu"
+      "\tairspeed_zeroed=%d\timu_calibrated=%d\tmt_zero=%.9g\n",
       static_cast<unsigned long>(id), static_cast<unsigned long>(millis()),
       static_cast<unsigned long>(aux.airspeedMs), static_cast<unsigned long>(aux.rotateMs),
-      static_cast<unsigned long>(aux.strainMs), static_cast<unsigned long>(aux.barometerMs),
+      static_cast<unsigned long>(aux.strainMs),
       static_cast<unsigned long>(links.leftMs), static_cast<unsigned long>(links.rightMs),
-      static_cast<unsigned long>(links.parentMs), static_cast<unsigned long>(sbusLostFrameCount()));
+      static_cast<unsigned long>(links.parentMs), static_cast<unsigned long>(sbusLostFrameCount()),
+      static_cast<unsigned long>(imu.gyroMs), static_cast<unsigned long>(imu.accelMs),
+      static_cast<unsigned long>(aux.airspeedRxMs), static_cast<unsigned long>(aux.pressureMs),
+      int(aux.airspeedZeroed), int(imuCalibrationValid()), aux.rotateZero);
     if (written < 0 || static_cast<size_t>(written) >= capacity)
       snprintf(response, capacity, "@COFLY\t%lu\tERROR\tDATA_TOO_LONG\tTimestamps exceed frame capacity\n",
                static_cast<unsigned long>(id));
@@ -183,7 +226,9 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
       calibrationReply(id, "CALIBRATE", response, capacity);
       return;
     }
-    message = "Calibration rejected; lock aircraft and select a supported sensor";
+    message = !strcmp(code, "SENSOR_NOT_CONNECTED")
+        ? "Sensor not detected at startup"
+        : "Calibration rejected; lock aircraft and select a supported sensor";
   } else if (!strcmp(tokens[1], "SENSOR_SET") && count == 5 && activeSensor(tokens[3])) {
     requestGroundSensorSetting(tokens[3], tokens[4]); code = "NOT_IMPLEMENTED"; message = "Sensor setting reserved for V2";
   }

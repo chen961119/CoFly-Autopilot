@@ -8,6 +8,7 @@
 // byte is accepted. The ready flags publish the non-atomic payloads.
 struct ParameterChannel {
   static constexpr size_t capacity = 768;
+  enum class ListFrame : uint8_t { None, Begin, Value, End };
   std::atomic<uint32_t> epoch{0}; // odd while connected
   char command[capacity];
   bool overflow;
@@ -16,6 +17,7 @@ struct ParameterChannel {
 
   const char *reply;
   uint32_t replyEpoch;
+  ListFrame listFrame = ListFrame::None; // published with replySize, owned until release
   std::atomic<size_t> replySize{0};
 };
 

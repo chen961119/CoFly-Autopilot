@@ -21,21 +21,25 @@ def number(value):
     return value
 
 
+def decoded_reply(reply):
+    request, kind, fields = reply
+    entry = {"id": request, "kind": kind}
+    try:
+        if kind in STRUCTURED:
+            entry["data"] = decode_fields(kind, fields)
+        elif kind == "VALUE":
+            entry["data"] = asdict(parameter_from_fields(fields))
+        else:
+            entry["data"] = fields
+    except (ValueError, OverflowError) as exc:
+        entry.update(error=str(exc), data=fields)
+    return entry
+
+
 def decode(line):
     reply = parse_reply(line)
     if reply:
-        request, kind, fields = reply
-        entry = {"id": request, "kind": kind}
-        try:
-            if kind in STRUCTURED:
-                entry["data"] = decode_fields(kind, fields)
-            elif kind == "VALUE":
-                entry["data"] = asdict(parameter_from_fields(fields))
-            else:
-                entry["data"] = fields
-        except (ValueError, OverflowError) as exc:
-            entry.update(error=str(exc), data=fields)
-        return entry
+        return decoded_reply(reply)
     text = line.decode("utf-8", "replace")
     if line.startswith(b"@COFLY") or "\ufffd" in text or "\x00" in text:
         return {"kind": "INVALID", "data": text, "error": "乱码或非法协议行"}
@@ -86,6 +90,50 @@ class Lines:
                      "kind": self.discard or "PARTIAL", "error": "未收到行尾 LF"}
             self._reset()
             return entry
+
+
+class RadioFrames(Lines):
+    """Preserve actual wire offsets. Only the live session may write requests."""
+    def __init__(self):
+        super().__init__()
+        from tools.ground_station.x6_link import RadioLink
+        self.outgoing = []
+        self.link = RadioLink(self.outgoing.append, query_tuning=False)
+
+    def feed(self, chunk):
+        if self.link.mode == "text":
+            yield from super().feed(chunk)
+            return
+        for i, byte in enumerate(chunk):
+            self.offset += 1
+            if byte:
+                if len(self.buffer) < MAX_REPLY_LINE:
+                    self.buffer.append(byte)
+                else:
+                    self.discard = "OVERLONG"
+                if self.link.mode is None and byte == 10 and parse_reply(self.buffer.rstrip(b"\r\n")):
+                    self.link.select("text")
+                    self.offset -= 1
+                    self.buffer.pop()
+                    yield from super().feed(chunk[i:])
+                    return
+                continue
+            length = self.offset - self.start
+            prior = self.link.bad
+            replies = [] if self.discard else self.link.feed(bytes(self.buffer) + b"\0")
+            if self.discard or self.link.bad != prior:
+                yield dict(offset=self.start, length=length, kind="INVALID", error="X6 帧损坏")
+            for reply in replies:
+                # The final frame commits all staged VALUEs. Their raw frames
+                # were already recorded as PROGRESS with original offsets.
+                yield dict(offset=self.start, length=length, **decoded_reply(reply))
+            self._reset()
+
+    def finish(self):
+        partial = super().finish()
+        if partial and self.link.mode == "binary":
+            partial["error"] = "未收到 X6 帧尾"
+        return partial
 
 
 class Parameters:

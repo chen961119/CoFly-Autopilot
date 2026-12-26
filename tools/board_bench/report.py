@@ -60,6 +60,14 @@ def checks(items, live):
         counts = Counter(e["kind"] for e in streams)
         yield result("主动流", "通过" if counts["CONFIG"] and counts["DATA"] else "证据不足",
                      str(dict(counts)), "收到 CONFIG 和 DATA", streams)
+        sd = [e for e in items if e["kind"] in ("SD_BEGIN", "SD_CANCEL")]
+        if sd:
+            confirmed = [e for e in rx if e["kind"] in ("SD_BEGIN", "SD_CANCEL", "ERROR")
+                         and e.get("match") == "reply"]
+            kinds = [e["kind"] for e in confirmed]
+            detail = [e["data"] for e in confirmed if e["kind"] == "ERROR"]
+            yield result("SD 根目录与退出", "通过" if kinds == ["SD_BEGIN", "SD_CANCEL"] else
+                         "证据不足", str(kinds + detail), "SD_BEGIN、SD_CANCEL", [sd[0], *confirmed])
     else:
         times = [e for e in rx if isinstance(e.get("data"), dict) and "ms" in e["data"]]
         yield result("主机发包与往返时间", "未测", "纯 RX，缺少主机时间和 TX", "双向记录", [])
@@ -108,7 +116,7 @@ def report(directory):
         writer.writerow(HEADER)
         writer.writerows(rows)
     with (directory / "report.md").open("x", encoding="utf8") as f:
-        print("# P0 三板台架登记\n", file=f)
+        print(f"# {manifest['stage']} 三板台架登记\n", file=f)
         print("实板串口。时间窗以本次采集开始为零点。" if live else
               "地面站纯 RX。窗口是原文件字节偏移，主机收发时间未知。", file=f)
         print("\n本地 HEX SHA-256", manifest["local_sha256"] or "未知", file=f)

@@ -6,18 +6,21 @@ from pathlib import Path
 import sys
 import time
 import tkinter as tk
-from tkinter import ttk, font, messagebox
+from tkinter import ttk, messagebox
+from serial.tools import list_ports
 
-from parameter_view import ParameterConsole
+from parameter_view import PARAMETER_WIDTHS, ParameterConsole
 from parameter_file import SUPPORTED_FILE_VERSIONS
 from station_protocol import MODES, decode_fields, imu_sampled
 from wing_geometry import ORDERS, configuration_ready, aircraft_attitudes, wing_surfaces, project_wing
-from auto_connect import FlightControllerDetector
+from auto_connect import FlightControllerDetector, USB_BAUD, X6_BAUD, flight_controller_port
 from radio_calibration import RadioCalibrationDialog
 from radio_tuning import RadioTuningPanel
+from sensor_panel import SENSORS, SensorPanel
 from terminal_filter import AutomaticQueryFilter
 from telemetry_monitor import STREAM_KINDS, TelemetryMonitor, record_event
 from sd_files import SdFileDialog
+from station_style import apply_theme, draw_logo
 
 SETTINGS_PATH = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "CoFly" / "ground_station.json"
 
@@ -39,16 +42,23 @@ class GroundStation(ParameterConsole):
         size = settings.get("font_size", 11)
         self.font_size = tk.IntVar(root, value=size if type(size) is int and 9 <= size <= 18 else 11)
         self.auto_connect = tk.BooleanVar(root, value=settings.get("auto_connect") is True)
-        saved_link_type = settings.get("link_type")
-        self.link_type = tk.StringVar(root, value=saved_link_type if saved_link_type in ("USB", "3DR X6") else "USB")
         self.auto_detector = None
         self.next_link_check = 0
-        self.link_bauds = {"USB": settings.get("usb_baud", "921600"),
-                           "3DR X6": settings.get("radio_baud", "57600")}
+        # Old connection presets are baud hints only. They never select the parser.
+        legacy = "radio_baud" if settings.get("link_type") == "3DR X6" else "usb_baud"
         if "baud" in settings:
-            self.link_bauds[self.link_type.get()] = settings["baud"]
+            settings.setdefault(legacy, settings["baud"])
+        self.usb_baud = self._valid_baud(settings.get("usb_baud"), USB_BAUD)
+        self.radio_baud = self._valid_baud(settings.get("radio_baud"), X6_BAUD)
+        if "radio_baud_default" not in settings and self.radio_baud == 57600:
+            self.radio_baud = X6_BAUD
+        saved_ports = settings.get("port_bauds", {})
+        self.port_bauds = {name: baud for name, baud in saved_ports.items()
+                           if type(baud) is int and baud > 0} if isinstance(saved_ports, dict) else {}
         self.auto_next_scan = 0
         self.auto_paused = False
+        self.port_identity = None
+        self.refresh_pending = False
         self.local_aircraft = "本机"
         self.attitude_cards = {}
         self.attitude_columns = 0
@@ -69,6 +79,7 @@ class GroundStation(ParameterConsole):
         self.config_supported = True
         self.auto_probe = True
         self.page = "飞行"
+        self._resize_id = self._paint_id = None
         self.metric_vars = {}
         self.action_buttons = []
         super().__init__(root)
@@ -76,7 +87,8 @@ class GroundStation(ParameterConsole):
         root.geometry("1280x850")
         root.minsize(1000, 720)
         self.port.set(str(settings.get("port", self.port.get())))
-        self.baud.set(str(self.link_bauds[self.link_type.get()]))
+        self.port_box.bind("<<ComboboxSelected>>", self._select_port)
+        self._select_port()
         self.apply_appearance(save=False)
         self.show_page("飞行")
         self.station_timer = root.after(200, self._station_tick)
@@ -86,59 +98,63 @@ class GroundStation(ParameterConsole):
         style.theme_use("clam")
         shell = ttk.Frame(self.root)
         shell.pack(fill="both", expand=True)
-        top = ttk.Frame(shell, padding=(20, 12))
+        top = ttk.Frame(shell, style="Rail.TFrame", padding=(18, 9))
         top.pack(fill="x")
-        ttk.Label(top, text="CoFly", style="Brand.TLabel").pack(side="left")
-        ttk.Label(top, text="  HITL / USB · 虚拟输出" if self.hitl else "  地面站 / USB · 3DR X6", style="Muted.TLabel").pack(side="left")
+        self.logo = tk.Canvas(top, width=41, height=30, highlightthickness=0)
+        self.logo.pack(side="left", padx=(0, 8))
+        ttk.Label(top, text="CoFly", style="Brand.Rail.TLabel").pack(side="left")
+        ttk.Label(top, text="HITL / USB · 虚拟输出" if self.hitl else "飞控地面站", style="Muted.Rail.TLabel").pack(side="left", padx=14)
         self.link_label = tk.StringVar(value="● 未连接")
-        ttk.Label(top, textvariable=self.link_label, style="Accent.TLabel").pack(side="right")
+        self.link_badge = ttk.Label(top, textvariable=self.link_label, style="Accent.Rail.TLabel")
+        self.link_badge.pack(side="right")
         self.heartbeat_label = tk.StringVar()
-        ttk.Label(top, textvariable=self.heartbeat_label, style="Muted.TLabel").pack(side="right", padx=16)
-        ttk.Label(shell, textvariable=self.status, padding=(20, 10), wraplength=1150).pack(side="bottom", fill="x")
+        ttk.Label(top, textvariable=self.heartbeat_label, style="Muted.Rail.TLabel").pack(side="right", padx=20)
+        footer = ttk.Label(shell, textvariable=self.status, padding=(20, 8), style="Muted.Rail.TLabel")
+        footer.pack(side="bottom", fill="x")
+        footer.bind("<Configure>", lambda e: footer.configure(wraplength=max(480, e.width-44)))
         body = ttk.Frame(shell)
         body.pack(fill="both", expand=True)
-        sidebar = ttk.Frame(body, padding=12, width=170)
+        sidebar = ttk.Frame(body, style="Rail.TFrame", padding=(12, 6))
         sidebar.pack(side="left", fill="y")
-        content = ttk.Frame(body, padding=(12, 8))
-        content.pack(side="left", fill="both", expand=True)
-        for section, names in (("飞行", ("飞行",)), ("飞机设置", ("参数", "校准", "遥控器", "串口助手")),
-                               ("应用设置", ("通讯连接", "应用设置"))):
-            ttk.Label(sidebar, text=section, style="Muted.TLabel").pack(anchor="w", pady=(18, 8))
+        # The shell follows the window immediately. Limit reflow of dense pages
+        # during a drag, always applying the most recent viewport size.
+        self._viewport = ttk.Frame(body)
+        self._viewport.pack(side="left", fill="both", expand=True)
+        content = self._content = ttk.Frame(self._viewport, padding=(18, 10))
+        self._viewport.bind("<Configure>", self._queue_resize)
+        for section, names in (("实时监控", ("飞行",)), ("飞机设置", ("参数", "校准", "遥控器", "串口助手")),
+                               ("系统", ("通讯连接", "应用设置"))):
+            ttk.Label(sidebar, text=section, style="Section.Rail.TLabel").pack(anchor="w", padx=5, pady=(16, 6))
+            ttk.Separator(sidebar, orient="horizontal").pack(fill="x", padx=5, pady=(0, 6))
             for name in names:
-                self.nav[name] = ttk.Button(sidebar, text=name, width=16, command=lambda n=name: self.show_page(n))
-                self.nav[name].pack(fill="x", pady=3, ipady=6)
-                page = ttk.Frame(content)
-                page.grid(row=0, column=0, sticky="nsew")
-                self.pages[name] = page
+                self.nav[name] = ttk.Button(sidebar, text=name, width=11, command=lambda n=name: self.show_page(n))
+                self.nav[name].pack(fill="x", pady=2)
+                self.pages[name] = ttk.Frame(content)
         content.columnconfigure(0, weight=1)
         content.rowconfigure(0, weight=1)
         self.parameter_parent = self.pages["参数"]
         self._heading(self.pages["串口助手"], "串口助手", "共用通讯连接页的串口 · 接收日志、发送命令与导出记录")
         self.terminal_parent = self.pages["串口助手"]
         self.connection_parent = ttk.Frame(self.pages["通讯连接"], padding=12)
-        self._heading(self.pages["通讯连接"], "通讯连接", "USB 直连选 921600；3DR X6 选地面端 COM 口，默认 57600。请关闭占用端口的其他程序。")
+        self._heading(self.pages["通讯连接"], "通讯连接",
+                      "选择飞控的 USB 串口和波特率。" if self.hitl else
+                      f"选择串口和波特率后连接。USB 默认 {USB_BAUD}，X6 默认 {X6_BAUD}。")
         self.connection_parent.pack(fill="x", pady=12)
         self.connection_parent.columnconfigure(0, weight=1)
-        preset = ttk.Frame(self.pages["通讯连接"], padding=(12, 0))
-        preset.pack(before=self.connection_parent, fill="x")
-        ttk.Label(preset, text="连接方式").pack(side="left")
-        self.link_type_box = ttk.Combobox(preset, textvariable=self.link_type,
-                                         values=("USB", "3DR X6"), state="readonly", width=12)
-        self.link_type_box.pack(side="left", padx=8)
-        self.link_type_box.bind("<<ComboboxSelected>>", self._select_link_type)
-        ttk.Label(preset, text="支持自动识别 USB / X6；也可手动选择端口连接。").pack(side="left")
         super()._build_widgets()
+        self.connect_button.configure(style="Primary.TButton")
         self.sd_download_button = ttk.Button(self.terminal_tools, text="下载 SD 卡内容…", command=self._open_sd_files)
         self.sd_download_button.pack(side="right")
         parameter_actions = ttk.Frame(self.parameter_parent)
-        parameter_actions.pack(before=self.parameter_parent.winfo_children()[0], fill="x", padx=12, pady=(8, 0))
-        self.parameter_read = self.read_button = ttk.Button(parameter_actions, text="刷新参数", command=self.read_parameters)
+        parameter_actions.pack(before=self.parameter_parent.winfo_children()[0], fill="x", pady=(8, 0))
+        ttk.Label(parameter_actions, text="飞控参数", style="Title.TLabel").pack(side="left", padx=(0, 20))
+        self.parameter_read = self.read_button = ttk.Button(parameter_actions, text="刷新参数", command=self.read_parameters, style="Primary.TButton")
         self.parameter_read.pack(side="left")
         self.parameter_load_file = ttk.Button(parameter_actions, text="从文件读取", command=self.load_parameters_from_file)
         self.parameter_load_file.pack(side="left", padx=8)
         self.parameter_save_file = ttk.Button(parameter_actions, text="保存到文件", command=self.save_parameters_to_file)
         self.parameter_save_file.pack(side="left")
-        self.parameter_reset_sd = ttk.Button(parameter_actions, text="恢复 SD 默认参数…", command=self.reset_sd_parameters)
+        self.parameter_reset_sd = ttk.Button(parameter_actions, text="恢复 SD 默认参数…", command=self.reset_sd_parameters, style="Caution.TButton")
         self.parameter_reset_sd.pack(side="right")
         self.link_summary = tk.StringVar()
         self.link_details = tk.StringVar()
@@ -148,26 +164,42 @@ class GroundStation(ParameterConsole):
         self._build_settings()
         self.device_label = tk.StringVar(value="固件能力尚未识别")
         ttk.Label(self.pages["通讯连接"], textvariable=self.device_label, wraplength=740).pack(anchor="w", padx=12, pady=12)
-        self.probe_button = ttk.Button(self.pages["通讯连接"], text="识别固件 / 重试", command=lambda: self._request("CAPS"))
-        self.reboot_button = ttk.Button(self.pages["通讯连接"], text="重启飞控", command=lambda: self._request("REBOOT"), state="disabled")
-        self.reboot_button.pack(anchor="w", padx=12, pady=6)
-        ttk.Label(self.pages["通讯连接"], text="重启前需锁定飞机；设备重启后请重新连接。").pack(anchor="w", padx=12)
-        self.probe_button.pack(anchor="w", padx=12)
+        actions = ttk.Frame(self.pages["通讯连接"])
+        actions.pack(fill="x", padx=12, pady=6)
+        self.probe_button = ttk.Button(actions, text="识别固件 / 重试", command=lambda: self._request("CAPS"))
+        self.reboot_button = ttk.Button(actions, text="重启飞控", command=lambda: self._request("REBOOT"), state="disabled", style="Caution.TButton")
+        self.probe_button.pack(side="left")
+        self.reboot_button.pack(side="left", padx=12)
+        ttk.Label(actions, text="请先锁定飞机。重启后自动恢复原连接。", style="Muted.TLabel").pack(side="left")
         if not self.hitl:
             panel = ttk.LabelFrame(self.pages["通讯连接"], text="数传质量", padding=12)
             panel.pack(fill="x", padx=12, pady=12)
             ttk.Label(panel, textvariable=self.link_summary, wraplength=760).pack(anchor="w")
-            ttk.Label(panel, textvariable=self.link_details, wraplength=760).pack(anchor="w", pady=6)
+            details = ttk.Label(panel, textvariable=self.link_details, anchor="w", justify="left")
+            details.pack(fill="x", pady=6)
+            details.bind("<Configure>", lambda e: details.configure(wraplength=max(1, e.width - 6)))
             self.log_note = tk.StringVar(value=f"连接事件记录在 {self.event_path}")
             ttk.Label(panel, textvariable=self.log_note, style="Muted.TLabel", wraplength=760).pack(anchor="w")
-        ttk.Label(self.pages["通讯连接"], text="连接后自动识别固件。旧固件仍可使用参数页；数据与传感器页需要新版固件。", wraplength=740).pack(anchor="w", padx=12, pady=18)
 
-    def _select_link_type(self, _=None):
+    @staticmethod
+    def _valid_baud(value, default):
+        try:
+            baud = int(value)
+            return baud if baud > 0 else default
+        except (ValueError, TypeError, OverflowError):
+            return default
+
+    def _select_port(self, _=None):
         if self.auto_detector:
             self.auto_detector.stop()
-        self.baud.set("57600" if self.link_type.get() == "3DR X6" else "921600")
-        self._save_settings()
-        self._update_controls()
+        default = self.usb_baud if self.hitl or flight_controller_port(self._port_info()) else self.radio_baud
+        self.baud.set(str(self.port_bauds.get(self.port.get().strip(), default)))
+
+    @property
+    def link_name(self):
+        if self.direct_usb:
+            return "USB"
+        return "3DR X6" if getattr(self.framer, "mode", None) == "binary" else "串口"
 
     def _heading(self, page, title, subtitle):
         ttk.Label(page, text=title, style="Title.TLabel").pack(anchor="w", pady=(12, 6))
@@ -184,37 +216,44 @@ class GroundStation(ParameterConsole):
         window = self.flight_scroll.create_window(0, 0, window=page, anchor="nw")
         self.flight_scroll.bind("<Configure>", lambda event: (self.flight_scroll.itemconfigure(window, width=event.width), self._layout_attitude_cards(event.width)))
         page.bind("<Configure>", lambda _: self.flight_scroll.configure(scrollregion=self.flight_scroll.bbox("all")))
-        self._heading(page, "飞行数据", "各机姿态与翼尖连接构型 · 远端偏航未传输，以 — 显示")
+        header = ttk.Frame(page)
+        header.pack(fill="x", padx=4, pady=(2, 5))
+        ttk.Label(header, text="飞行数据", style="Title.TLabel").pack(side="left")
         self.freshness = tk.StringVar(value="等待连接")
-        ttk.Label(page, textvariable=self.freshness, style="Accent.TLabel").pack(anchor="w", pady=(0, 6))
+        self.fresh_badge = ttk.Label(header, textvariable=self.freshness, style="Accent.TLabel")
+        self.fresh_badge.pack(side="right", padx=8)
         if not self.hitl:
-            ttk.Label(page, textvariable=self.link_summary, style="Muted.TLabel", wraplength=810).pack(anchor="w", pady=(0, 6))
+            ttk.Label(header, textvariable=self.link_summary, style="Muted.TLabel", wraplength=640).pack(side="left", padx=20)
         self.attitude_grid = ttk.Frame(page)
         self.attitude_grid.pack(fill="x")
         self._sync_attitude_cards(("本机",))
         dashboard = ttk.Frame(page)
-        dashboard.pack(fill="x", pady=6)
+        dashboard.pack(fill="x", pady=7)
         groups = (("本机角速度 · °/s", (("gx", "X"), ("gy", "Y"), ("gz", "Z"))),
                   ("本机加速度 · g", (("ax", "X"), ("ay", "Y"), ("az", "Z"))),
                   ("本机速度 / 位置", (("airspeed", "空速 m/s"), ("groundspeed", "地速 m/s"), ("altitude", "高度 m"))),
-                  ("飞机状态", (("mode", "模式"), ("locked", "锁定"), ("angle", "构型角 °"))))
+                  ("飞机状态", (("mode", "模式"), ("locked", "锁定"))))
         for index, (title, metrics) in enumerate(groups):
-            card = ttk.Labelframe(dashboard, text=title, padding=(8, 4))
+            card = ttk.Frame(dashboard, style="Card.TFrame", padding=(14, 9))
+            ttk.Label(card, text=title, style="Card.TLabel").pack(anchor="w", pady=(0, 4))
             card.grid(row=0, column=index, sticky="nsew", padx=4)
-            dashboard.columnconfigure(index, weight=1)
+            dashboard.columnconfigure(index, weight=1, uniform="metrics")
             for key, label in metrics:
-                row = ttk.Frame(card)
-                row.pack(fill="x", pady=2)
-                ttk.Label(row, text=label, style="Muted.TLabel").pack(side="left")
+                row = ttk.Frame(card, style="Card.TFrame")
+                row.pack(fill="x", pady=1)
+                ttk.Label(row, text=label, style="Muted.Card.TLabel").pack(side="left")
                 var = self.metric_vars[key] = tk.StringVar(value="—")
-                ttk.Label(row, textvariable=var).pack(side="right", padx=(4, 0))
-        formation = ttk.Labelframe(page, text="实时构型 · 滚转 / 俯仰斜视图", padding=8)
-        formation.pack(fill="x", pady=6)
+                ttk.Label(row, textvariable=var, style="Value.Card.TLabel").pack(side="right", padx=(4, 0))
+        formation = ttk.Frame(page, style="Card.TFrame", padding=(14, 10))
+        formation.pack(fill="x", padx=4, pady=4)
+        caption = ttk.Frame(formation, style="Card.TFrame")
+        caption.pack(fill="x")
+        ttk.Label(caption, text="实时构型", style="Card.TLabel").pack(side="left")
         self.configuration_label = tk.StringVar(value="等待多机姿态")
-        ttk.Label(formation, textvariable=self.configuration_label, style="Muted.TLabel", wraplength=1050).pack(anchor="w")
-        self.wings = tk.Canvas(formation, height=215, highlightthickness=0)
+        ttk.Label(caption, textvariable=self.configuration_label, style="Muted.Card.TLabel", wraplength=750).pack(side="left", padx=16)
+        self.wings = tk.Canvas(formation, height=195, highlightthickness=0)
         self.wings.pack(fill="x", expand=True)
-        self.wings.bind("<Configure>", lambda _: self._draw_configuration())
+        self.wings.bind("<Configure>", self._queue_flight_paint)
         ttk.Label(page, text="翼面倾斜表示滚转；机头箭头与虚线零俯仰参考线的偏差表示俯仰。等翼展示意，不代表位置或航向。",
                   style="Muted.TLabel", wraplength=1050).pack(anchor="w", pady=6)
 
@@ -229,17 +268,20 @@ class GroundStation(ParameterConsole):
             self.attitude_grid.columnconfigure(column, weight=0)
         columns = min(4, len(order))
         for index, name in enumerate(order):
-            frame = ttk.Labelframe(self.attitude_grid, text=name if name == "本机" else f"{name}机", padding=6)
+            frame = ttk.Frame(self.attitude_grid, style="Card.TFrame", padding=12)
             frame.grid(row=index // columns, column=index % columns, sticky="nsew", padx=4, pady=4)
             self.attitude_grid.columnconfigure(index % columns, weight=1, uniform="attitude")
             state = tk.StringVar(value="等待姿态数据")
-            ttk.Label(frame, textvariable=state, style="Muted.TLabel").pack(anchor="w")
-            canvas = tk.Canvas(frame, width=190, height=120, highlightthickness=0)
+            caption = ttk.Frame(frame, style="Card.TFrame")
+            caption.pack(fill="x", pady=(0, 8))
+            ttk.Label(caption, text=name if name == "本机" else f"{name} 机", style="Card.TLabel").pack(side="left")
+            ttk.Label(caption, textvariable=state, style="Muted.Card.TLabel").pack(side="right")
+            canvas = tk.Canvas(frame, width=190, height=146, highlightthickness=0)
             canvas.pack(fill="x", expand=True)
             text = tk.StringVar(value="滚转 —   俯仰 —\n偏航 —")
-            ttk.Label(frame, textvariable=text, anchor="center").pack(fill="x", pady=(4, 0))
+            ttk.Label(frame, textvariable=text, anchor="center", justify="center", style="Card.TLabel").pack(fill="x", pady=(8, 0))
             self.attitude_cards[name] = {"frame": frame, "canvas": canvas, "text": text, "state": state}
-            canvas.bind("<Configure>", lambda _, n=name: self._draw_horizon(n))
+            canvas.bind("<Configure>", self._queue_flight_paint)
         self._layout_attitude_cards(max(700, self.flight_scroll.winfo_width()))
 
     def _layout_attitude_cards(self, width):
@@ -257,31 +299,9 @@ class GroundStation(ParameterConsole):
 
     def _build_calibration(self):
         page = self.pages["校准"]
-        self._heading(page, "传感器校准", "先锁定飞机。IMU 校准时保持水平静止；空速校准时保持无风；转角校准将当前位置设为零点。")
-        self.sensor_tree = ttk.Treeview(page, columns=("sensor", "state"), show="headings", height=7, selectmode="browse")
-        self.sensor_tree.heading("sensor", text="传感器 / 来源")
-        self.sensor_tree.heading("state", text="配置与可用性")
-        self.sensor_tree.column("sensor", width=210)
-        self.sensor_tree.column("state", width=520)
-        self.sensor_tree.pack(fill="x", pady=12)
-        self.sensor_tree.bind("<<TreeviewSelect>>", lambda _event: self._update_controls())
-        controls = ttk.Frame(page)
-        controls.pack(fill="x", pady=12)
-        self.sensor_setting = tk.StringVar(value="DEFAULT")
-        ttk.Label(controls, text="设置预留项").pack(side="left")
-        ttk.Combobox(controls, textvariable=self.sensor_setting, values=("DEFAULT",), state="readonly", width=15).pack(side="left", padx=10)
-        self.sensor_buttons = {}
-        for label, verb in (("校准所选传感器", "CALIBRATE"), ("应用设置（预留）", "SENSOR_SET")):
-            button = ttk.Button(controls, text=label, command=lambda v=verb: self._sensor_action(v))
-            button.pack(side="left", padx=4)
-            self.action_buttons.append(button)
-            self.sensor_buttons[verb] = button
-        self.calibration_progress = tk.DoubleVar(value=0)
-        ttk.Progressbar(page, variable=self.calibration_progress, maximum=100).pack(fill="x", pady=4)
-        self.sensor_note = tk.StringVar(value="连接并识别固件后显示传感器。")
-        ttk.Label(page, textvariable=self.sensor_note, wraplength=740).pack(anchor="w", pady=12)
-        self.calibration_radio_button = ttk.Button(page, text="校准遥控器", command=self._calibrate_radio, state="disabled")
-        self.calibration_radio_button.pack(anchor="w", pady=8)
+        self._heading(page, "传感器校准", "进入本页时检测一次。请先锁定飞机，再选择需要校准的传感器。")
+        self.sensors = SensorPanel(page, self)
+        self.action_buttons.append(self.sensors.button)
 
     def _build_radio(self):
         outer = self.pages["遥控器"]
@@ -337,7 +357,7 @@ class GroundStation(ParameterConsole):
         for label, value in (("是", True), ("否", False)):
             ttk.Radiobutton(row, text=label, variable=self.auto_connect, value=value,
                             command=self._change_auto_connect).pack(side="left", padx=12)
-        ttk.Label(page, text="开启后自动识别 USB / X6 上的 CoFly 固件；两者可用时优先 USB。连接后保持当前链路，中断后重新选择。手动断开暂停自动连接，可重新选择“是”恢复。",
+        ttk.Label(page, text="开启后自动识别飞控，首次连接优先 USB。意外断线会保留上次读数并重试原端口。手动断开后暂停自动连接，可重新选择“是”恢复。",
                   style="Muted.TLabel", wraplength=850).pack(anchor="w", pady=8)
 
 
@@ -350,6 +370,12 @@ class GroundStation(ParameterConsole):
         self.status.set("自动连接已开启，正在检测 USB / X6" if self.auto_connect.get() else "自动连接已关闭")
 
     def _auto_connect_tick(self, now):
+        if self.reconnecting:
+            if not self.worker and now >= self.auto_next_scan:
+                self.auto_next_scan = now + 1
+                if self.port_identity is None or self._identity(self._port_info()) == self.port_identity:
+                    self._open_worker(int(self.baud.get()))
+            return
         enabled = self.auto_connect.get() and not self.auto_paused
         if self.auto_detector and not self.auto_detector.is_alive():
             link = self.auto_detector.result
@@ -357,7 +383,6 @@ class GroundStation(ParameterConsole):
             self.auto_detector = None
             self.auto_next_scan = now + 2
             if enabled and not stopped and link and not self.worker:
-                self.link_type.set(link.link_type)
                 self.port.set(link.port)
                 self.baud.set(str(link.baudrate))
                 self._save_settings()
@@ -368,81 +393,104 @@ class GroundStation(ParameterConsole):
                 self.auto_detector.stop()
             return
         if not self.auto_detector and now >= self.auto_next_scan:
-            try:
-                usb_baud = int(self.link_bauds["USB"])
-                radio_baud = int(self.link_bauds["3DR X6"])
-                if min(usb_baud, radio_baud) <= 0:
-                    return
-            except (ValueError, TypeError):
-                return
-            self.auto_detector = FlightControllerDetector(self.port.get(), usb_baud, radio_baud)
+            self.auto_detector = FlightControllerDetector(self.port.get(), self.usb_baud, self.radio_baud,
+                                                          port_bauds=self.port_bauds)
             self.auto_detector.start()
             self._update_controls()
 
     def toggle_connection(self):
-        manual_disconnect = bool(self.worker)
+        manual_disconnect = self.worker is not None or self.reconnecting
         if self.auto_detector:
             self.auto_detector.stop()
         if manual_disconnect:
             self.auto_paused = True
+            self.disconnect()
         else:
             self._save_settings()
-        super().toggle_connection()
+            super().toggle_connection()
         if manual_disconnect and self.auto_connect.get():
             self.status.set("已手动断开，自动连接暂停；在应用设置重新选择“是”恢复")
 
+    def _queue_resize(self, event):
+        if not self._content.winfo_manager():
+            self._fit_content()
+            return
+        if self._resize_id is not None:
+            self.root.after_cancel(self._resize_id)
+        self._resize_id = self.root.after(110, self._fit_content)
+
+    def _fit_content(self):
+        self._resize_id = None
+        self._content.place(x=0, y=0, width=self._viewport.winfo_width(),
+                            height=self._viewport.winfo_height())
+
     def show_page(self, name):
         self._cancel_edit()
+        if self.page != name:
+            self.pages[self.page].grid_remove()
+            if name == "校准":
+                self.sensors.enter()
+            else:
+                self.sensors.pending = False
         self.page = name
-        self.pages[name].tkraise()
+        self.pages[name].grid(row=0, column=0, sticky="nsew")
+        if name in ("飞行", "遥控器"):
+            self._render_data()
+        elif name == "校准":
+            self._update_controls()
         for key, button in self.nav.items():
-            button.configure(style="Selected.TButton" if key == name else "TButton")
+            button.configure(style="Selected.TButton" if key == name else "Nav.TButton")
+
+    def _queue_flight_paint(self, event=None):
+        # DATA, CONFIG and several canvas size changes can arrive in one tick.
+        if self.page == "飞行" and self._paint_id is None:
+            self._paint_id = self.root.after(16, self._paint_flight)
+
+    def _paint_flight(self):
+        self._paint_id = None
+        if self.page == "飞行":
+            self._draw_horizon()
+            self._draw_configuration()
 
     def apply_appearance(self, save=True):
         dark = self.theme.get() == "室内"
-        bg, panel, fg, muted, accent = ("#151c26", "#202b39", "#edf3fa", "#a9b8ca", "#75c8f4") if dark else ("#edf1f5", "#ffffff", "#142539", "#42566c", "#075e91")
-        self.colors = (bg, panel, fg, muted, accent)
         size = self.font_size.get()
-        self.root.minsize(max(1000, size * 90), max(850, size * 60))
-        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
-            font.nametofont(name).configure(family="Microsoft YaHei UI", size=size)
-        style = ttk.Style(self.root)
-        style.configure(".", background=bg, foreground=fg, font=("Microsoft YaHei UI", size))
-        style.configure("TFrame", background=bg)
-        style.configure("TLabel", background=bg, foreground=fg)
-        style.configure("TLabelframe", background=bg, bordercolor=muted)
-        style.configure("TLabelframe.Label", background=bg, foreground=accent)
-        for kind in ("TButton", "TCombobox", "TEntry", "Treeview", "Treeview.Heading"):
-            style.configure(kind, background=panel, fieldbackground=panel, foreground=fg, insertcolor=fg)
-            style.map(kind, background=[("selected", "#245d85"), ("active", "#245d85")], foreground=[("disabled", muted), ("selected", "white"), ("active", "white")])
-        style.map("TCombobox", fieldbackground=[("readonly", panel), ("disabled", bg)],
-                  foreground=[("disabled", muted), ("readonly", fg)],
-                  selectbackground=[("readonly", panel)], selectforeground=[("readonly", fg)])
-        style.configure("Horizontal.TProgressbar", background=accent, troughcolor=panel, bordercolor=muted)
-        style.configure("Treeview", rowheight=size * 2 + 8)
-        style.configure("Selected.TButton", background="#245d85", foreground="white")
-        style.configure("Title.TLabel", font=("Microsoft YaHei UI", size + 10, "bold"))
-        style.configure("Brand.TLabel", foreground=accent, font=("Microsoft YaHei UI", size + 9, "bold"))
-        style.configure("Muted.TLabel", foreground=muted)
-        style.configure("Accent.TLabel", foreground=accent)
-        style.configure("Value.TLabel", font=("Microsoft YaHei UI", size + 3, "bold"))
+        self.root.minsize(max(1000, size * 90), max(740, size * 57))
+        self.colors, rail, stripe = apply_theme(self.root, dark, size)
+        bg, panel, fg, muted, accent = self.colors
+        draw_logo(self.logo, rail, accent, fg)
+        self.tree.tag_configure("alternate", background=stripe)
+        if size != getattr(self, "_table_font_size", None):
+            self._table_font_size = size
+            for column, width in zip(self.tree["columns"], PARAMETER_WIDTHS):
+                # Let the horizontal scrollbar carry long descriptions at large sizes.
+                self.tree.column(column, width=round(width * size / 11),
+                                 minwidth=round(210 * size / 11) if column == "description" else 70)
         self.terminal.configure(background=panel, foreground=fg, insertbackground=fg, font=("Consolas", size))
-        self.root.configure(background=bg)
         self.flight_scroll.configure(background=bg)
         self.radio_scroll.configure(background=bg)
         self.attitude_columns = 0
         self._layout_attitude_cards(self.flight_scroll.winfo_width())
-        self._draw_horizon()
-        self._draw_configuration()
+        self._queue_flight_paint()
         if save:
             self._save_settings()
 
     def _save_settings(self):
-        self.link_bauds[self.link_type.get()] = self.baud.get()
+        port = self.port.get().strip()
+        baud = self._valid_baud(self.baud.get(), None)
+        if port and baud:
+            self.port_bauds[port] = baud
         try:
             self.settings_path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.settings_path.with_suffix(".tmp")
-            temporary.write_text(json.dumps({"theme": self.theme.get(), "font_size": self.font_size.get(), "port": self.port.get(), "baud": self.baud.get(), "auto_connect": self.auto_connect.get(), "link_type": self.link_type.get(), "usb_baud": self.link_bauds["USB"], "radio_baud": self.link_bauds["3DR X6"]}, ensure_ascii=False), encoding="utf-8")
+            settings = {
+                "theme": self.theme.get(), "font_size": self.font_size.get(),
+                "port": port, "port_bauds": self.port_bauds,
+                "auto_connect": self.auto_connect.get(),
+                "usb_baud": self.usb_baud, "radio_baud": self.radio_baud,
+                "radio_baud_default": X6_BAUD,
+            }
+            temporary.write_text(json.dumps(settings, ensure_ascii=False), encoding="utf-8")
             temporary.replace(self.settings_path)
         except OSError as exc:
             self.status.set(f"设置保存失败：{exc}")
@@ -450,37 +498,36 @@ class GroundStation(ParameterConsole):
     def _update_controls(self):
         super()._update_controls()
         if hasattr(self, "parameter_read"):
-            polling = self.gcs_pending is not None and self.gcs_pending["verb"] in ("DATA", "CONFIG")
-            idle = self.connected and self.pending is None and (self.gcs_pending is None or polling) and self.file_import is None and self.radio_calibration is None and self.sensor_calibration is None and self.deferred_action is None and self.sd_browser is None and not self.reset_confirmation
+            polling = self.gcs_pending is not None and self.gcs_pending["verb"] in ("DATA", "CONFIG", "TIMES")
+            idle = self.connected and not self.reconnecting and self.pending is None and (self.gcs_pending is None or polling) and self.file_import is None and self.radio_calibration is None and self.sensor_calibration is None and self.deferred_action is None and self.sd_browser is None and not self.reset_confirmation
             mapping = self.gcs_pending is not None and self.gcs_pending["verb"] == "RC_MAP"
-            self.radio_tuning.refresh(idle or mapping)
+            self.radio_tuning.refresh((idle or mapping) and not self.parameters_stale)
             self.radio_calibrate_button.configure(state="normal" if idle and self.caps.get("radio_calibration") == "SUPPORTED" and self.caps.get("radio") != "DISABLED" else "disabled")
-            self.calibration_radio_button.configure(state=self.radio_calibrate_button.cget("state"))
             self.read_button.configure(state="normal" if idle else "disabled")
             self.parameter_read.configure(state="normal" if idle else "disabled")
-            files_ready = idle and bool(self.parameters) and self.parameter_file_version in SUPPORTED_FILE_VERSIONS
+            files_ready = idle and not self.parameters_stale and bool(self.parameters) and self.parameter_file_version in SUPPORTED_FILE_VERSIONS
             self.parameter_load_file.configure(state="normal" if files_ready else "disabled")
             self.parameter_save_file.configure(state="normal" if files_ready else "disabled")
             self.parameter_reset_sd.configure(state="normal" if idle and self.caps.get("param_reset_sd") == "1" else "disabled")
             self.probe_button.configure(state="normal" if idle else "disabled")
             self.reboot_button.configure(state="normal" if idle and self.caps.get("reboot") == "SUPPORTED" else "disabled")
-            sd_ready = (idle and self.link_type.get() == "USB" and self.caps.get("sd_files") == "USB_V1"
+            sd_ready = (idle and self.direct_usb and self.caps.get("sd_files") == "USB_V1"
                         and self.data.get("locked") == 1 and time.monotonic() - self.last_data <= 2)
             self.sd_download_button.configure(state="normal" if sd_ready else "disabled")
-            for button in self.action_buttons:
-                button.configure(state="normal" if idle and self.caps else "disabled")
-            selected = self.sensor_tree.selection()
-            supported = {"IMU": imu_sampled(self.caps), "AIRSPEED": self.caps.get("airspeed") == "MS4525",
-                         "ROTATE": self.caps.get("rotate") == "MT6701"}
-            self.sensor_buttons["CALIBRATE"].configure(state="normal" if idle and self.caps.get("calibration") == "SUPPORTED" and selected and supported.get(selected[0]) else "disabled")
-            self.sensor_buttons["SENSOR_SET"].configure(state="normal" if idle and self.caps.get("sensor_setting") == "SUPPORTED" else "disabled")
+            calibrate = (idle and not self.hitl and self.caps.get("calibration") == "SUPPORTED"
+                         and self.sensors.available(self.sensors.selected()) and self.data.get("locked") == 1
+                         and time.monotonic() - self.last_data <= 2)
+            self.sensors.button.configure(state="normal" if calibrate else "disabled")
         if (self.sd_browser or self.sensor_calibration or self.reset_confirmation
                 or (self.pending and self.pending["kind"] == "RESET_SD")):
             self.send_button.configure(state="disabled")
             self.command_box.configure(state="disabled")
             self._cancel_edit()
-        self.link_type_box.configure(state="disabled" if self.worker else "readonly")
-        self.link_label.set(f"● {self.link_type.get()} 串口已连接" if self.connected else
+        badge = ("Warning" if self.reconnecting else "Accent" if self.connected else "Muted") + ".Rail.TLabel"
+        if self.link_badge.cget("style") != badge:
+            self.link_badge.configure(style=badge)
+        self.link_label.set(f"● {self.port.get()}  连接中断 · 正在恢复" if self.reconnecting else
+                            f"● {self.link_name}  ·  {self.port.get()}  已连接" if self.connected else
                             "● 自动检测飞控" if self.auto_connect.get() and not self.auto_paused else "● 未连接")
 
     def reset_sd_parameters(self):
@@ -527,7 +574,7 @@ class GroundStation(ParameterConsole):
         self._start_request("RESET_SD")
 
     def _start_request(self, *args):
-        if self.reset_confirmation:
+        if self.reset_confirmation or self.reconnecting:
             return
         if self._defer_for_poll(self._start_request, *args):
             return
@@ -535,11 +582,16 @@ class GroundStation(ParameterConsole):
             self.status.set("正在接收串口数据，请稍后再试")
             return
         super()._start_request(*args)
+        if args[0] == "READ" and self.pending and self.pending["kind"] == "READ":
+            self.refresh_pending = False
+
+    def _refresh_after_change(self):
+        self.refresh_pending = not self.hitl
 
     def _defer_for_poll(self, callback, *args):
         if self.deferred_action is not None:
             return True
-        if self.gcs_pending and self.gcs_pending["verb"] in ("DATA", "CONFIG"):
+        if self.gcs_pending and self.gcs_pending["verb"] in ("DATA", "CONFIG", "TIMES"):
             self.deferred_action = (callback, args)
             self._update_controls()
             return True
@@ -575,6 +627,8 @@ class GroundStation(ParameterConsole):
             self._update_controls()
 
     def _terminal_payload(self, kind, payload):
+        if self.hex_display.get() and getattr(self.framer, "mode", None) == "binary":
+            return payload
         return self.terminal_filter.feed(kind, payload)
 
     def _open_sd_files(self):
@@ -583,7 +637,7 @@ class GroundStation(ParameterConsole):
         if (self.sd_browser or not self.connected or self.pending or self.gcs_pending or self.file_import
                 or self.radio_calibration):
             return
-        if self.link_type.get() != "USB" or self.caps.get("sd_files") != "USB_V1":
+        if not self.direct_usb or self.caps.get("sd_files") != "USB_V1":
             self.status.set("请通过 USB 连接，并更新支持 SD 文件下载的飞控固件")
             return
         if self.data.get("locked") != 1 or time.monotonic() - self.last_data > 2:
@@ -595,12 +649,12 @@ class GroundStation(ParameterConsole):
         self.sd_browser.load("/")
 
     def send_command(self):
-        if (not self.sd_browser and not self.sensor_calibration and not self.reset_confirmation
+        if (not self.reconnecting and not self.sd_browser and not self.sensor_calibration and not self.reset_confirmation
                 and not (self.pending and self.pending["kind"] == "RESET_SD")):
             super().send_command()
 
     def _request(self, verb, *args, automatic=False):
-        if self.reset_confirmation:
+        if self.reset_confirmation or (self.reconnecting and verb != "CAPS"):
             return
         if self.sensor_calibration and verb not in ("CAL_STATUS", "DATA"):
             return
@@ -620,52 +674,59 @@ class GroundStation(ParameterConsole):
         self.status.set("正在将已确认的遥控校准参数写入 SD 卡…")
         self._request("RC_SAVE", *values)
 
-    def _sensor_action(self, verb):
-        if self._defer_for_poll(self._sensor_action, verb):
+    def _sensor_action(self, key=None):
+        key = key or self.sensors.selected()
+        if self._defer_for_poll(self._sensor_action, key):
             return
-        if self.sensor_calibration or self.radio_calibration:
+        if (self.hitl or self.page != "校准" or self.sensor_calibration or self.radio_calibration
+                or self.reconnecting or not self.connected or self.sensors.selected() != key):
             return
-        selected = self.sensor_tree.selection()
-        active = {"IMU": imu_sampled(self.caps),
-                  "AIRSPEED": self.caps.get("airspeed") == "MS4525", "ROTATE": self.caps.get("rotate") == "MT6701"}
-        if not selected or not active.get(selected[0], False):
-            self.status.set("请选择当前启用且正在采样的传感器")
+        if self.caps.get("calibration") != "SUPPORTED" or not self.sensors.available(key):
+            self.status.set("请选择可用的传感器")
             return
-        if verb == "CALIBRATE":
-            if self.caps.get("calibration") != "SUPPORTED":
-                self.status.set("当前固件不支持传感器校准，请先更新固件")
-                return
-            if self.data.get("locked") != 1 or time.monotonic() - self.last_data > 2:
-                self.status.set("请先锁定飞机，等待有效实时数据后再校准")
-                return
-            self.calibration_progress.set(0)
-            self.sensor_note.set("正在请求校准，请保持校准姿态，等待飞控确认…")
-        args = (selected[0],) if verb == "CALIBRATE" else (selected[0], self.sensor_setting.get())
-        self._request(verb, *args)
+        if self.data.get("locked") != 1 or time.monotonic() - self.last_data > 2:
+            self.status.set("请先锁定飞机，等待有效实时数据后再校准")
+            return
+        self._request("CALIBRATE", key)
+        if self.gcs_pending and self.gcs_pending["verb"] == "CALIBRATE":
+            self.gcs_pending["sensor"] = key
+            self.sensors.result(key, "等待确认", 0, "正在请求校准，请保持当前姿态。")
 
     def _calibration_result(self, values):
-        self.calibration_progress.set(values["progress"])
-        sensor = {"IMU": "内置 IMU", "AIRSPEED": "空速", "ROTATE": "MT6701 转角", "NONE": "传感器"}[values["sensor"]]
+        key = values["sensor"]
+        progress = values["progress"]
+        if key not in SENSORS:
+            self.sensor_calibration = None
+            return
+        sensor = SENSORS[key][0]
         if values["status"] == "RUNNING":
             if self.sensor_calibration is None:
-                self.sensor_calibration = {"deadline": time.monotonic() + 25}
-            text = f"{sensor}正在校准：{values['progress']}%，请保持水平静止或无风状态"
+                self.sensor_calibration = {"sensor": key, "deadline": time.monotonic() + 25}
+            state = f"校准中 {progress}%"
+            text = f"{sensor}正在校准，已完成 {progress}%"
         else:
             self.sensor_calibration = None
             if values["status"] == "APPLIED":
-                self.parameters.clear()
-                self.parameter_file_version = None
-                self._render_table()
-                text = (f"{sensor}校准已生效；参数按 2 秒延迟保存，请等待存储确认后断电并重新读取参数"
-                        if values["storage"] == "PENDING" else f"{sensor}校准已生效，参数已保存；可重新读取参数"
-                        if values["storage"] == "SAVED" else f"{sensor}校准已生效；零点仅本次上电有效，下次开机自动重新校准")
+                self._mark_parameters_stale("校准已生效，等待刷新")
+                self._refresh_after_change()
+                state = {"IMU": "已校准", "AIRSPEED": "已校零", "ROTATE": "已归零"}[key]
+                text = (f"{sensor}校准已生效，请等待存储确认后断电" if values["storage"] == "PENDING" else
+                        f"{sensor}校准已生效，参数已保存" if values["storage"] == "SAVED" else
+                        f"{sensor}已校零，本次上电有效")
             else:
+                state = "校准失败"
                 reasons = {"KEEP_LEVEL": "请保持飞机水平", "KEEP_STILL": "请保持飞机静止", "KEEP_NO_WIND": "请保持空速管无风",
                            "SENSOR_TIMEOUT": "未采集到足够有效数据，请检查传感器连接", "SENSOR_INVALID": "传感器读数无效，请检查连接",
                            "SAVE_FAILED": "校准参数未被接受，请检查参数服务", "CANCELLED": "状态发生变化，校准已取消"}
-                text = f"{sensor}校准未完成：{reasons.get(values['error'], values['error'])}；原校准参数保留"
-        self.sensor_note.set(text)
+                text = f"{sensor}校准未完成，{reasons.get(values['error'], values['error'])}。原校准参数保留。"
+        self.sensors.result(key, state, progress, text)
         self.status.set(text)
+
+    def _sensor_request_failed(self, pending):
+        if pending["verb"] == "TIMES" and self.page == "校准" and not self.sensors.pending:
+            self.sensors.reset("查询失败")
+        elif pending["verb"] == "CALIBRATE":
+            self.sensors.result(pending.get("sensor"), "未确认", 0, "未取得校准确认，请查看下方提示。")
 
     def _streaming(self):
         return not self.hitl and (self.caps.get("stream") == "1" or self.monitor.seq is not None)
@@ -673,12 +734,22 @@ class GroundStation(ParameterConsole):
     def _link_event(self, event, detail=""):
         if self.hitl:
             return
-        if not record_event(self.event_path, self.port.get(), self.link_type.get(), event, detail):
+        if not record_event(self.event_path, self.port.get(), self.link_name, event, detail):
             self.log_note.set(f"无法写入连接记录，请检查 {self.event_path}")
 
     def _apply_sample(self, kind, values):
         if kind == "DATA":
-            self.radio_tuning.sync_values(values)
+            if not self.parameters_stale and values.get("binary") == "2" and values.get("radio_valid") == 1:
+                for ch in range(1, 9):
+                    keys = [f"RC{ch}_{s}" for s in ("MIN", "MAX", "TRIM", "REV", "DZ")]
+                    if all(k in self.parameters for k in keys):
+                        lo, hi, trim, reverse, dz = (self.parameters[k].value for k in keys)
+                        dv = values[f"rc{ch}"] - trim
+                        span = (hi - trim if dv > 0 else trim - lo) - dz
+                        amp = max(0, abs(dv) - dz) / span if span > 0 else 0
+                        values[f"n{ch}"] = max(-1, min(1, math.copysign(amp, dv) * reverse))
+            if not self.parameters_stale:
+                self.radio_tuning.sync_values(values)
             self.data = values
             self.last_data = time.monotonic()
             self._render_data()
@@ -689,15 +760,18 @@ class GroundStation(ParameterConsole):
             self.last_configuration = time.monotonic()
             if "aircraft_id" in values:
                 identity = chr(64 + values["aircraft_id"]) if values["config_valid"] else "未配置"
-                self.device_label.set(f"当前生效身份：{identity} · {values['count']} 机 · 串口协议 v1")
+                wire = "X6 二进制 v2" if values.get("binary") == "2" else "串口协议 v1"
+                self.device_label.set(f"当前生效身份：{identity} · {values['count']} 机 · {wire}")
             identity = values.get("aircraft_id", 1 if values["master"] else 0)
             self.local_aircraft = chr(64 + identity) if identity else "本机"
             self._sync_attitude_cards(ORDERS[values["count"]] if identity else ("本机", *ORDERS[values["count"]]))
-            self._draw_horizon()
-            self._draw_configuration()
+            self._queue_flight_paint()
 
     def _receive_stream(self, kind, fields):
         now = time.monotonic()
+        if kind == "HEARTBEAT" and getattr(self.framer, "boot_changed", False):
+            self.framer.boot_changed = False
+            self._suspend_session("飞控已重新启动，正在重新识别", keep_open=True)
         try:
             values = decode_fields(kind, fields)
             if "seq" not in values or not self.monitor.accept(kind, values, now):
@@ -707,12 +781,15 @@ class GroundStation(ParameterConsole):
                 if kind == "DATA":
                     self._update_controls()
                     if not self.gcs_pending or self.gcs_pending["verb"] != "RC_MAP":
-                        self.radio_tuning.sent.clear()
+                        self.radio_tuning.check_echo()
         except (ValueError, IndexError, KeyError, OverflowError) as exc:
             self._link_event("invalid_frame", f"{kind} {exc}")
 
     def _monitor_tick(self, now):
         if self.hitl:
+            return
+        if self.reconnecting:
+            self.heartbeat_label.set("数据已过期")
             return
         if not self.connected or not self._streaming():
             self.heartbeat_label.set("等待心跳" if self.connected and not self.caps else "")
@@ -727,6 +804,9 @@ class GroundStation(ParameterConsole):
             else:
                 self._link_event("heartbeat_timeout")
             self.was_online = online
+        if online is False and now - self.last_data > 3:
+            self._suspend_session("遥测中断，等待飞控恢复", keep_open=True)
+            return
         self.heartbeat_label.set("● 飞控在线" if online else
                                  "● 心跳超时" if online is False else "等待心跳")
         if monitor.expire_ping(now):
@@ -737,7 +817,7 @@ class GroundStation(ParameterConsole):
             self.terminal_filter.register(self.request_id, "PING")
             self.worker.send(f"GCS PING {self.request_id} {slow}\n".encode("ascii"))
         self.link_summary.set(monitor.summary(now))
-        self.link_details.set(monitor.details(now))
+        self.link_details.set(monitor.details(now, direct_usb=self.direct_usb))
 
     def _handle_reply(self, reply):
         request_id, kind, fields = reply
@@ -759,6 +839,7 @@ class GroundStation(ParameterConsole):
         self.gcs_pending = None
         try:
             if kind == "ERROR":
+                self._sensor_request_failed(pending)
                 self.next_link_check = time.monotonic() + 3
                 code = fields[0] if fields else "UNKNOWN"
                 if pending["verb"] == "RC_SAVE":
@@ -770,11 +851,14 @@ class GroundStation(ParameterConsole):
                                 "请先锁定飞机，再执行此操作" if code == "LOCK_REQUIRED" else
                                 "校准正在进行，请等待完成" if code == "BUSY" else
                                 "该传感器不支持校准" if code == "UNSUPPORTED_SENSOR" else
+                                "启动时未检测到该传感器，请断电接好后重新上电" if code == "SENSOR_NOT_CONNECTED" else
                                 "请先重启飞控使配置生效，再校准" if code == "REBOOT_REQUIRED" else
                                 "待保存参数写入失败，已取消重启；请检查存储介质" if code == "SAVE_FAILED" else f"固件拒绝地面站请求：{code}")
                 if pending["verb"] == "RC_MAP":
                     self.radio_tuning.cancel_changes()
                 if pending["verb"] == "CAPS":
+                    if self.reconnecting:
+                        self.auto_probe = True
                     self.device_label.set("固件不支持地面站协议；参数页仍可使用。请更新固件后重试识别。")
                 elif pending["verb"] == "CONFIG":
                     self.config_supported = False
@@ -784,30 +868,45 @@ class GroundStation(ParameterConsole):
                     raise ValueError("回复类型与请求不匹配")
                 values = decode_fields(kind, fields)
                 self.next_link_check = time.monotonic() + 3
+                if kind == "TIMES" and self.page == "校准" and not self.sensors.pending:
+                    self.sensors.receive(values)
                 if kind in ("CALIBRATE", "CAL_STATUS"):
                     self._calibration_result(values)
                 if kind == "RC_MAP":
-                    self.status.set("映射已保存到飞控 SD 卡" if values["status"] == "SAVED"
-                                    else "映射仅在内存生效，SD 参数保存已关闭")
+                    self.status.set({"SAVED": "映射已保存到飞控 SD 卡",
+                                     "PENDING": "映射已在内存生效，等待 SD 保存确认",
+                                     "RAM_ONLY": "映射仅在内存生效，SD 参数保存已关闭"}[values["status"]])
                     if not self._streaming():
                         self._request("DATA", automatic=True)
                 if kind == "RC_SAVE":
-                    self.parameters.clear()
-                    self.parameter_file_version = None
-                    self._render_table()
-                    messagebox.showinfo("遥控器校准", "新参数已写入 SD 卡并生效。可在参数页点击“刷新参数”查看。", parent=self.root)
+                    self._mark_parameters_stale("遥控器校准已保存，等待刷新")
+                    self._refresh_after_change()
+                    messagebox.showinfo("遥控器校准", "新参数已写入 SD 卡并生效，地面站将自动刷新参数。", parent=self.root)
                 if kind == "REBOOT":
-                    self.disconnect()
-                    self.status.set("飞控已接受重启指令；设备重启后请重新连接")
-                if kind == "CAPS" and not (pending.get("automatic") and self.caps):
+                    self._suspend_session("飞控已接受重启指令，等待原端口恢复")
+                    return
+                if kind == "CAPS" and (self.reconnecting or not pending.get("automatic") or not self.caps):
+                    first = not self.caps
                     self.caps = values
-                    self._render_sensors()
-                    self.device_label.set(f"CoFly 串口协议 v1 · {values['imu']} · {values['radio']}")
+                    wire = "X6 二进制 v2" if values.get("wire") == "2" else "串口协议 v1"
+                    self.device_label.set(f"CoFly {wire} · {values['imu']} · {values['radio']}")
                     self.radio_label.set(f"接收机：{values['radio']} · 原始 PWM 输入与归一化指令")
                     self.status.set("固件已识别，数据面板已启用")
+                    if self.reconnecting:
+                        self.reconnecting = False
+                        self._link_event("restored")
+                        self.refresh_pending = (bool(self.parameters) if self.direct_usb
+                                                else self.framer.has_cached_definitions())
+                        if not self.refresh_pending:
+                            self._mark_parameters_stale("无可用定义缓存，请点击刷新参数")
+                    elif first and not self.hitl and not self.parameters:
+                        self.refresh_pending = True
                 elif kind in ("DATA", "CONFIG"):
                     self._apply_sample(kind, values)
         except (ValueError, IndexError, KeyError) as exc:
+            self._sensor_request_failed(pending)
+            if pending["verb"] == "CAPS" and self.reconnecting:
+                self.auto_probe = True
             if pending["verb"] == "RC_MAP":
                 self.radio_tuning.cancel_changes()
                 self.data.clear()
@@ -815,43 +914,40 @@ class GroundStation(ParameterConsole):
             self.status.set(f"地面站响应错误：{exc}")
         self._update_controls()
         if kind == "DATA":
-            self.radio_tuning.sent.clear()
+            self.radio_tuning.check_echo()
         if self._run_deferred_action() or self.radio_tuning.submit():
             return
         if kind == "DATA" and not self._streaming() and self.page == "飞行" and self.config_supported:
             self._request("CONFIG", automatic=True)
 
-    def _render_sensors(self):
-        self.sensor_tree.delete(*self.sensor_tree.get_children())
-        for key, name, state in (("IMU", "内置 IMU / 陀螺仪 / 加速度计", self.caps["imu"]),
-                                  ("AIRSPEED", "空速", self.caps["airspeed"]),
-                                  ("ROTATE", "构型转角", self.caps["rotate"]),
-                                  ("BAROMETER", "气压计", self.caps["barometer"])):
-            self.sensor_tree.insert("", "end", iid=key, values=(name, state))
-        self.sensor_note.set("IMU 同时校准陀螺仪和加速度计，约 3 秒，请自行保持水平静止。空速约 2 秒，需无风。MT6701 将当前位置清零。暂不支持气压计校准和传感器设置。" if self.caps.get("calibration") == "SUPPORTED" else "当前固件尚未实现传感器校准，请更新固件。")
-
     def _render_data(self):
+        if self.page not in ("飞行", "遥控器"):
+            return
+        radio = self.page == "遥控器"
         for key, var in self.metric_vars.items():
+            if key.startswith("rc") != radio:
+                continue
             value = self.data.get(key)
             if key == "mode":
                 text = MODES.get(value, "—")
             elif key == "locked":
                 text = "已锁定" if value == 1 else "未锁定" if value == 0 else "—"
-            elif key == "angle" and self.data.get("angle_valid") != 1:
-                text = "无效"
             elif key.startswith("rc"):
                 text = f"{value:.0f} μs" if value is not None else "— μs"
             elif key in ("gx", "gy", "gz", "ax", "ay", "az") and not imu_sampled(self.caps):
                 text = "—"
             else:
                 text = f"{value:.2f}" if value is not None else "—"
-            var.set(text)
+            if var.get() != text:
+                var.set(text)
+        if not radio:
+            self._queue_flight_paint()
+            return
         for index, var in enumerate(self.rc_normalized, 1):
             value = self.data.get(f"n{index}")
             var.set(f"{value:+.3f}" if value is not None else "—")
         for index, bar in enumerate(self.rc_bars, 1):
             bar["value"] = max(0, min(1000, self.data.get(f"rc{index}", 1000) - 1000))
-        self._draw_horizon()
 
     def _draw_horizon(self, name=None):
         attitudes = aircraft_attitudes(self.configuration, self.data, self.local_aircraft)
@@ -864,7 +960,8 @@ class GroundStation(ParameterConsole):
             def value(key):
                 v = values.get(key)
                 return f"{v:+.1f}°" if v is not None else "—"
-            card["text"].set(f"滚转 {value('roll')}   俯仰 {value('pitch')}\n偏航 {value('yaw')}")
+            line = "    " if card["canvas"].winfo_width() > self.font_size.get() * 29 else "\n"
+            card["text"].set(f"滚转 {value('roll')}    俯仰 {value('pitch')}{line}偏航 {value('yaw')}")
             valid = values.get("roll") is not None and values.get("pitch") is not None
             card["state"].set(("本机 IMU" if aircraft == self.local_aircraft else "机间姿态 · 偏航未传输") if valid else "未收到有效姿态 / 已过期")
             canvas = card["canvas"]
@@ -881,15 +978,17 @@ class GroundStation(ParameterConsole):
             def point(x, y):
                 return (cx + x * math.cos(angle) - (y + pitch) * math.sin(angle),
                         cy + x * math.sin(angle) + (y + pitch) * math.cos(angle))
-            for bounds, color in (((-extent,-extent,extent,0),"#276b96"), ((-extent,0,extent,extent),"#866547")):
+            for bounds, color in (((-extent,-extent,extent,0),"#236d99"), ((-extent,0,extent,extent),"#825e43")):
                 x0,y0,x1,y1=bounds
                 canvas.create_polygon(*sum((point(x,y) for x,y in ((x0,y0),(x1,y0),(x1,y1),(x0,y1))),()), fill=color, outline="")
             canvas.create_line(*point(-extent,0), *point(extent,0), fill="white", width=2)
-            for tick in (-20,-10,10,20):
+            for tick in (-30,-20,-10,10,20,30):
                 y=-tick*h/120
-                canvas.create_line(*point(-18,y), *point(18,y), fill="white")
-                canvas.create_text(*point(32,y), text=str(tick), fill="white", font=("Microsoft YaHei UI",8))
-            canvas.create_line(cx-45,cy,cx-14,cy,cx,cy+6,cx+14,cy,cx+45,cy,fill="#ffda64",width=3)
+                span = 24 if abs(tick)==20 else 12
+                canvas.create_line(*point(-span,y), *point(span,y), fill="#ecf5ff")
+                canvas.create_text(*point(40,y), text=str(tick), fill="white", font=("Segoe UI",8))
+            for width, color in ((5, "#383532"), (3, "#ffdc66")):
+                canvas.create_line(cx-56,cy,cx-14,cy,cx,cy+6,cx+14,cy,cx+56,cy,fill=color,width=width)
 
     def _draw_configuration(self):
         if not hasattr(self, "wings"):
@@ -911,9 +1010,9 @@ class GroundStation(ParameterConsole):
             canvas.create_text(w / 2, h / 2, text=message, fill=muted, font=("Microsoft YaHei UI", self.font_size.get()))
             self.configuration_label.set(message)
             return
-        surfaces = wing_surfaces(self.configuration)
+        surfaces = wing_surfaces(self.configuration, self.data, self.local_aircraft)
         if not surfaces:
-            has_pitch = "p_a" in self.configuration
+            has_pitch = "p_a" in self.configuration or self.configuration.get("binary") == "2"
             message = "等待各机有效姿态，完整构型暂不可用" if has_pitch else "当前固件只有滚转构型，请更新固件以显示俯仰"
             canvas.create_text(w/2,h/2,text=message,fill=muted)
             self.configuration_label.set(message)
@@ -937,8 +1036,9 @@ class GroundStation(ParameterConsole):
             level_nose = (center[0], center[1] + .45, center[2])
             canvas.create_line(*screen(center), *screen(level_nose), fill=muted, dash=(3, 3), tags=("pitch_zero", name))
             canvas.create_line(*screen(center),*screen(surface["nose"]),fill=fg,width=2,arrow="last",tags=("nose",name))
-            x,y=screen(surface["center"])
-            canvas.create_text(x,y+28,text=f"{name}  P{surface['pitch']:+.1f}°",fill=fg,
+            x,_=screen(surface["center"])
+            label_y = max(y for _, y in corners) + self.font_size.get() + 5
+            canvas.create_text(x,label_y,text=f"{name}  P{surface['pitch']:+.1f}°",fill=fg,
                                font=("Microsoft YaHei UI",max(8,self.font_size.get()-1)),tags=("wing_label",name))
         self.configuration_label.set(f"{self.configuration['count']} 机 · " + "—".join(ORDERS[self.configuration["count"]]) +
                                      " · IMU 滚转 / 俯仰 · 箭头指向机头")
@@ -950,10 +1050,11 @@ class GroundStation(ParameterConsole):
         self._auto_connect_tick(now)
         self._monitor_tick(now)
         if self.gcs_pending and now > self.gcs_pending["deadline"]:
+            self._sensor_request_failed(self.gcs_pending)
             verb = self.gcs_pending["verb"]
             self._link_event("timeout", "GCS " + verb)
             self.gcs_pending = None
-            if verb == "CAPS" and not self.caps and not self.hitl:
+            if verb == "CAPS" and (self.reconnecting or not self.caps) and not self.hitl:
                 self.auto_probe = True
                 self.next_link_check = now + 1
             if verb == "RC_MAP":
@@ -965,9 +1066,11 @@ class GroundStation(ParameterConsole):
         self._run_deferred_action()
         self.radio_tuning.submit()
         if self.sensor_calibration and now >= self.sensor_calibration["deadline"]:
+            key = self.sensor_calibration["sensor"]
             self.sensor_calibration = None
-            self.sensor_note.set("校准结果未确认，请检查连接；飞控不会自动重复校准，可通过 GCS CAL_STATUS 查询结果。")
-            self.status.set(self.sensor_note.get())
+            text = "校准结果未确认，请检查连接。飞控不会自动重复校准。"
+            self.sensors.result(key, "未确认", 0, text)
+            self.status.set(text)
             self._update_controls()
         if self.radio_calibration and not self.radio_calibration.closed and now - self.last_data > 2:
             self.radio_calibration.cancel("数传数据中断，校准已取消，原参数保持不变")
@@ -980,31 +1083,98 @@ class GroundStation(ParameterConsole):
             elif self.auto_probe and now >= self.next_link_check:
                 self.auto_probe = False
                 self._request("CAPS", automatic=True)
+            elif self.reconnecting:
+                pass  # Wait for the current link's CAPS before allowing new operations.
+            elif self.refresh_pending and not self.radio_calibration and not self.hitl:
+                self.read_parameters()
+                if self.pending and self.pending["kind"] == "READ":
+                    self.terminal_filter.register(self.pending["id"], "READ")
+            elif self.page == "校准" and self.sensors.pending and self.caps and not self.radio_calibration:
+                self._request("TIMES", automatic=True)
+                if self.gcs_pending and self.gcs_pending["verb"] == "TIMES":
+                    self.sensors.pending = False
             elif self._streaming():
                 pass  # Live frames do not consume a request slot.
-            elif self.caps and (self.page in ("飞行", "遥控器", "校准")
+            elif self.caps and (self.page in ("飞行", "遥控器") or (self.page == "校准" and self.hitl)
                                or (self.page == "参数" and self.caps.get("rc_map") in ("1", "2", "3"))
-                               or (self.page == "串口助手" and self.link_type.get() == "USB" and self.caps.get("sd_files") == "USB_V1")
+                               or (self.page == "串口助手" and self.direct_usb and self.caps.get("sd_files") == "USB_V1")
                                or self.radio_calibration):
                 self._request("DATA", automatic=True)
             elif self.auto_connect.get() and not self.auto_paused and now >= self.next_link_check:
                 self._request("CAPS", automatic=True)
         age = now - self.last_data if self.last_data else float("inf")
-        fresh = self.connected and age <= 2
-        self.freshness.set(f"● 实时 · 更新于 {age:.1f} 秒前" if fresh else "● 数据已过期 / 等待飞控数据")
-        if not fresh and self.data:
+        # Allow jitter around a 2 s stream interval for display only. Operations
+        # such as reboot and calibration still check their own sample age.
+        display_timeout = 3 if self.monitor.low_bandwidth else 2
+        fresh = self.connected and not self.reconnecting and age <= display_timeout
+        self.freshness.set(f"● 实时  ·  {age:.1f} 秒前" if fresh else
+                           "● 数据已过期" if self.data else "等待飞控数据")
+        badge = "Accent.TLabel" if fresh else "Warning.TLabel" if self.data else "Muted.TLabel"
+        if self.fresh_badge.cget("style") != badge:
+            self.fresh_badge.configure(style=badge)
+        if self.hitl and not fresh and self.data:
             self.data.clear()
             self._render_data()
             self._update_controls()
-        if self.configuration and now - self.last_configuration > 2:
+        if (self.hitl or fresh) and self.configuration and now - self.last_configuration > display_timeout:
             self.configuration.clear()
-            self._draw_horizon()
-            self._draw_configuration()
+            self._queue_flight_paint()
         self.station_timer = self.root.after(200, self._station_tick)
 
-    def disconnect(self):
-        if self.connected:
-            self._link_event("disconnected")
+    def _port_info(self):
+        try:
+            for port in list_ports.comports():
+                if port.device.lower() == self.port.get().strip().lower():
+                    return port
+        except OSError:
+            pass
+        return None
+
+    @staticmethod
+    def _identity(port):
+        return (port.vid, port.pid, port.serial_number) if port is not None else None
+
+    def _open_worker(self, baud):
+        if not self.reconnecting:
+            port = self._port_info()
+            self.port_identity = self._identity(port)
+            self.direct_usb = self.hitl or flight_controller_port(port)
+        super()._open_worker(baud)
+
+    def _transport_lost(self, reason):
+        if self.hitl or not (self.connected or self.reconnecting):
+            return super()._transport_lost(reason)
+        self._suspend_session(reason)
+
+    def _suspend_session(self, reason, *, keep_open=False):
+        # Keep only the last verified display. Never resume an operation or
+        # let a late acknowledgement complete a request from another worker.
+        self.reconnecting = True
+        if ((self.pending and self.pending["kind"] in ("SET", "RESET_SD"))
+                or (self.gcs_pending and self.gcs_pending["verb"] in ("RC_MAP", "RC_SAVE", "CALIBRATE", "REBOOT"))):
+            reason += "。操作结果未确认，请核对，未自动重发"
+        if not self.parameters_stale or (self.pending and self.pending["kind"] == "READ"):
+            self._mark_parameters_stale("连接中断，数据已过期")
+        if keep_open:
+            self.file_import = self.pending = None
+            self.received_parameters.clear()
+            if hasattr(self.framer, "read"):
+                self.framer.read = None
+                self.framer.writes.clear()
+        else:
+            self._stop_worker()
+        self._reset_transactions()
+        if self.page == "校准":
+            self.sensors.reset("数据过期")
+        self.auto_next_scan = time.monotonic() + 1
+        self.freshness.set("数据已过期，等待恢复")
+        self.status.set(reason)
+        self._update_controls()
+
+    def _reset_transactions(self):
+        self.gcs_pending = None
+        self.refresh_pending = False
+        self.radio_tuning.cancel_changes()
         self.monitor = TelemetryMonitor()
         self.was_online = None
         self.heartbeat_label.set("")
@@ -1018,23 +1188,25 @@ class GroundStation(ParameterConsole):
         self.deferred_action = None
         if self.radio_calibration:
             self.radio_calibration.cancel("串口已断开，校准已取消")
+        self.auto_probe = True
+        self.last_data = self.last_configuration = 0
+
+    def disconnect(self):
+        if self.connected or self.reconnecting:
+            self._link_event("disconnected")
+        self._reset_transactions()
+        self.port_identity = None
         self.auto_next_scan = time.monotonic() + 2
-        self.gcs_pending = None
         self.caps.clear()
         self.data.clear()
         self.configuration.clear()
-        self.last_configuration = 0
         self.config_supported = True
-        self.last_data = 0
-        self.auto_probe = True
         super().disconnect()
+        self.freshness.set("等待飞控数据")
         self._render_data()
-        self._draw_configuration()
-        self.sensor_tree.delete(*self.sensor_tree.get_children())
         self.device_label.set("固件能力尚未识别")
         self.radio_label.set("接收机：未识别")
-        self.sensor_note.set("连接并识别固件后显示传感器。")
-        self.calibration_progress.set(0)
+        self.sensors.reset("等待连接")
 
     def close(self):
         if self.connected:
@@ -1048,6 +1220,9 @@ class GroundStation(ParameterConsole):
             self.auto_detector.stop()
             self.auto_detector.join(timeout=0.5)
         self.root.after_cancel(self.station_timer)
+        for handle in (self._resize_id, self._paint_id):
+            if handle is not None:
+                self.root.after_cancel(handle)
         self._save_settings()
         super().close()
 

@@ -9,15 +9,16 @@
 A 主机（含单机配置）负责整体滚转、偏航角速度、油门、构型及本机俯仰；B～G 从机负责本机俯仰及本机副翼交联/阻尼。`control_pipeline.cpp` 按当前模式发布完整控制结果。详细优先级与触发条件见[任务与数据流](architecture.md#freertos-任务与数据流)。
 
 ```text
-增稳    本机 IMU（约 500 Hz）→ Stabilize 锁存本机、目标和左右机快照
+本机 IMU（约 500 Hz）→ 锁存测量、模式、目标和邻机快照 → Control
+增稳    Control 的增稳分支
           ├─ 先算外环，生成俯仰、滚转和构型角速度目标
           └─ 再算内环，完成俯仰、滚转、构型、偏航及本机阻尼
 主机    Radio → Flight Mode Manager → 统一发布模式、手动杆量和增稳目标
-手动    主机 Flight Mode Manager / 从机本机 IMU → Manual 直通和本机阻尼
+手动    Control 的手动分支 → 直通和本机阻尼
 空速    AirSensor（200 Hz 采集、判定有效性、低通）→ 50 Hz 发布 → Airspeed（含无效事件）→ 发布 PI 或直通油门
 机间    任一侧完整有效帧 → 更新缓存，等下一批本机 IMU 使用
 
-Stabilize 或 Manual 完成 → Mixer
+Control 完成 → Mixer
   主机 → 读取最新基础油门 → mixMasterCommands() → generateSlaveCommand() → 通知 Links 下发
          ├─ mixCommonChannels()
          ├─ mixEquivalentRoll() 或 mixSegmentedRoll() → RollAllocation
@@ -128,6 +129,6 @@ Stabilize 或 Manual 完成 → Mixer
 
 各节点调用 `mixAndMapControls()` 读取控制结果与该拍的本机、邻机输入，完成混控与 PWM 映射。新链路数据不会替换本拍的输入。实飞由 `applyActuatorCommands()` 执行锁定检查、限幅和本机输出。HIL/SIL 通过同一个 `finalizeActuatorPwm()` 应用虚拟锁定和限幅。主机 Mixer 在采用新控制结果时通过 `publishChildCommands()` 发布下行命令，从机 IMU 通过 `publishLocalImuState()` 发布本机状态，链路任务负责组帧、发送和转发。物理映射与安全位置见 [固件指南](firmware-guide.md#执行器映射与方向迁移)。
 
-机间传输 PWM 缩放前的 int16 定点逻辑输出，比例为 4096，范围为 `[-8,32767/4096]`；正常未饱和范围的最近整数舍入误差至多为 1/8192 逻辑量。俯仰目标按 0.1°编码，40 字节命令帧须在所有节点保持同一语义，详见 [机间通讯模块](../src/interaircraft_comm/README.md)。
+机间传输 PWM 缩放前的 int16 定点逻辑输出，比例为 4096，范围为 `[-8,32767/4096]`；正常未饱和范围的最近整数舍入误差至多为 1/8192 逻辑量。俯仰目标按 0.001 rad 编码，48 字节命令帧须在所有节点保持同一语义，详见 [机间通讯模块](../src/interaircraft_comm/README.md)。
 
 当前保留首帧判断、有效帧缓存、校验和转发逻辑，没有新增命令超时后自动切换模式或覆盖输出的策略；`radioInputValid()` 仍用于原有地面站、解锁与校准入口。状态链新鲜度与本机锁定保护不能代替命令超时处理。INDI 计算和融合后舵面估计范围见 [INDI 说明](indi-variable-naming.md#模型与使用限制)；目标验收见 [软件需求](requirements.md)。

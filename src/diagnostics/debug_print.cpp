@@ -91,7 +91,7 @@ void printAirspeed(int enabled) {
       static_cast<unsigned long>(diagnostic.successfulReads),
       static_cast<unsigned long>(diagnostic.failedReads));
   if (length <= 0 || static_cast<size_t>(length) >= sizeof(text)) return;
-  if (!queueDiagnosticOutput(text, length)) return;
+  if (!queueUsbDiagnosticOutput(text, length)) return;
   last = now;
 }
 
@@ -115,7 +115,7 @@ void printControlMode(int enabled) {
       static_cast<int>(sample.previousPitchController), sample.mixerStrategyCommand, sample.configurationControlScale,
       sample.configurationAngle, static_cast<int>(sample.brakeEnabled), static_cast<int>(sample.controlModeChanged));
   if (length <= 0 || static_cast<size_t>(length) >= sizeof(text)) return;
-  if (!queueDiagnosticOutput(text, length)) return;
+  if (!queueUsbDiagnosticOutput(text, length)) return;
   last = now;
   ++frame;
 }
@@ -136,7 +136,7 @@ void printActuatorOutput(int enabled) {
       static_cast<unsigned long>(frame + 1), sample.ActuatorOutput[0], sample.ActuatorOutput[1],
       sample.ActuatorOutput[2], sample.ActuatorOutput[3], sample.ActuatorOutput[4]);
   if (length <= 0 || static_cast<size_t>(length) >= sizeof(text)) return;
-  if (!queueDiagnosticOutput(text, length)) return;
+  if (!queueUsbDiagnosticOutput(text, length)) return;
   last = now;
   ++frame;
 }
@@ -318,18 +318,16 @@ void printLoopRate(int enabled) {
     output.print(F(" trace_error:")); output.print(RtosTrace::failed());
 #endif
     const FlightStackMargins stacks = flightStackMargins();
-    output.print(F(" stack_words(storage/params/airSensor/rotate/strain/baro/hmi/links/imu/stabilize/manual/speed/mixer/radio/flightModeManager/telemetry/logger):"));
+    output.print(F(" stack_words(storage/params/airSensor/rotate/strain/hmi/links/imu/control/speed/mixer/radio/flightModeManager/telemetry/logger):"));
     output.print(stacks.storage); output.print('/');
     output.print(stacks.parameter); output.print('/');
     output.print(stacks.airSensor); output.print('/');
     output.print(stacks.rotate); output.print('/');
     output.print(stacks.strain); output.print('/');
-    output.print(stacks.barometer); output.print('/');
     output.print(stacks.hmi); output.print('/');
     output.print(stacks.links); output.print('/');
     output.print(stacks.imu); output.print('/');
-    output.print(stacks.stabilize); output.print('/');
-    output.print(stacks.manual); output.print('/');
+    output.print(stacks.control); output.print('/');
     output.print(stacks.airspeed); output.print('/');
     output.print(stacks.mixer); output.print('/');
     output.print(stacks.radio); output.print('/');
@@ -337,6 +335,9 @@ void printLoopRate(int enabled) {
     output.print(stacks.telemetry); output.print('/');
     output.print(stacks.logger);
     const auto pipe = imuPipelineStats();
+    const auto sensors = detectedAuxiliarySensors();
+    output.print(F(" aux(air/rotate):"));
+    output.print(int(sensors.airspeed)); output.print('/'); output.print(int(sensors.rotate));
     output.print(F(" gyr:")); output.print(pipe.gyroSamples);
     output.print(F(" acc:")); output.print(pipe.accelSamples);
     output.print(F(" fifo_reset:")); output.print(pipe.fifoResets);

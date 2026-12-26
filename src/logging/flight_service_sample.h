@@ -1,6 +1,6 @@
 #pragma once
 
-#include "control/control_types.h"
+#include "interaircraft_comm/interaircraft_comm.h"
 #include "sensors/sensor_processing.h"
 
 // Logger 的 50 Hz 快照。无新混控时保留命令，更新测量并置 dt = 0。
@@ -28,6 +28,7 @@ struct FlightServiceSample {
   ThrottleControlOutput throttleControlOutput;
   ConfigurationControlOutput configurationControlOutput;
   ActuatorCommand local;
+  LinkLogTimes linkTimes;
 };
 
 void copyFlightServiceSample(FlightServiceSample &destination);

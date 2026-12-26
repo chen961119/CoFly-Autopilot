@@ -22,7 +22,7 @@ void printControlMode(int enabled = 0);
 // enabled=1 时以独立的 10 Hz 节流打印本机空速（m/s）。
 void printAirspeed(int enabled = 0);
 
-// USB/X6 双链路非阻塞诊断输出；默认关闭，仅 enabled=1 时按各自 10 Hz 节流打印。
+// USB 非阻塞诊断输出；默认关闭，仅 enabled=1 时按各自 10 Hz 节流打印。
 void printRadioData(int enabled = 0);
 void printDesiredState(int enabled = 0);
 void printConfigurationData(int enabled = 0);

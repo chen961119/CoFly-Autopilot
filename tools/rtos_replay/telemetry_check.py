@@ -1,12 +1,13 @@
 """Replay X6 wire bytes through the ground station. Add --ui for the Tk integration test."""
-from collections import Counter
 from pathlib import Path
 import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "ground_station"))
-from protocol import ReplyFramer, parameter_from_fields
+import tempfile
+from protocol import parameter_from_fields
+from x6_link import RadioLink
 from station_protocol import decode_fields
 from telemetry_monitor import STREAM_KINDS, TelemetryMonitor
 from terminal_filter import AutomaticQueryFilter
@@ -14,16 +15,23 @@ from terminal_filter import AutomaticQueryFilter
 
 def check_telemetry(exe):
     wire = subprocess.check_output([exe])
-    framer = ReplyFramer()
     replies = []
-    for i in range(0, len(wire), 19):
-        replies.extend(framer.feed(wire[i:i+19]))
-    assert len(replies) == len(wire.splitlines())
+    with tempfile.TemporaryDirectory() as cache:
+        radio = RadioLink(lambda _: None, Path(cache), query_tuning=False)
+        radio.select("binary")
+        radio.send(b"PARAM READ 2\n")
+        for i in range(0, len(wire), 19):
+            for message in radio.feed(wire[i:i+19]):
+                if message[:2] == (2, "END"):
+                    radio.send(b"PARAM SET 5 value_10 2\n")
+                if message[1] != "PROGRESS":
+                    replies.append(message)
+        assert radio.bad == 0 and not radio.buf
     by_id = [(rid, kind) for rid, kind, _ in replies]
     for pair in [(1, "CAPS"), (2, "BEGIN"), (2, "END"), (3, "PING"), (4, "PING"),
                  (5, "OK"), (6, "CONFIG"), (7, "CAPS"), (8, "CAPS")]:
         assert by_id.count(pair) == 1, pair
-    assert b"USB_REQUIRED" in wire and b"LINE_TOO_LONG" in wire and b"SD_KEEP" not in wire
+    assert (77, "ERROR") in by_id and (55, "OK") not in by_id and b"SD_KEEP" not in wire
     listing = replies[by_id.index((2, "BEGIN"))+1:by_id.index((2, "END"))]
     assert len({parameter_from_fields(fields).name for rid, kind, fields in listing
                 if (rid, kind) == (2, "VALUE")}) == 122
@@ -32,11 +40,19 @@ def check_telemetry(exe):
               if not rid and kind in STREAM_KINDS]
     assert [v["seq"] for _, v in stream] == list(range(len(stream)))
     stats = [v for kind, v in stream if kind == "LINK"]
-    assert [v["config_hz"] for v in stats[:10]] == [2] + 5*[1] + 4*[2]
+    assert {v["config_hz"] for v in stats} == {2.5, 10} and stats[-1]["config_hz"] == 10
     assert stats[-1]["stalls"] == 1 and stats[-1]["skipped"] >= 1
-    first = Counter(kind for kind, v in stream if v["seq"] < 9)
-    assert first == {"DATA": 5, "CONFIG": 2, "HEARTBEAT": 1, "LINK": 1}
-    assert sum(kind == "DATA" and v["ms"] < 10000 for kind, v in stream) == 50
+    # The congestion hint expires during the read. Both conditions share
+    # one low-bandwidth mode, so it must stay active through the last VALUE.
+    during = [(kind, decode_fields(kind, fields)) for rid, kind, fields in listing
+              if not rid and kind in STREAM_KINDS]
+    assert all(v["config_hz"] == 2.5 for kind, v in during if kind == "LINK")
+    for kind, target in (("HEARTBEAT", 1000), ("DATA", 400), ("CONFIG", 400), ("LINK", 800)):
+        stamps = [v["ms"] for k, v in during if k == kind]
+        assert len(stamps) >= 4 and all(abs(b-a-target) < 100 for a,b in zip(stamps, stamps[1:]))
+    for kind, target in (("DATA", 100), ("CONFIG", 100), ("LINK", 200)):
+        normal = [v["ms"] for k, v in stream if k == kind and 12000 <= v["ms"] < 15500]
+        assert len(normal) >= 6 and all(abs(b-a-target) < 35 for a,b in zip(normal, normal[1:]))
 
     monitor = TelemetryMonitor()
     assert monitor.online(0) is None and monitor.online(3.01) is False
@@ -57,9 +73,11 @@ def check_telemetry(exe):
     assert monitor.accept("DATA", {"seq": 0}, 7) and monitor.lost == 3
     assert not monitor.accept("DATA", {"seq": 0}, 7)
     mask = AutomaticQueryFilter()
+    wire = "".join("@COFLY\t%d\t%s\t%s\n" % (i, k, "\t".join(f))
+                   for i, k, f in replies).encode()
     visible = b"".join(mask.feed("rx", wire[i:i+73]) for i in range(0, len(wire), 73))
-    assert b"seq=" not in visible and b"USB_REQUIRED" in visible and b"\t6\tCONFIG" in visible
-    print("OK complete-line USB/X6, triggered parameters, storage deadlines and retries, 5/2/1 Hz streams, recovery")
+    assert b"seq=" not in visible and b"SYNTAX" in visible and b"\t6\tCONFIG" in visible
+    print("OK USB text / X6 binary, triggered parameters, storage deadlines and retries, 10/2.5 Hz X6 CONFIG, recovery")
     return replies
 
 
@@ -76,7 +94,7 @@ def check_ui(replies):
         station.worker = MagicMock()
         station.connected = True
         station.auto_probe = False
-        # Neither visiting a page nor reconnecting on it downloads the parameter table.
+        # Page changes alone never issue READ. The initial CAPS queues one refresh.
         for page in ("参数", "遥控器", "飞行"):
             station.show_page(page)
             station._station_tick()
@@ -89,7 +107,9 @@ def check_ui(replies):
             rid, kind, fields = reply
             if (rid, kind) == (2, "BEGIN"):
                 station.show_page("参数")
-                station.parameter_read.invoke()
+                assert station.refresh_pending
+                station.monitor.next_ping = time.monotonic() + 5
+                station._station_tick()
                 assert station.pending["kind"] == "READ"
                 station.show_page("飞行")
             if (rid, kind) == (5, "OK"):
@@ -100,10 +120,10 @@ def check_ui(replies):
                 dropped = True
                 continue
             station._handle_reply(reply)
-            if kind == "DATA" and station.pending:
+            if kind == "DATA" and station.pending and station.pending["kind"] == "READ":
                 data_while_reading += 1
         assert station.caps["stream"] == "1" and station.monitor.lost == 1
-        assert data_while_reading > 15 and station.configuration["count"] == 3 and station.data
+        assert data_while_reading >= 1 and station.configuration["count"] == 3 and station.data
         assert not station.pending and station.parameters["value_10"].value == 2
         station._station_tick()
         assert station.link_summary.get() and "在线" in station.heartbeat_label.get()
@@ -120,24 +140,39 @@ def check_ui(replies):
         assert station.parameters["value_10"].value == 2
         assert sum(command.startswith(b"PARAM READ ") for command in sent) == 1
         assert not any(command.startswith((b"GCS DATA ", b"GCS CONFIG ")) for command in sent)
-        # Successful saves must not silently trigger a full read either.
+        # Each confirmed change queues one read. Publish only at END.
+        def complete_refresh():
+            station._station_tick()
+            assert station.pending["kind"] == "READ" and not station.refresh_pending
+            rid = station.pending["id"]
+            for previous_id, kind, fields in replies:
+                if previous_id == 2 and kind in ("BEGIN", "VALUE", "END"):
+                    station._handle_reply((rid, kind, fields))
+            assert not station.pending and not station.parameters_stale
+            assert len(station.parameters) == 122 and station.read_bar["value"] == 100
+
         station.show_page("参数")
         station._start_request("RESET_SD")
         station._handle_reply((station.pending["id"], "RESET_SD", ["100", "SAVED"]))
-        assert station.pending is None and not station.parameters
+        assert station.pending is None and station.parameters_stale
+        complete_refresh()
         station._request("RC_SAVE", *(["1000", "2000", "1500", "1"] * 4))
         with patch.object(main.messagebox, "showinfo") as saved:
             station._handle_reply((station.gcs_pending["id"], "RC_SAVE", ["status=SAVED"]))
             saved.assert_called_once()
-        station._station_tick()
-        assert station.pending is None and not station.parameters
-        assert sum(c.args[0].startswith(b"PARAM READ ") for c in station.worker.send.call_args_list) == 1
+        complete_refresh()
+        station._calibration_result(dict(sensor="IMU", status="APPLIED", progress=100, storage="PENDING"))
+        complete_refresh()
+        assert sum(c.args[0].startswith(b"PARAM READ ") for c in station.worker.send.call_args_list) == 4
         station.monitor.heartbeat -= 4
         station._monitor_tick(time.monotonic())
         assert "超时" in station.heartbeat_label.get() and station.connected and station.data
         station.events.put((station.connection_id, "error", "simulated port loss"))
         station._poll()
-        assert not station.connected and not station.data and not station.monitor.received
+        assert not station.connected and station.reconnecting and station.data
+        assert len(station.parameters) == 122 and station.parameters_stale
+        station.toggle_connection()
+        assert not station.reconnecting and not station.parameters and not station.data
         assert "serial_error" in station.event_path.read_text(encoding="utf-8")
         # The old request protocol must still be usable with non-stream firmware.
         station.worker = MagicMock()
@@ -158,7 +193,7 @@ def check_ui(replies):
                                [f for f in data if not f.startswith("seq=")]))
         assert station.gcs_pending["verb"] == "CONFIG"
         station.close()
-    print("OK Tk: manual-only parameter refresh, lost CONFIG, live data, heartbeat, reconnect and legacy polling")
+    print("OK Tk: automatic parameter refresh, lost CONFIG, heartbeat, retained snapshot and legacy polling")
 
 
 if __name__ == "__main__":

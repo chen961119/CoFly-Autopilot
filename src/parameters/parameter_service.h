@@ -11,11 +11,8 @@ void pollParameterService();
 bool requestRadioTuning();
 void serviceRadioTuning(bool enabled);
 #endif
-// Only Telemetry consumes the diagnostic queue.
-bool takeDiagnosticOutput(char *text, size_t capacity, size_t &length, bool &usbOnly);
-// Best-effort complete diagnostic frame on each idle USB/X6 session.
-// Busy links drop independently; poll drains accepted frames without blocking.
-bool queueDiagnosticOutput(const char *text, size_t length);
+// Telemetry drains best-effort diagnostics on idle USB only.
+bool takeDiagnosticOutput(char *text, size_t capacity, size_t &length);
 bool queueUsbDiagnosticOutput(const char *text, size_t length);
 // Keep locked-only, durable transactions locked until verified or rejected.
 bool parameterMaintenanceBusy();
@@ -47,7 +44,7 @@ bool saveImuCalibrationParameters(const float *offsets, ParameterStore::WriteVer
 // Parse/validate all CH1-4 MIN/MAX/TRIM/REV values; persist one SD snapshot
 // before applying to RAM. Failure leaves the live radio parameters unchanged.
 bool saveRadioCalibrationParameters(const char *const *values);
-// Returns a protocol error code or nullptr on success (RAM only when SD saving is disabled).
+// Without a mounted card the validated mapping uses normal delayed SD persistence.
 const char *saveRadioTuning(char *const *fields, char *const *levels = nullptr);
 
 struct HilParameterInitReport {

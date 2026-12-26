@@ -3,8 +3,8 @@
 #include <Arduino.h>
 #include "parameters/parameter_service.h"
 
-// Build one complete diagnostic before offering it to the shared USB/X6 TX
-// cursors. Oversized frames are dropped whole, never emitted as partial lines.
+// Build one complete diagnostic before offering it to the USB TX
+// cursor. Oversized frames are dropped whole, never emitted as partial lines.
 class DiagnosticFrame : public Print {
 public:
   using Print::write;
@@ -19,7 +19,7 @@ public:
   bool send() {
     if (overflow || !length) return false;
     if (text[length - 1] != '\n') write('\n');
-    return !overflow && queueDiagnosticOutput(text, length);
+    return !overflow && queueUsbDiagnosticOutput(text, length);
   }
 
 private:

@@ -19,7 +19,27 @@ namespace {
 int32_t commandLinkDebug = 1;
 int32_t sensorLinkDebug = 0;
 
+// Links is the only writer. Record the incoming pair before stamping a forwarded
+// command with this board's times for the opposite physical port.
+LinkLogTimes linkTimes;
+LinkTimestamps *portTimes(Stream *port) {
+  if (port == &LeftLinkSerial) return &linkTimes.left;
+  if (port == &RightLinkSerial) return &linkTimes.right;
+  return nullptr;
+}
+
+void recordReception(Stream *port, uint32_t receivedUs, uint32_t peerSendUs, uint32_t peerReceiveUs) {
+  if (auto *times = portTimes(port)) {
+    times->localReceiveUs = receivedUs;
+    times->peerSendUs = peerSendUs;
+    times->peerReceiveUs = peerReceiveUs;
+  }
+}
 } // namespace
+
+void resetLinkLogTimes() { linkTimes = {}; }
+// Logger copies these fields inside the same critical section as the rest of its snapshot.
+LinkLogTimes lastLinkLogTimes() { return linkTimes; }
 
 int32_t &commandLinkDebugSetting() { return commandLinkDebug; }
 int32_t &sensorLinkDebugSetting() { return sensorLinkDebug; }
@@ -89,6 +109,10 @@ void AircraftCommandLink::sendPreparedChildCommands(uint32_t generation) {
   uint8_t buffer[FRAME_SIZE] = {};
   buffer[0] = 0x55;
   buffer[1] = 0x60;
+  auto *times = portTimes(transmitPort);
+  commandPayload.receiveTimeUs = times ? times->localReceiveUs : 0;
+  const uint32_t sendUs = interaircraftClockUs();
+  commandPayload.sendTimeUs = sendUs;
   std::memcpy(buffer + HEADER_SIZE, &commandPayload, sizeof(commandPayload));
   uint8_t checksum = 0;
   for (size_t index = 0; index < FRAME_SIZE - CHECKSUM_SIZE; ++index)
@@ -101,6 +125,7 @@ void AircraftCommandLink::sendPreparedChildCommands(uint32_t generation) {
   if (submitted == sizeof(buffer)) {
     blocked = false;
     lastTransmitGeneration = generation;
+    if (times) times->localSendUs = sendUs;
     ++sentFrames;
   }
 }
@@ -113,12 +138,12 @@ void AircraftCommandLink::receiveCommandData(int debug) {
   if (!Hil::serialRxAllowed(Hil::LinkKind::Command, this)) return;
 #endif
   for (unsigned n = 0; n < 128; ++n) {
-    uint32_t receivedMs, sequence;
+    uint32_t receivedMs, receivedUs, sequence;
 #if !COFLY_BUILD_HIL
     static_assert(FRAME_SIZE == FrameRx::CommandSize, "Flight UART framing changed");
     if (receivePort == &LeftLinkSerial || receivePort == &RightLinkSerial) {
       if (n || !FrameRx::takeLink(receivePort == &LeftLinkSerial, receiveBuffer, FRAME_SIZE,
-                                  receivedMs, sequence)) break;
+                                  receivedMs, sequence, &receivedUs)) break;
     } else
 #endif
     {
@@ -151,12 +176,14 @@ void AircraftCommandLink::receiveCommandData(int debug) {
       if (!Hil::serialAcceptFrame(Hil::LinkKind::Command, this, receiveBuffer, FRAME_SIZE)) return;
 #endif
       receivedMs = interaircraftClockMs();
+      receivedUs = interaircraftClockUs();
       sequence = receivedGeneration + 1;
     }
     // An invalid mode must not replace a pending valid relay frame.
     if (localAircraftLevel < 2 || localAircraftLevel > CHILD_COUNT + 1 ||
         receiveBuffer[HEADER_SIZE] > static_cast<uint8_t>(STABILIZE_MODE)) continue;
     std::memcpy(&commandPayload, receiveBuffer + HEADER_SIZE, sizeof(commandPayload));
+    recordReception(receivePort, receivedUs, commandPayload.sendTimeUs, commandPayload.receiveTimeUs);
     dataReceived = true;
     lastCommandMs = receivedMs;
     receivedGeneration = sequence;
@@ -222,12 +249,12 @@ bool AircraftSensorLink::receiveSensorData(AircraftPeerState &peers, int debug) 
   if (!Hil::serialRxAllowed(Hil::LinkKind::Sensor, this)) return false;
 #endif
   for (unsigned n = 0; n < 128; ++n) {
-    uint32_t receivedMs, sequence;
+    uint32_t receivedMs, receivedUs, sequence;
 #if !COFLY_BUILD_HIL
     static_assert(FRAME_SIZE == FrameRx::StateSize, "Flight UART framing changed");
     if (receivePort == &LeftLinkSerial || receivePort == &RightLinkSerial) {
       if (n || !FrameRx::takeLink(receivePort == &LeftLinkSerial, receiveBuffer, FRAME_SIZE,
-                                  receivedMs, sequence)) break;
+                                  receivedMs, sequence, &receivedUs)) break;
     } else
 #endif
     {
@@ -259,12 +286,14 @@ bool AircraftSensorLink::receiveSensorData(AircraftPeerState &peers, int debug) 
       if (!Hil::serialAcceptFrame(Hil::LinkKind::Sensor, this, receiveBuffer, FRAME_SIZE)) return false;
 #endif
       receivedMs = interaircraftClockMs();
+      receivedUs = interaircraftClockUs();
       sequence = receivedFrameCount + 1;
     }
     // 在复制为 bool 前验证其线上表示，避免读取非法 bool 值。
     if (receiveBuffer[HEADER_SIZE + offsetof(SensorPayload, isLeft)] != static_cast<uint8_t>(expectedLeft))
       continue;
     std::memcpy(&sensorPayload, receiveBuffer + HEADER_SIZE, sizeof(sensorPayload));
+    recordReception(receivePort, receivedUs, sensorPayload.sendTimeUs, sensorPayload.receiveTimeUs);
     getSensorLink(peers);
     updated = dataReceived = true;
     receivedFrameCount = sequence;
@@ -374,6 +403,10 @@ void AircraftSensorLink::forwardReceivedChildSensors(const LocalLinkState &local
   uint8_t buffer[FRAME_SIZE] = {};
   buffer[0] = 0x55;
   buffer[1] = 0x71;
+  auto *times = portTimes(transmitPort);
+  sensorPayload.receiveTimeUs = times ? times->localReceiveUs : 0;
+  const uint32_t sendUs = interaircraftClockUs();
+  sensorPayload.sendTimeUs = sendUs;
   std::memcpy(buffer + HEADER_SIZE, &sensorPayload, sizeof(sensorPayload));
   uint8_t checksum = 0;
   for (size_t index = 0; index < FRAME_SIZE - CHECKSUM_SIZE; ++index)
@@ -386,6 +419,7 @@ void AircraftSensorLink::forwardReceivedChildSensors(const LocalLinkState &local
   if (submitted == sizeof(buffer)) {
     blocked = false;
     lastTransmitGeneration = generation;
+    if (times) times->localSendUs = sendUs;
     ++sentFrames;
   }
 }

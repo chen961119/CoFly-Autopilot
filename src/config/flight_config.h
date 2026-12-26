@@ -16,6 +16,3 @@
 #endif
 
 #define USE_SBUS_RX
-
-// 启用气压计前需确认板上焊点已短接，并评估读取耗时对循环周期的影响。
-// #define USE_BAROMETER

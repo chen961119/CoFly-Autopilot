@@ -1,4 +1,8 @@
 #include "telemetry/telemetry.h"
+#include "telemetry/x6_wire.h"
+#include "parameters/radio_tuning.h"
+#include "config/aircraft_config.h"
+#include "system/flight_lock.h"
 #include "config/serial_config.h"
 #include "ground_station_service/ground_station_service.h"
 #include "parameters/parameter_service.h"
@@ -16,6 +20,44 @@ ParameterChannel usbParameters, x6Parameters, usbFiles;
 
 namespace {
 uint8_t transmitBuffer[1024];
+using ListFrame = ParameterChannel::ListFrame;
+// Only bulk VALUE messages have a publication period. Single requests, BEGIN,
+// END and live messages do not share a byte quota with the parameter dump.
+constexpr uint32_t x6ValuePeriodMs = 50;
+struct TuningStream {
+  RadioTuning::Status current{};
+  uint16_t revision = 1;
+  uint32_t requested = 0;
+  bool changed = false;
+  void sample() {
+    const auto next = RadioTuning::readStatus();
+    for (unsigned i=0; i<RadioTuning::Count; ++i) {
+      const auto &a = current.slots[i], &b = next.slots[i];
+      if (a.name!=b.name || a.active!=b.active || a.value!=b.value ||
+          a.binding.key!=b.binding.key || a.binding.low!=b.binding.low ||
+          a.binding.high!=b.binding.high || a.binding.levels!=b.binding.levels) {
+        ++revision;
+        changed = true;
+        break;
+      }
+    }
+    current = next;
+  }
+  size_t write(char *frame,size_t size) {
+    X6::Writer w(frame,size,X6::Tuning,requested);
+    w.put16(revision);
+    for (const auto &s : current.slots) {
+      w.byte(s.name ? (s.active ? 3 : 2) : s.binding.key ? 1 : 0);
+      if (!s.name) continue;
+      w.string(s.name);
+      w.real(s.binding.low); w.real(s.binding.high); w.real(s.value);
+      w.put16(s.binding.levels);
+    }
+    requested = 0;
+    changed = false;
+    return w.finish();
+  }
+} tuning;
 
 struct Schedule {
   uint32_t next = 0;
@@ -58,13 +100,33 @@ private:
   bool idle = false;
   Schedule heartbeat, data, config, quality;
   uint32_t sequence = 0, skipped = 0, stalls = 0, lastProgress = 0, slowUntil = 0;
-  bool slow = false, stalled = false;
+  bool congested = false, stalled = false;
+  bool readingList = false, lowBandwidth = false;
+  uint32_t nextValue = 0;
 
   void receive(uint32_t now);
   bool ping(uint32_t now);
   void selectFrame(uint32_t now);
+  void selectRadio(uint32_t now, size_t reply);
   void send(uint32_t now);
-  void throttle(uint32_t now) { slow = true; slowUntil = now + 5000; }
+  void throttle(uint32_t now) {
+    congested = true;
+    slowUntil = now + 5000;
+  }
+  void updateBandwidth(uint32_t now) {
+    const bool low = !usb && (readingList || congested);
+    if (low == lowBandwidth) return;
+    lowBandwidth = low;
+    // Stagger the two 10 Hz streams and LINK on both transitions.
+    quality.next = now;
+    data.next = now + 20;
+    config.next = now + (low ? 220 : 70);
+  }
+  uint32_t replyWait(uint32_t now) const {
+    if (!usb && readingList && channel.listFrame == ListFrame::Value &&
+        int32_t(nextValue - now) > 0) return nextValue - now;
+    return 0;
+  }
   void releaseReply(ParameterChannel &source) {
     source.replySize.store(0);
     if (&source == &usbFiles) wakeStorage();
@@ -106,10 +168,26 @@ bool Link::ping(uint32_t now) {
 void Link::receive(uint32_t now) {
   if (!complete) {
     complete = FrameRx::takeLine(usb, input, used, overflow, inputEpoch);
-    if (!usb) inputEpoch = epoch;
+    if (!usb && complete) {
+      inputEpoch = epoch;
+      if (overflow || !X6::decode(input,used)) {
+        used = 0;
+        overflow = complete = false;
+        return;
+      }
+      input[used] = 0;
+    }
   }
   if (!complete) return;
-  if (!ping(now)) {
+  const auto *p = reinterpret_cast<const uint8_t *>(input);
+  if (!usb && p[1]==X6::Ping) {
+    if (used==9 && p[8]<=1) {
+      pingId = X6::u32(p+4);
+      if (p[8]) throttle(now);
+    }
+  } else if (!usb && p[1]==X6::Tuning && used==8) {
+    tuning.requested = X6::u32(p+4);
+  } else if (!usb || !ping(now)) {
     const bool file = usb && !overflow && (!strncmp(input, "SD ", 3) || !strncmp(input, "SD\t", 3));
     auto &owner = file ? usbFiles : channel;
     if (owner.commandReady.load()) return; // retain this complete command
@@ -122,6 +200,57 @@ void Link::receive(uint32_t now) {
   }
   used = 0;
   overflow = complete = false;
+}
+
+void Link::selectRadio(uint32_t now, size_t reply) {
+  const uint16_t period = lowBandwidth ? 400 : 100;
+  const uint16_t statusPeriod = lowBandwidth ? 800 : 200;
+  size_t n = 0;
+  bool stream = true;
+  if (heartbeat.due(now,1000,skipped)) {
+    X6::Writer w(frame,sizeof(frame),X6::Heartbeat,sequence);
+    w.put32(now);
+    w.byte(aircraftConfigurationValid() ? aircraftId() : 0);
+    w.byte(isFlightLocked());
+    w.put16(tuning.revision);
+    n = w.finish();
+  } else if (reply && channel.listFrame!=ListFrame::None && !replyWait(now)) {
+    if (channel.listFrame==ListFrame::Begin) {
+      readingList = true;
+      updateBandwidth(now);
+      nextValue = now;
+    } else if (channel.listFrame==ListFrame::Value) {
+      nextValue = now+x6ValuePeriodMs;
+    }
+    start(channel.reply,reply,&channel);
+    return;
+  } else if (pingId) {
+    X6::Writer w(frame,sizeof(frame),X6::Ping,pingId);
+    w.put32(now);
+    n = w.finish();
+    pingId = 0;
+    stream = false;
+  } else if (data.due(now,period,skipped)) {
+    tuning.sample();
+    n = x6GroundSample(false,false,sequence,frame,sizeof(frame));
+  } else if (quality.due(now,statusPeriod,skipped)) {
+    X6::Writer w(frame,sizeof(frame),X6::LinkStats,sequence);
+    w.put32(now); w.byte(lowBandwidth);
+    w.put16(period); w.put16(period); w.put16(statusPeriod);
+    w.put32(stalls); w.put32(skipped);
+    n = w.finish();
+  } else if (config.due(now,period,skipped)) {
+    n = x6GroundSample(true,false,sequence,frame,sizeof(frame));
+  } else if (tuning.requested || tuning.changed) {
+    n = tuning.write(frame,sizeof(frame));
+    stream = false;
+  } else {
+    if (reply && !replyWait(now)) start(channel.reply,reply,&channel);
+    return;
+  }
+  if (!n) { ++skipped; return; }
+  if (stream) ++sequence;
+  start(frame,n);
 }
 
 void Link::selectFrame(uint32_t now) {
@@ -137,6 +266,8 @@ void Link::selectFrame(uint32_t now) {
     return;
   }
 
+  if (!usb) return selectRadio(now,reply);
+  const uint32_t configPeriod = congested ? 1000 : 500;
   if (heartbeat.due(now, 1000, skipped)) {
     snprintf(frame, sizeof(frame), "@COFLY\t0\tHEARTBEAT\tms=%lu\n", (unsigned long)now);
   } else if (data.due(now, 200, skipped)) {
@@ -149,12 +280,13 @@ void Link::selectFrame(uint32_t now) {
     return;
   } else if (quality.due(now, 1000, skipped)) {
     snprintf(frame, sizeof(frame),
-             "@COFLY\t0\tLINK\tms=%lu\tconfig_hz=%u\tstalls=%lu\tskipped=%lu\n",
-             (unsigned long)now, slow ? 1u : 2u, (unsigned long)stalls, (unsigned long)skipped);
-  } else if (config.due(now, slow ? 1000 : 500, skipped)) {
+             "@COFLY\t0\tLINK\tms=%lu\tconfig_hz=%s\tstalls=%lu\tskipped=%lu\n",
+             (unsigned long)now, configPeriod == 1000 ? "1" : "2",
+             (unsigned long)stalls, (unsigned long)skipped);
+  } else if (config.due(now, configPeriod, skipped)) {
     formatGroundConfiguration(0, frame, sizeof(frame));
   } else {
-    if (reply) start(source.reply, reply, &source);
+    if (reply && !replyWait(now)) start(source.reply, reply, &source);
     return;
   }
 
@@ -173,8 +305,7 @@ void Link::selectFrame(uint32_t now) {
 void Link::send(uint32_t now) {
   if (!tx) return;
   int space = port.availableForWrite();
-  // Keep at most ~22 ms of X6 data in the UART at 57600. Otherwise a long
-  // parameter list could fill the extended TX ring ahead of live frames.
+  // Keep long parameter lists from filling the UART ring ahead of live frames.
   if (!usb && txCapacity > 128) space -= txCapacity - 128;
   if (space > 0) {
     const size_t budget = usb && borrowed && length > 1536 ? 2048 : 64;
@@ -188,7 +319,13 @@ void Link::send(uint32_t now) {
       offset += written;
       if (offset == length) {
         tx = nullptr;
-        if (borrowed) releaseReply(*borrowed);
+        if (borrowed) {
+          if (!usb && borrowed->listFrame == ListFrame::End) {
+            readingList = false;
+            updateBandwidth(now);
+          }
+          releaseReply(*borrowed);
+        }
       }
       return;
     }
@@ -206,7 +343,7 @@ void Link::poll(uint32_t session, bool ready, uint32_t now) {
     // Retain a complete line waiting for its mailbox. Only TX belongs to the old port.
     tx = nullptr;
     borrowed = nullptr;
-    slow = stalled = false;
+    congested = stalled = readingList = lowBandwidth = false;
     pingId = sequence = skipped = stalls = 0;
     epoch = session;
     channel.epoch.store(epoch);
@@ -219,8 +356,8 @@ void Link::poll(uint32_t session, bool ready, uint32_t now) {
       txCapacity = port.availableForWrite();
       heartbeat.next = now;
       data.next = now + 20;
-      config.next = now + 130;
-      quality.next = now + 360;
+      config.next = now + (usb ? 130 : 70);
+      quality.next = now + (usb ? 360 : 100);
     }
   }
   if (!(epoch & 1u)) {
@@ -229,8 +366,9 @@ void Link::poll(uint32_t session, bool ready, uint32_t now) {
     if (!deviceRebootPending()) receive(now);
     return;
   }
-  if (slow && int32_t(now - slowUntil) >= 0) slow = false;
+  if (congested && int32_t(now - slowUntil) >= 0) congested = false;
   if (!deviceRebootPending()) receive(now);
+  updateBandwidth(now);
   if (!ready) return; // CDC may need 15 ms after DTR before the first reply.
   if (!tx) {
     lastProgress = now;
@@ -245,8 +383,12 @@ uint32_t Link::delayMs(uint32_t now) const {
   if (!(epoch & 1u)) return UINT32_MAX;
   // A queued frame can span several writes. Only an active TX needs short retries.
   if (tx) return usb ? 1u : 4u;
-  if (pingId || channel.replySize.load() || (usb && usbFiles.replySize.load())) return 0;
-  uint32_t wait = UINT32_MAX;
+  if (pingId || (usb && usbFiles.replySize.load()) || (!usb && (tuning.changed || tuning.requested))) return 0;
+  uint32_t wait = channel.replySize.load() ? replyWait(now) : UINT32_MAX;
+  if (congested) {
+    if (int32_t(slowUntil - now) <= 0) return 0;
+    if (slowUntil - now < wait) wait = slowUntil - now;
+  }
   for (const auto *s : {&heartbeat, &data, &config, &quality}) {
     if (int32_t(now - s->next) >= 0) return 0;
     if (s->next - now < wait) wait = s->next - now;
@@ -255,7 +397,7 @@ uint32_t Link::delayMs(uint32_t now) const {
 }
 
 void Link::diagnostic(const char *text, size_t size) {
-  if (!idle || complete || used || overflow || pingId || slow ||
+  if (!idle || complete || used || overflow || pingId || congested ||
       channel.replySize.load() || channel.commandReady.load() || FrameRx::hasLine(usb)) return;
   memcpy(frame, text, size);
   start(frame, size);
@@ -290,10 +432,8 @@ void telemetry() {
   }
   char diagnostic[ParameterChannel::capacity];
   size_t length;
-  bool usbOnly;
-  if (!deviceRebootPending() && takeDiagnosticOutput(diagnostic, sizeof(diagnostic), length, usbOnly)) {
+  if (!deviceRebootPending() && takeDiagnosticOutput(diagnostic, sizeof(diagnostic), length)) {
     usbLink.diagnostic(diagnostic, length);
-    if (!usbOnly) x6Link.diagnostic(diagnostic, length);
   }
 }
 #endif

@@ -72,7 +72,7 @@ bool execute(Job job) {
     hilApplyRadioInput(pending);
     return true;
   case Job::FlightModeManager:
-    ready |= updateFlightModeManager(true);
+    updateFlightModeManager(true);
     return true;
   case Job::ReceiveState:   return serviceLinks(LinkWork::ReceiveState);
   case Job::ReceiveCommand: return serviceLinks(LinkWork::ReceiveCommand);

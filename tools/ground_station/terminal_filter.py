@@ -20,6 +20,9 @@ class AutomaticQueryFilter:
     def feed(self, kind, payload):
         if kind == "tx":
             parts = payload.split()
+            if (len(parts) == 3 and parts[:2] == [b"PARAM", b"READ"] and parts[2].isdigit()
+                    and len(parts[2]) <= 10 and self.requests.get(int(parts[2])) == "READ"):
+                return b""
             if len(parts) >= 3 and parts[0] == b"SD" and parts[2].isdigit() and self.requests.get(int(parts[2])) == "SD":
                 return b""
             if (len(parts) == 3 or (len(parts) == 4 and parts[1] == b"PING")) and parts[0] == b"GCS" and parts[2].isdigit():
@@ -42,6 +45,9 @@ class AutomaticQueryFilter:
                 if reply and reply[0] == 0 and reply[1] in STREAM_KINDS and any(
                         f.startswith("seq=") for f in reply[2]):
                     pass  # raw recording still receives these bytes
+                elif reply and self.requests.get(reply[0]) == "READ" and reply[1] in ("BEGIN", "VALUE", "END"):
+                    if reply[1] == "END":
+                        del self.requests[reply[0]]
                 elif reply and (self.requests.get(reply[0]) == reply[1] or
                               (self.requests.get(reply[0]) == "SD" and reply[1].startswith("SD_"))):
                     # Keep SD IDs briefly: retransmissions may have late duplicates.

@@ -29,9 +29,6 @@ class HilGroundStation(GroundStation):
         run.mkdir(parents=True)
         super().__init__(root, settings_path=folder/'settings.json')
         self.auto_connect.set(False)
-        self.link_type.set('USB')
-        self._select_link_type()
-        self.link_type_box.configure(values=('USB',))
         self.log_file = (run/'usb_rx.log').open('ab')
         self.frames = (run/'frames.jsonl').open('w', encoding='utf8')
         self.record_button.configure(text='停止原始记录')
@@ -60,7 +57,7 @@ class HilGroundStation(GroundStation):
         super()._update_controls()
         if not hasattr(self,'parameter_read'):
             return
-        for b in (self.reboot_button, self.radio_calibrate_button, self.calibration_radio_button,
+        for b in (self.reboot_button, self.radio_calibrate_button,
                   self.sd_download_button, self.parameter_reset_sd, *self.action_buttons):
             b.configure(state='disabled')
         if not self.configurable:
@@ -158,7 +155,6 @@ class HilGroundStation(GroundStation):
             self.data.clear()
             self.configuration.clear()
             self._render_data()
-            self._draw_configuration()
         label=STAGES[stage] if 0<=stage<len(STAGES) else '阶段未知'
         self.hil_status.set(f"机号 {node} / {count} · 就绪 {meta.get('hil_ready',self.identity.get('ready','?'))} · "
                             f"{label} · 会话 {key[0]} · 拍 {key[1] if meta.get('hil_valid')=='1' else '—'} · "

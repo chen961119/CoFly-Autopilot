@@ -102,8 +102,9 @@ const char *stageBindings(const FlightParameter *table, size_t count, char *cons
     const size_t index = findParameterIndex(table, count, name);
     if (index == count || !eligible(table[index])) return "NOT_TUNABLE";
     double low, high;
+    // Equal endpoints are intentional when the station binds a target at its current value.
     if (!ParameterRecord::parseValue(table[index], fields[1], low) ||
-        !ParameterRecord::parseValue(table[index], fields[2], high) || low == high) return "RANGE";
+        !ParameterRecord::parseValue(table[index], fields[2], high)) return "RANGE";
     b = {keyFor(name), static_cast<float>(low), static_cast<float>(high), static_cast<int32_t>(n)};
     if (!validLevels(table[index], b)) return "RANGE";
     if (!b.key) return "CONFLICT";
@@ -128,7 +129,6 @@ void resolve(const FlightParameter *table, size_t count) {
     unsigned matches = 0;
     for (const auto &binding : bindings) matches += binding.key == b.key;
     if (matches != 1) continue;
-    if (b.low == b.high) continue;
     const FlightParameter *match = nullptr;
     for (size_t j = 0; j < count; ++j) {
       if (!eligible(table[j]) || keyFor(table[j].name) != b.key) continue;

@@ -54,19 +54,19 @@ EEPROM 参数 `sd_param_save_enabled` 默认 1。设为 0 时照常加载 SD 参
 
 增稳空速 PI 使用独立的 `airspeed_control_enabled`、`airspeed_min/max`、`throttle_cruise`、`Kp_airspeed`、`Ki_airspeed` 和 `airspeed_lpf_hz` SD 参数；源码默认关闭（0），设为 1 后启用。范围、回退和调参说明见 [简单空速控制](../../docs/airspeed-control.md)。
 
-执行器调试：整数 SD 参数 `usb_actuator_output_debug` 默认 0，设为 1 后立即启用 `printActuatorOutput(int enabled)`，以独立的 10 Hz 节流打印本机 `ActuatorOutput[5]`。字段顺序为 ail1、ail2、ele、thro、rudd，单位 us；打印点位于最终限幅、锁定覆盖和舵机写出之后，配置无效时打印本机安全位置。USB 与 X6 数传独立发送，忙时跳过该链路，不等待发送空间。参数通过既有延迟保存机制持久化。
+执行器调试：整数 SD 参数 `usb_actuator_output_debug` 默认 0，设为 1 后立即启用 `printActuatorOutput(int enabled)`，以独立的 10 Hz 节流打印本机 `ActuatorOutput[5]`。字段顺序为 ail1、ail2、ele、thro、rudd，单位 us；打印点位于最终限幅、锁定覆盖和舵机写出之后，配置无效时打印本机安全位置。仅通过 USB 发送，忙时跳过，不等待发送空间。参数通过既有延迟保存机制持久化。
 
-空速调试：整数 SD 参数 `usb_airspeed_debug` 默认 0，仅接受 0/1。设为 1 后立即启用 `printAirspeed(int enabled)`，在空速采样之后以独立的 10 Hz 节流打印 `[AIRSPEED] airspeed=... (m/s)`；锁定或飞机身份未配置时也可查看。USB 与 X6 数传独立发送，忙时跳过该链路，不等待发送空间，不额外读取传感器。参数通过现有延迟保存机制持久化，旧参数文件缺少该项时默认关闭。
+空速调试：整数 SD 参数 `usb_airspeed_debug` 默认 0，仅接受 0/1。设为 1 后立即启用 `printAirspeed(int enabled)`，在空速采样之后以独立的 10 Hz 节流打印 `[AIRSPEED] airspeed=... (m/s)`；锁定或飞机身份未配置时也可查看。仅通过 USB 发送，忙时跳过，不等待发送空间，不额外读取传感器。参数通过现有延迟保存机制持久化，旧参数文件缺少该项时默认关闭。
 
 空速输出同时包含 `rx`（最近一次接收字节数）、`read_ok`（是否收到完整4字节）、`status`（首字节高2位，未读到完整帧时为255）、`raw`（14位压力计数）、`pressure/zero/dp`（压力、校零值、未截断差压，Pa）、`temp`（℃）、`reads/failed`（完整帧/不完整帧累计次数，包含上电校零）。这些字段为已有采样结果的快照，不增加 I²C 请求；`read_ok=1` 只说明帧完整，不代表传感器状态正常或数据新鲜。读取失败时压力和温度仍可能是旧值，需结合 `read_ok` 判断。空速为0不能单独证明传感器通信正常；无风、负差压截零和读失败都可能表现为0。
 
-控制模式调试：整数 SD 参数 `usb_control_mode_debug` 默认 0，设为 1 后立即启用 `printControlMode(int enabled)`，以独立的 10 Hz 节流打印 `initializeInitialControlMode()` 涉及变量的当前值：currentFlightMode、previousFlightMode、activePitchController、previousPitchController、mixerStrategyCommand、configurationControlScale、configurationAngle（rad）、brakeEnabled、controlModeChanged。FlightMode 数值 0/1 分别表示手动/增稳；PitchController 数值 0/1 分别表示 PID/INDI。USB 与 X6 数传独立发送，忙时跳过该链路，参数沿用 SD 延迟保存。
+控制模式调试：整数 SD 参数 `usb_control_mode_debug` 默认 0，设为 1 后立即启用 `printControlMode(int enabled)`，以独立的 10 Hz 节流打印 `initializeInitialControlMode()` 涉及变量的当前值：currentFlightMode、previousFlightMode、activePitchController、previousPitchController、mixerStrategyCommand、configurationControlScale、configurationAngle（rad）、brakeEnabled、controlModeChanged。FlightMode 数值 0/1 分别表示手动/增稳；PitchController 数值 0/1 分别表示 PID/INDI。仅通过 USB 发送，忙时跳过，参数沿用 SD 延迟保存。
 
 各控制环分别用本机积分增益控制。将对应增益设为 0 后，该环下次计算时清除历史并停止积分。滚转和俯仰的内、外环各有独立增益。参数名称和适用范围见[各环积分增益](../../docs/control-architecture.md#各环积分增益)。
 
 积分限幅：`i_limit_roll_angle`、`i_limit_roll_rate`、`i_limit_pitch_angle`、`i_limit_pitch_rate`、`i_limit_FLAP_RATE` 限制对应控制环乘 Ki 之前的误差积分，默认 0.8。`i_limit_yaw_rate` 限制乘 Ki 后的 I 项输出，默认 0.1。六项均为 float32 SD 参数，可设范围为 0～10，限制范围为各自参数的正负值，下一控制周期生效，并使用现有延迟保存机制。六路构型角速度环共用 `i_limit_FLAP_RATE`，积分历史各自独立。旧公共 `i_limit` 已移除，加载时跳过，新项缺失时使用各自默认值，迁移保存时写入新项并移除旧项。偏航的新控制律直接相加 FF、P、I、D，不再整体乘 0.573；原有同名增益和 `i_limit_yaw_rate` 已保存值仍会恢复，不自动换算，需要按新尺度检查实际参数。空速 PI 仍独立限制最终 I 项为 ±0.3。
 
-Debug 组保留 `usb_*_debug` 参数名以兼容已有 SD 文件，但所有诊断（含命令链、传感器链及 `debug_print` 函数）均同时提供给 USB 与 Serial8/X6，不依赖 USB 在线。诊断先组装完整帧，再交给对应会话的非阻塞发送游标，每周期最多发送 64 字节；等待中的命令、参数列表和存储通知优先，诊断不会插入协议回复中间。链路忙时独立丢弃新诊断帧，数传带宽不足时不保证完整采样率。
+Debug 组保留 `usb_*_debug` 参数名以兼容已有 SD 文件，所有调试文字（含命令链、传感器链及 `debug_print` 函数）只发往 USB。诊断先组装完整帧，再交给对应会话的非阻塞发送游标，每周期最多发送 64 字节；等待中的命令、参数列表和存储通知优先，诊断不会插入协议回复中间。USB 忙时跳过新诊断帧，X6 带宽留给协议数据。
 
 `debug_print` 中所有打印函数均接收 `int enabled=0`，仅参数为 1 时打印；各函数独立按 10 Hz 节流。主控在写出最终 PWM 后发布状态快照，`Telemetry` 调用 `runDebugPrints()`，读取下表中的本机 SD 整数参数。所有开关默认 0、仅接受 0/1、立即生效并沿用 SD 延迟保存；地面站动态读取参数表，无需为新开关增加固定界面项。
 
@@ -94,7 +94,7 @@ CH5～8 默认均不绑定。主机以 SD 参数 `flight_mode` 选择手动（0�
 
 LEVELS 为 0 时使用参数原来的调节方式。指定档数 N（2～65535）时，先把通道输入从 [−1,1] 转为 [0,1] 的位置 t，再用 `round(t × (N−1)) / (N−1)` 选择最近的档位。两个端点都包括在内，正好在两档中间时选择靠近 +1 的一档。实际可达档数受接收机分辨率限制。浮点保留该档的小数，整数再四舍五入。0/1 开关保留固定阈值。
 
-地面站只有在锁定时才能改动映射。固件持有维护锁直至本次保存及应用结束，失败时也会释放维护锁。解锁后仍可使用原有映射。保存映射时按当前有效通道值计算参数，和映射一起写入同一份快照。关闭 SD 保存时只更新内存。开机、保存时无信号或信号恢复后，第一帧有效输入立即生效，不需要重新拨杆。之后连续参数以归一化输入在两端之间线性插值，变化小于 0.006 时忽略抖动，中点和端点仍可精确到达。多值整数参数先线性插值再四舍五入，恰好半整数时向远离零的方向取整。反向端值同样适用。范围为 0～1 的整数开关沿用原阈值，刹车为 0.2，其余为 0。后续拨杆变化由 Parameters 对同一份 CH5～8 快照进行校验和换算，整批提交并只登记一次 SD 延迟保存。Flight Mode Manager 等提交完成后再发布本次控制目标。使用示例见[地面站说明](../../tools/ground_station/README.md#通过遥控器修改参数)。
+地面站只有在锁定时才能改动映射。固件持有维护锁直至本次保存及应用结束，失败时也会释放维护锁。解锁后仍可使用原有映射。保存映射时按当前有效通道值计算参数，和映射一起写入同一份快照。启动时无可用 SD 卡且已开启保存时，映射先在内存生效，沿用普通参数的 SD 保存、失败通知和 2 秒重试流程。已挂载的卡写入或校验失败时仍拒绝整组变更。关闭 SD 保存时只更新内存。开机、保存时无信号或信号恢复后，第一帧有效输入立即生效，不需要重新拨杆。之后连续参数以归一化输入在两端之间线性插值，变化小于 0.006 时忽略抖动，中点和端点仍可精确到达。多值整数参数先线性插值再四舍五入，恰好半整数时向远离零的方向取整。允许反向端值和等值端点。新选目标两端均使用地面站缓存的当前值，收到相同端值后各杆位均映射为这一值。范围为 0～1 的整数开关沿用原阈值，刹车为 0.2，其余为 0。后续拨杆变化由 Parameters 对同一份 CH5～8 快照进行校验和换算，整批提交并只登记一次 SD 延迟保存。Flight Mode Manager 等提交完成后再发布本次控制目标。使用示例见[地面站说明](../../tools/ground_station/README.md#通过遥控器修改参数)。
 
 ## 当前控制参数单位
 

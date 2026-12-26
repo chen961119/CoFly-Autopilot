@@ -61,11 +61,11 @@ struct Link {
   Packet partial;
   unsigned used = 0;
   Packet latest;
-  uint32_t receivedMs = 0, sequence = 0;
+  uint32_t receivedMs = 0, receivedUs = 0, sequence = 0;
   bool pending = false;
   std::atomic<uint32_t> overwritten{0};
 
-  bool feed(uint8_t b, uint32_t ms) {
+  bool feed(uint8_t b, uint32_t ms, uint32_t us) {
     if (protocol == Protocol::Disabled) return false;
     const bool command = protocol == Protocol::Command;
     const unsigned length = command ? CommandSize : StateSize;
@@ -82,7 +82,8 @@ struct Link {
     for (unsigned i = 0; i < length-1; ++i) sum += p[i];
     if (sum == b && (command ? p[2] <= 1 : p[2] == uint8_t(protocol == Protocol::LeftState))) {
       used = 0;
-      receivedMs = ms; // Capture time, not the later task execution time.
+      receivedMs = ms;
+      receivedUs = us; // DMA event containing the frame tail.
       if (pending) overwritten.fetch_add(1, std::memory_order_relaxed);
       latest = partial;
       ++sequence;
@@ -112,18 +113,20 @@ struct Line {
     return *this;
   }
 };
-struct TextPort {
+struct FramedPort {
   Line partial{};
   uint32_t last = 0;
   bool discard = false;
   Inbox<Line, 8> lines;
-  explicit constexpr TextPort(Line *storage) : lines(storage) {}
+  const bool binary;
+  constexpr FramedPort(Line *storage, bool x6) : lines(storage), binary(x6) {}
+  bool delimiter(uint8_t b) const { return b == (binary ? 0 : '\n'); }
   void clear() { partial.length = 0; partial.overflow = false; }
   // Stop before the next line terminator if its destination is still occupied.
   // The caller owns the unread suffix until the task can resume it.
   unsigned feedBytes(const uint8_t *bytes, unsigned size, uint32_t now, uint32_t epoch) {
     for (unsigned i = 0; i < size; ++i) {
-      if (bytes[i] == '\n' && lines.full()) return i;
+      if (delimiter(bytes[i]) && lines.full()) return i;
       feed(bytes[i], now, epoch);
     }
     return size;
@@ -134,17 +137,18 @@ struct TextPort {
     last = now;
     partial.epoch = epoch;
     if (discard) {
-      if (b == '\n') discard = false;
+      if (delimiter(b)) discard = false;
       return false;
     }
-    if (b == '\r') return false;
-    if (b == '\n') {
+    if (!binary && b == '\r') return false;
+    if (delimiter(b)) {
+      if (binary && !partial.length && !partial.overflow) return false;
       partial.text[partial.length] = 0;
       const bool queued = lines.push(partial);
       clear();
       return queued;
     }
-    if ((b < 32 && b != '\t') || b > 126 || partial.length == sizeof(partial.text)-1)
+    if ((!binary && ((b < 32 && b != '\t') || b > 126)) || partial.length == sizeof(partial.text)-1)
       partial.overflow = true;
     else if (!partial.overflow) partial.text[partial.length++] = char(b);
     return false;
@@ -168,7 +172,7 @@ DMAMEM
 UsbPacket usbPackets[16];
 std::atomic<uint32_t> usbHead{0}, usbTail{0}, usbDrops{0};
 uint32_t usbSerial = 0, usbConsumed = 0;
-TextPort text[2] = {TextPort(lineStorage[0]), TextPort(lineStorage[1])};
+FramedPort text[2] = {{lineStorage[0], true}, {lineStorage[1], false}};
 } // namespace
 
 void configureLinks(Protocol left, Protocol right) {
@@ -228,7 +232,7 @@ unsigned consume(Source source, const uint8_t *bytes, unsigned size, uint32_t us
   }
   auto &link = links[source == Source::Right];
   if (!damaged)
-    for (unsigned i = 0; i < size; ++i) link.feed(bytes[i], ms);
+    for (unsigned i = 0; i < size; ++i) link.feed(bytes[i], ms, us);
   if (idle || damaged) link.used = 0;
   return size;
 }
@@ -274,13 +278,14 @@ bool takeRadio(uint8_t *frame, uint32_t &receivedUs) {
 }
 uint32_t radioFrames() { return sbus.frames.load(std::memory_order_relaxed); }
 uint32_t lostFrames() { return sbus.lost.load(); }
-bool takeLink(bool left, uint8_t *frame, unsigned size, uint32_t &receivedMs, uint32_t &sequence) {
+bool takeLink(bool left, uint8_t *frame, unsigned size, uint32_t &receivedMs, uint32_t &sequence, uint32_t *receivedUs) {
   UartRx::drain(left ? Source::Left : Source::Right);
   auto &link = links[left ? 0 : 1];
   if (!link.pending || size != (link.protocol == Protocol::Command ? CommandSize : StateSize))
     return false;
   std::memcpy(frame, link.latest.bytes, size);
   receivedMs = link.receivedMs;
+  if (receivedUs) *receivedUs = link.receivedUs;
   sequence = link.sequence;
   link.pending = false;
   return true;

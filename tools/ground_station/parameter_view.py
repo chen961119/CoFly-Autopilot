@@ -19,9 +19,12 @@ from protocol import ReplyFramer, parameter_from_fields, validate_edit, format_v
 from parameter_file import FILE_LIMIT, SUPPORTED_FILE_VERSIONS, CrcMismatchError, encode_sd_file, decode_sd_file
 
 MAX_PARAMETERS = 512
+PARAMETER_WIDTHS = (100, 222, 76, 108, 156, 86, 300)
 
 
 class ParameterConsole:
+    direct_usb = True
+
     def __init__(self, root):
         self.root = root
         root.title("CoFly Autopilot 参数配置与串口助手")
@@ -31,9 +34,12 @@ class ParameterConsole:
         self.worker = None
         self.connection_id = 0
         self.connected = False
+        self.reconnecting = False
+        self.parameters_stale = False
         self.request_id = 0
         self.pending = None
         self.parameters = {}
+        self.parameter_storage = None
         self.parameter_file_version = None
         self.parameter_name_limit = 27
         self.file_import = None
@@ -69,7 +75,8 @@ class ParameterConsole:
         style = ttk.Style()
         style.theme_use("clam")
         style.configure("Treeview", rowheight=27)
-        outer = ttk.Frame(getattr(self, "parameter_parent", self.root), padding=12)
+        outer = ttk.Frame(getattr(self, "parameter_parent", self.root),
+                          padding=(0, 14, 0, 0) if hasattr(self, "parameter_parent") else 12)
         outer.pack(fill="both", expand=True)
         connection = ttk.Frame(getattr(self, "connection_parent", outer))
         outer.columnconfigure(0, weight=1)
@@ -95,22 +102,30 @@ class ParameterConsole:
 
         if not hasattr(self, "parameter_parent"):
             ttk.Label(outer, textvariable=self.status, wraplength=710).grid(row=1, column=0, sticky="w", pady=(0, 8))
-        parameter_area = ttk.Labelframe(outer, text="参数表", padding=8)
+        parameter_area = ttk.Frame(outer)
         parameter_area.grid(row=2, column=0, sticky="nsew")
+        self.read_progress = ttk.Frame(parameter_area)
+        self.read_progress_text = tk.StringVar()
+        self.read_caption = ttk.Label(self.read_progress, textvariable=self.read_progress_text, style="Accent.TLabel")
+        self.read_caption.pack(side="left", padx=(0, 16))
+        self.read_bar = ttk.Progressbar(self.read_progress, mode="determinate", maximum=100)
+        self.read_bar.pack(side="left", fill="x", expand=True)
         search = ttk.Frame(parameter_area)
-        search.pack(fill="x", pady=(0, 6))
+        self.parameter_search = search
+        search.pack(fill="x", pady=(0, 12))
         ttk.Label(search, text="筛选").pack(side="left")
         ttk.Entry(search, textvariable=self.filter_text, width=30).pack(side="left", padx=8)
-        ttk.Label(search, text="双击当前值编辑；Enter 保存到指定介质，Esc 取消").pack(side="left")
+        ttk.Label(search, text="双击当前值编辑    Enter 保存    Esc 取消", style="Muted.TLabel").pack(side="right")
         self.filter_text.trace_add("write", lambda *_: self._render_table())
         grid = ttk.Frame(parameter_area)
         grid.pack(fill="both", expand=True)
         columns = ("group", "name", "dtype", "value", "bounds", "storage", "description")
         self.tree = ttk.Treeview(grid, columns=columns, show="headings", selectmode="browse", height=10)
         for column, label, width in zip(columns, ("分组", "参数名", "类型", "当前值", "允许范围", "存储", "说明"),
-                                        (100, 210, 80, 100, 140, 85, 300)):
-            self.tree.heading(column, text=label, command=lambda c=column: self._sort_heading(c))
-            self.tree.column(column, width=width, minwidth=70, stretch=column == "description")
+                                        PARAMETER_WIDTHS):
+            anchor = "center" if column in ("dtype", "value", "bounds", "storage") else "w"
+            self.tree.heading(column, text=label, anchor=anchor, command=lambda c=column: self._sort_heading(c))
+            self.tree.column(column, anchor=anchor, width=width, minwidth=70, stretch=column == "description")
         vertical = ttk.Scrollbar(grid, orient="vertical", command=lambda *args: self._scroll_table("y", *args))
         horizontal = ttk.Scrollbar(grid, orient="horizontal", command=lambda *args: self._scroll_table("x", *args))
         self.tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
@@ -189,29 +204,50 @@ class ParameterConsole:
         except ValueError:
             self.status.set("请输入有效波特率")
             return
-        self.connection_id += 1
-        self.framer = ReplyFramer()
-        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.parameter_storage = None
         self.parameters.clear()
         self._render_table()
         self.selected_name.set("未选择参数")
         self.new_value.set("")
+        self._open_worker(baud)
+
+    def _open_worker(self, baud):
+        self.connection_id += 1
+        self.framer = ReplyFramer()
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.worker = SerialWorker(self.port.get().strip(), baud, self.events, self.connection_id)
+        if not self.direct_usb:
+            from x6_link import RadioLink
+            self.framer = self.worker.radio = RadioLink(self.worker.commands.put)
         self.worker.start()
-        self.status.set("正在连接…")
+        self.status.set("正在恢复原连接…" if self.reconnecting else "正在连接…")
         self._update_controls()
 
-    def disconnect(self):
+    def _stop_worker(self):
         self.file_import = None
-        self.parameter_file_version = None
-        self.parameter_name_limit = 27
         if self.worker:
             self.worker.stop()
             self.worker.join(timeout=0.75)
         self.worker = None
         self.connected = False
         self.pending = None
+        self.received_parameters.clear()
         self.connection_id += 1  # Reject all delayed events from the old worker.
+
+    def _transport_lost(self, reason):
+        self.disconnect()
+        self.status.set(reason)
+
+    def disconnect(self):
+        self._stop_worker()
+        self.framer = ReplyFramer()
+        self.reconnecting = self.parameters_stale = False
+        self.parameter_file_version = None
+        self.parameter_name_limit = 27
+        self.read_progress.pack_forget()
+        self.read_progress_text.set("")
+        self.read_bar["value"] = 0
+        self.parameter_storage = None
         self.parameters.clear()
         self._render_table()
         self.selected_name.set("未选择参数")
@@ -220,16 +256,16 @@ class ParameterConsole:
         self._update_controls()
 
     def _update_controls(self):
-        state = "normal" if self.connected else "disabled"
-        self.connect_button.configure(text="断开" if self.worker else "连接")
-        self.port_box.configure(state="disabled" if self.worker else "normal")
-        self.baud_box.configure(state="disabled" if self.worker else "normal")
-        self.refresh_button.configure(state="disabled" if self.worker else "normal")
+        active = self.worker is not None or self.reconnecting
+        state = "normal" if self.connected and not self.reconnecting else "disabled"
+        self.connect_button.configure(text="断开" if active else "连接")
+        for control in (self.port_box, self.baud_box, self.refresh_button):
+            control.configure(state="disabled" if active else "normal")
         self.send_button.configure(state=state)
         self.command_box.configure(state=state)
         if self.help_button is not None:
             self.help_button.configure(state=state)
-        idle = self.connected and self.pending is None and self.file_import is None
+        idle = self.connected and not self.reconnecting and self.pending is None and self.file_import is None
         if self.read_button is not None:
             self.read_button.configure(state="normal" if idle else "disabled")
         if self.edit_box is not None and not idle:
@@ -254,7 +290,8 @@ class ParameterConsole:
 
     def _begin_cell_edit(self, name):
         self._cancel_edit()
-        if not self.connected or self.pending or name not in self.parameters or self.parameters[name].read_only:
+        if (not self.connected or self.reconnecting or self.parameters_stale or self.pending
+                or name not in self.parameters or self.parameters[name].read_only):
             return
         bounds = self.tree.bbox(name, "value")
         if not bounds:
@@ -276,7 +313,7 @@ class ParameterConsole:
         self.edit_box.icursor(tk.END)
 
     def _start_request(self, kind, name=None, value=None):
-        if not self.connected or self.pending:
+        if not self.connected or self.reconnecting or self.pending or (kind == "SET" and self.parameters_stale):
             return
         self.request_id = self.request_id % 0xFFFFFFFF + 1
         request_id = self.request_id
@@ -289,11 +326,10 @@ class ParameterConsole:
         self.pending = {"id": request_id, "kind": kind, "name": name,
                         "deadline": time.monotonic() + (10 if kind == "RESET_SD" else 8), "count": None}
         self.received_parameters = {}
+        if kind == "READ":
+            self._read_progress(0)
         if kind == "RESET_SD":
-            # Once sent, a lost acknowledgement can leave the old snapshot stale.
-            self.parameters.clear()
-            self.parameter_file_version = None
-            self._render_table()
+            self._mark_parameters_stale("正在恢复默认参数")
         self.worker.send(command.encode("ascii"))
         self.status.set("正在读取参数…" if kind == "READ" else
                         "正在恢复飞控内置默认参数并写入 SD 卡，请勿断电…" if kind == "RESET_SD" else
@@ -303,9 +339,46 @@ class ParameterConsole:
     def read_parameters(self):
         self._start_request("READ")
 
+    def _refresh_after_change(self):
+        self.read_parameters()
+
+    def _read_progress(self, done, *, complete=False):
+        total = self.pending["count"]
+        if not done:
+            self.read_caption.configure(style="Accent.TLabel")
+        if not total:
+            text, percent = "正在获取参数总数…", 0
+        else:
+            if not 0 <= done <= total:
+                raise ValueError("参数进度超出范围")
+            percent = done * 100 // total
+            stage = "读取完成" if complete else "等待整表校验" if done == total else "正在读取"
+            text = f"{stage}   {done} / {total}   ·   {percent}%"
+            if complete:
+                snapshot = getattr(self.framer, "last_read", None)
+                reused = snapshot and snapshot.id == self.pending["id"] and snapshot.cached
+                text += ("   ·   定义匹配，已从飞控重读全部数值" if reused else
+                         "   ·   已从飞控读取全部定义和数值")
+        self.pending["received"] = done
+        self.read_progress_text.set(text)
+        self.read_bar["value"] = percent
+        if not self.read_progress.winfo_manager():
+            self.read_progress.pack(before=self.parameter_search, fill="x", pady=(2, 10))
+
+    def _mark_parameters_stale(self, reason):
+        self.parameters_stale = True
+        self.read_caption.configure(style="Warning.TLabel")
+        self._cancel_edit()
+        if self.pending and self.pending["kind"] == "READ":
+            reason += f"   {self.pending.get('received', 0)} / {self.pending['count'] or '—'}"
+        else:
+            self.read_bar["value"] = 0
+        self.read_progress_text.set(reason + ("  ·  保留上次读数" if self.parameters else ""))
+        self.read_progress.pack(before=self.parameter_search, fill="x", pady=(2, 10))
+
     def write_parameter(self):
         selection = self.tree.selection()
-        if not selection or not self.connected or self.pending:
+        if not selection or not self.connected or self.reconnecting or self.parameters_stale or self.pending:
             return
         parameter = self.parameters[selection[0]]
         try:
@@ -354,8 +427,6 @@ class ParameterConsole:
         self._apply_sort()
 
     def _apply_sort(self):
-        if not self.sort_column:
-            return
         def key(name):
             p = self.parameters[name]
             if self.sort_column == "value":
@@ -365,8 +436,13 @@ class ParameterConsole:
             text = getattr(p, self.sort_column).casefold()
             return tuple((0, int(part)) if part.isdigit() else (1, part)
                          for part in re.split(r"([0-9]+)", text))
-        for index, name in enumerate(sorted(self.tree.get_children(), key=key, reverse=self.sort_reverse)):
-            self.tree.move(name, "", index)
+        rows = self.tree.get_children()
+        if self.sort_column:
+            rows = sorted(rows, key=key, reverse=self.sort_reverse)
+        for index, name in enumerate(rows):
+            if self.sort_column:
+                self.tree.move(name, "", index)
+            self.tree.item(name, tags=("alternate",) if index % 2 else ())
 
     def save_parameters_to_file(self):
         if self.pending or self.file_import is not None or getattr(self, "gcs_pending", None):
@@ -383,6 +459,7 @@ class ParameterConsole:
             self.status.set(f"保存电脑文件失败：{exc}")
 
     def load_parameters_from_file(self):
+        connection = self.connection_id
         if not self.connected or self.pending or self.file_import is not None or self.parameter_file_version not in SUPPORTED_FILE_VERSIONS or getattr(self, "gcs_pending", None):
             self.status.set("请先连接飞控并读取完整参数")
             return
@@ -410,6 +487,9 @@ class ParameterConsole:
         except (ValueError, OSError) as exc:
             self.status.set(f"文件导入失败，飞控未修改：{exc}")
             return
+        if self.connection_id != connection or self.reconnecting or self.parameters_stale or self.pending:
+            self.status.set("连接或参数表已变化，已取消导入")
+            return
         self.file_import = {"queue": deque((name, value) for name, value in values.items() if not self.parameters[name].read_only),
                             "done": 0, "ram_only": 0, "pending_save": 0, "acked": False}
         self._next_file_parameter()
@@ -432,7 +512,11 @@ class ParameterConsole:
         self.status.set(f"正在导入 {name}，已确认 {importing['done']} 项")
         self._start_request("SET", name, value)
 
-    def _finish_request(self, message):
+    def _finish_request(self, message, *, read_complete=False):
+        if self.pending and self.pending["kind"] == "READ" and not read_complete:
+            self._mark_parameters_stale("读取中断，请重新刷新")
+        if self.pending and self.pending["kind"] == "RESET_SD":
+            self._mark_parameters_stale("参数待刷新")
         importing = self.file_import
         self.pending = None
         self.status.set(message)
@@ -477,13 +561,19 @@ class ParameterConsole:
                         or not 0 < int(fields[0]) <= MAX_PARAMETERS):
                     raise ValueError("恢复确认无效，结果未确认；请重新读取参数，不要重复发送恢复命令")
                 restored_count = int(fields[0])
-                self._finish_request(f"已恢复并保存 {restored_count} 项 SD 默认参数。点击“刷新参数”查看。")
+                self._finish_request(f"已恢复并保存 {restored_count} 项 SD 默认参数，正在刷新…")
+                self._refresh_after_change()
             elif self.pending["kind"] == "READ":
-                if kind == "BEGIN" and len(fields) in (4, 7, 8):
+                if kind == "PROGRESS":
+                    self.pending["deadline"] = time.monotonic() + 8
+                    self._read_progress(int(fields[0]))
+                    self.status.set(f"正在读取参数… {fields[0]} / {self.pending['count'] or '—'}")
+                elif kind == "BEGIN" and len(fields) in (4, 7, 8):
                     count = int(fields[1])
                     if not 0 < count <= MAX_PARAMETERS:
                         raise ValueError("参数数量无效")
                     self.pending.update(count=count, file_version=fields[0], storage=fields[2], source=fields[3])
+                    self._read_progress(0)
                     if len(fields) >= 7:
                         matched, defaults_used, skipped = map(int, fields[4:7])
                         if min(matched, defaults_used, skipped) < 0 or matched + defaults_used != count:
@@ -500,7 +590,10 @@ class ParameterConsole:
                     if parameter.name in self.received_parameters:
                         raise ValueError("参数响应包含重复名称")
                     self.received_parameters[parameter.name] = parameter
-                    # A complete list takes longer over the 57600-baud X6.
+                    # Binary VALUE replies are released together after verification.
+                    if getattr(self.framer, "mode", None) != "binary":
+                        self._read_progress(len(self.received_parameters))
+                    # A complete list can take longer than one X6 timeout.
                     # Timeout measures silence, not total transfer duration.
                     self.pending["deadline"] = time.monotonic() + 8
                 elif kind == "END" and len(fields) == 1:
@@ -509,6 +602,9 @@ class ParameterConsole:
                             len(self.received_parameters) != self.pending["count"]):
                         raise ValueError("参数响应不完整，请重新读取")
                     self.parameters = dict(self.received_parameters)
+                    self.parameter_storage = self.pending["storage"]
+                    self.parameters_stale = False
+                    self._read_progress(len(self.parameters), complete=True)
                     self.parameter_file_version = self.pending["file_version"]
                     self.parameter_name_limit = self.pending["name_limit"]
                     self._render_table()
@@ -521,7 +617,7 @@ class ParameterConsole:
                     stats = pending.get("migration_stats")
                     details = (f" · SD 匹配 {stats[0]} / 其余 EEPROM 或默认 {stats[1]} / 跳过旧项 {stats[2]}"
                                if stats and (stats[1] or stats[2]) else "")
-                    self._finish_request(f"已读取 {len(self.parameters)} 项 · {storage} · {source}{details}")
+                    self._finish_request(f"已读取 {len(self.parameters)} 项 · {storage} · {source}{details}", read_complete=True)
             elif kind == "OK" and len(fields) in (3, 4):
                 if len(fields) >= 4:
                     name, dtype, text, saved = fields[:4]
@@ -671,24 +767,28 @@ class ParameterConsole:
                         self.log_file = None
                         self.record_button.configure(text="记录全部接收")
                         self.status.set(f"接收记录失败：{exc}")
-                terminal_chunks.append(self._remember_bytes("rx", payload))
-                for reply in self.framer.feed(payload):
+                replies = self.framer.feed(payload)
+                if getattr(self.framer, "mode", "text") == "text" or self.hex_display.get():
+                    terminal_chunks.append(self._remember_bytes("rx", payload))
+                elif replies:
+                    visible = "".join("@COFLY\t%d\t%s\t%s\n" % (i, k, "\t".join(f))
+                                      for i, k, f in replies if k != "PROGRESS")
+                    terminal_chunks.append(self._remember_bytes("rx", visible.encode("utf8")))
+                for reply in replies:
                     self._handle_reply(reply)
             elif kind == "tx":
-                terminal_chunks.append(self._remember_bytes("tx", payload))
-            elif kind == "error":
-                self._link_event("serial_error", payload)
-                unconfirmed_write = self.pending and self.pending["kind"] in ("SET", "RESET_SD")
-                self.disconnect()
-                self.status.set(f"串口连接失败或中断：{payload}")
-                if unconfirmed_write:
-                    self.status.set("串口中断，写入结果未确认；请重新连接并读取参数")
-                terminal_chunks.append(f"\n[连接错误] {payload}\n")
-            elif kind == "closed" and self.worker:
-                unconfirmed_write = self.pending and self.pending["kind"] in ("SET", "RESET_SD")
-                self.disconnect()
-                if unconfirmed_write:
-                    self.status.set("串口中断，写入结果未确认；请重新连接并读取参数")
+                if getattr(self.framer, "mode", "text") == "text" or self.hex_display.get():
+                    terminal_chunks.append(self._remember_bytes("tx", payload))
+            elif kind in ("error", "closed") and self.worker:
+                reason = "串口已关闭"
+                if kind == "error":
+                    self._link_event("serial_error", payload)
+                    reason = f"串口连接失败或中断：{payload}"
+                    terminal_chunks.append(f"\n[连接错误] {payload}\n")
+                self._transport_lost(reason)
+        if self.connected and hasattr(self.framer, "tick"):
+            for reply in self.framer.tick():
+                self._handle_reply(reply)
         self.display_pending.extend(terminal_chunks)
         if time.monotonic() - self.last_display >= 0.1:
             self._append_terminal("".join(self.display_pending))

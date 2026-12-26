@@ -38,7 +38,7 @@ PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录�
 
 `sensors/sensor_processing.h` 提供 `ang_vel[3]`（采集角速度）和 `ang_vel_filtered[3]`（所有控制器共用的角速度反馈），单位均为 rad/s。默认配置下，BMI088 在 2000 Hz 原始采样率下对每轴做 40 Hz 二阶低通滤波，每批处理完后发布结果。`ang_acc[3]` 由相邻的 `ang_vel_filtered` 样本差分，再经角加速度低通得到，单位为 rad/s²。`acc[3]` 单位为 m/s²。数组按 X/Y/Z 排列。`sensors/filters.h` 提供 `att[3]`（rad，滚转/俯仰/偏航）和 `quat[4]`，按 W/X/Y/Z 排列，沿用现有姿态算法约定。所选 IMU 的安装轴映射在传感器层完成，控制与日志共用同一套轴向约定。
 
-默认配置下，`IMU` 每 2 ms 通过 SPI 读取 BMI088 两路 FIFO 当时已有的全部样本，完成滤波、姿态和角加速度估计，再发布快照。增稳时由本机 IMU 触发 `Stabilize`，先计算所有角度外环，再计算角速度内环。从机每次有效 IMU 发布都触发状态上行，左右各 500 Hz。编队滚转首次等左右侧都有有效状态，此后每批都用两侧最新快照。详见[任务与数据流](../docs/architecture.md#freertos-任务与数据流)。
+默认配置下，`IMU` 每 2 ms 通过 SPI 读取 BMI088 两路 FIFO 当时已有的全部样本，完成滤波、姿态和角加速度估计，再发布快照。由本机 IMU 触发 `Control`。增稳时先计算所有角度外环，再计算角速度内环。从机每次有效 IMU 发布都触发状态上行，左右各 500 Hz。编队滚转首次等左右侧都有有效状态，此后每批都用两侧最新快照。详见[任务与数据流](../docs/architecture.md#freertos-任务与数据流)。
 
 各机发送本机的 `ang_vel_filtered[0]`。接收机解码后直接将它作为对应飞机的滚转角速度反馈，机间数组 `ang_vel_B[3]` 至 `ang_vel_G[3]` 中仅 `[0]` 有测量。SD 日志使用 `ang_vel[i]` 和 `ang_vel_filtered[i]` 记录本机滤波前后的角速度，并记录 `ang_acc[i]`、`acc[i]` 和 `quat[i]`。
 
@@ -56,7 +56,7 @@ PlatformIO 的 `include_dir = src` 与 `-I src` 提供统一头文件根目录�
 
 `targets.configuration[]` 保存子机减父机的相对滚转角目标，左右取正负偏置。等效滚转控制器内部的构型 PID 输出系数 `configurationControlScale` 默认 0，关闭时分段偏置仍生效。分段均角和机身角差的区别见[对称上反与下反](../docs/segmented-roll.md#对称上反与下反)。
 
-主机 `Radio` 锁存接收机通道，`Flight Mode Manager` 发布控制快照并在手动模式通知 `Manual`，从机在本机 IMU 发布时锁存上级指令。`Stabilize` 和 `Manual` 常驻，只有当前模式的任务提交完整结果并通知 Mixer。上级指令与空速更新不会单独触发混控。每轮混控将结果写入 `control/control_output.h` 声明的全局量，混控后写入 `commands.local/slaves[]`。Logger 每 20 ms 将已混控结果及其本机、邻机测量整理成快照，供诊断、遥测和 Storage 使用。
+主机 `Radio` 锁存接收机通道，`Flight Mode Manager` 只发布控制输入，从机在本机 IMU 发布时锁存上级指令。每批有效 IMU 唤醒 `Control`，按该批模式执行手动或增稳并通知 Mixer。上级指令与空速更新不会单独触发混控。每轮混控将结果写入 `control/control_output.h` 声明的全局量，混控后写入 `commands.local/slaves[]`。Logger 每 20 ms 将已混控结果及其本机、邻机测量整理成快照，供诊断、遥测和 Storage 使用。
 
 `pitchIndiControlOutput` 直接保存角速度目标与滤波反馈、角加速度目标与实测值、命令舵偏与估计舵偏，以及有效标志和归一化 `indiOutput`，不再嵌套 `diagnostics` 或重复保存同一过程量。全局命令/估计舵偏均为 rad、下偏为正；估计值来自舵机模型，并非舵角传感器。上述字段均写入统一 SD 日志。 INDI 变量按 `theta`（俯仰角）、`q`（机体俯仰角速度）、`q_dot_ref`（虚拟控制量/目标角加速度）、`delta_e`（升降舵偏角）命名，后缀和旧名对照见 [INDI 变量命名](../docs/indi-variable-naming.md)。
 

@@ -51,8 +51,11 @@ class Run:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.directory = ROOT / "build/board_bench" / f"{stamp}_{uuid4().hex[:8]}"
         self.directory.mkdir(parents=True)
+        stage = ("P4" if settings.get("ping") else "P3" if settings.get("links")
+                 else "P1" if settings.get("timing") else "P0")
         save(self.directory / "manifest.json", {
-            "schema": 1, "stage": "P0", "source": source, "utc_start": utc(),
+            "schema": 1, "stage": stage,
+            "source": source, "utc_start": utc(),
             "monotonic_start_ns": self.start if self.live else None,
             "version": __version__, "python": platform.python_version(), "pyserial": serial.VERSION,
             "branch": git("branch", "--show-current"), "head": git("rev-parse", "HEAD"),
@@ -62,6 +65,8 @@ class Run:
             "confirmed_flashed_sha256": settings.get("flashed_sha256"),
             "firmware_source": settings.get("firmware_source", "未确认"),
         })
+        self.check_sd = settings.get("check_sd", False)
+        self.ping = settings.get("ping", False)
         self.events = (self.directory / "events.jsonl").open("x", encoding="utf8", buffering=1)
         self.markers = (self.directory / "markers.csv").open("x", encoding="utf-8-sig", newline="")
         self.csv = csv.writer(self.markers)

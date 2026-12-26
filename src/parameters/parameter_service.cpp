@@ -1,6 +1,9 @@
 #include "parameters/parameter_service.h"
 #include "system/flight_tasks.h"
 #include "telemetry/parameter_channel.h"
+#if !COFLY_BUILD_HIL
+#include "parameters/x6_parameters.h"
+#endif
 #if COFLY_BUILD_HIL
 #include "interaircraft_comm/interaircraft_comm.h"
 #endif
@@ -55,7 +58,6 @@ constexpr unsigned diagnosticDepth = 6;
 struct QueuedDiagnostic {
   char text[LINE_SIZE];
   uint16_t length;
-  bool usbOnly;
 };
 QueuedDiagnostic diagnosticQueue[diagnosticDepth];
 unsigned diagnosticRead = 0, diagnosticCount = 0;
@@ -83,9 +85,17 @@ struct ParameterSession {
   void error(uint32_t id, const char *code, const char *message);
   void handleCommand(char *line);
   void prepareNext();
+#if !COFLY_BUILD_HIL
+  void radioCommand(const uint8_t *raw);
+  void radioNext();
+  void encodeReply(uint32_t id, int setIndex = -1);
+#endif
   void service(ParameterChannel &channel);
 };
 ParameterSession usbSession, radioSession;
+#if !COFLY_BUILD_HIL
+X6::ParameterTransfer transfer;
+#endif
 
 void storageNotice(ParameterStorage medium, StorageNotice notice) {
   ParameterSession *sessions[] = {&usbSession, &radioSession};
@@ -595,6 +605,9 @@ static void initializeParametersWithPolicy(bool sdReady, bool allowWriteBack, Hi
 
 void initializeParameterService(bool sdReady) {
   initializeParametersWithPolicy(sdReady, true, nullptr);
+#if !COFLY_BUILD_HIL
+  transfer.initialize(table,count);
+#endif
 }
 #if COFLY_BUILD_HIL
 bool initializeHilParameterProfile(bool sdReady, HilParameterInitReport &report) {
@@ -634,7 +647,7 @@ const char *saveRadioTuning(char *const *fields, char *const *levels) {
   LockedParameterMaintenance transaction;
   if (!transaction) return isFlightLocked() ? "BUSY" : "LOCK_REQUIRED";
   if (sensorCalibrationBusy() || sdFileSessionActive()) return "BUSY";
-  if ((!storageReady && ParameterSD::saveEnabled) || !count) return "NO_SD";
+  if (!table || !count) return "NOT_READY";
   RadioTuning::Binding proposed[RadioTuning::Count];
   // Commit all mappings together so channels can be swapped without an intermediate conflict.
   for (size_t i = 0; i < count; ++i) candidate[i] = table[i].read();
@@ -649,7 +662,10 @@ const char *saveRadioTuning(char *const *fields, char *const *levels) {
   }
   for (size_t i = 0; i < count; ++i)
     if (!validValue(i, candidate[i])) return "RANGE";
-  if (ParameterSD::saveEnabled && !ParameterStore::commitSD(candidate)) return "SAVE_FAILED";
+  // A board started without SD can still use the full validated mapping in RAM.
+  // Keep the verified, atomic write when a mounted card is available.
+  const bool saveNow = ParameterSD::saveEnabled && storageReady;
+  if (saveNow && !ParameterStore::commitSD(candidate)) return "SAVE_FAILED";
   applyCandidateParameters(false, true);
   RadioTuning::resolve(table, count);
   const bool changedDuringSave = RadioTuning::update();
@@ -657,8 +673,10 @@ const char *saveRadioTuning(char *const *fields, char *const *levels) {
 #if !COFLY_BUILD_HIL
   notifyFlightModeManager();
 #endif
-  if (changedDuringSave || !ParameterSD::saveEnabled) markParameterWrites(true, false);
-  if (!ParameterSD::saveEnabled || changedDuringSave) return nullptr;
+  if (!saveNow || changedDuringSave) {
+    markParameterWrites(true, false);
+    return nullptr;
+  }
 
   storageNotice(ParameterStorage::SD, StorageNotice::Saved);
   loadState = "SAVED";
@@ -781,6 +799,109 @@ void ParameterSession::prepareNext() {
 }
 
 #if !COFLY_BUILD_HIL
+// Only infrequent replies use the existing service's text formatter. Convert
+// those fields to length-prefixed strings; periodic traffic never uses printf.
+void ParameterSession::encodeReply(uint32_t id, int setIndex) {
+  char fields[sizeof(txLine)];
+  if (!txLength || txLength>=sizeof(fields)) return;
+  memcpy(fields,txLine,txLength);
+  fields[txLength-1] = 0;
+  char *save = nullptr;
+  strtok_r(fields,"\t",&save);
+  strtok_r(nullptr,"\t",&save);
+  const char *kind = strtok_r(nullptr,"\t",&save);
+  if (!kind) { txLength = 0; return; }
+  if (setIndex>=0 && !strcmp(kind,"OK")) {
+    X6::Writer w(txLine,sizeof(txLine),X6::Ack,id);
+    w.put16(setIndex);
+    w.put32(transfer.bits(table[setIndex],table[setIndex].read()));
+    w.byte(strstr(save,"\tSAVED") ? 1 : strstr(save,"\tRAM_ONLY") ? 2 : 0);
+    txLength = w.finish();
+    return;
+  }
+  X6::Writer w(txLine,sizeof(txLine),X6::Response,id);
+  w.put32(transfer.schema);
+  w.string(kind);
+  while (char *field = strtok_r(nullptr,"\t",&save)) w.string(field);
+  txLength = w.finish();
+}
+
+void ParameterSession::radioCommand(const uint8_t *raw) {
+  const uint8_t type = raw[1];
+  const unsigned n = X6::u16(raw+2);
+  const uint32_t id = X6::u32(raw+4);
+  const uint8_t *p = raw+8;
+  if (type==X6::Read && (n==0 || n==4)) {
+    transfer.capture(id,n==4 && X6::u32(p)==transfer.schema,snapshot);
+    transfer.ready = storageReady;
+    transfer.state = !ParameterSD::saveEnabled ? "RAM_ONLY" : parameterWritesPending() ? "PENDING" : loadState;
+    transfer.matched = loadStats.matched;
+    transfer.defaults = loadStats.defaultsUsed;
+    transfer.skipped = loadStats.skipped;
+    listIndex = 0;
+    listing = true;
+    txLength = transfer.frame(txLine,sizeof(txLine),0xfffe);
+    return;
+  }
+  if (type==X6::Repeat && n==2 && id==transfer.request) {
+    txLength = transfer.frame(txLine,sizeof(txLine),X6::u16(p));
+    if (txLength) return;
+  }
+  if ((type==X6::Data || type==X6::Config) && !n) {
+    txLength = x6GroundSample(type==X6::Config,true,id,txLine,sizeof(txLine));
+    return;
+  }
+  char line[LINE_SIZE];
+  int index = -1;
+  if (type==X6::Set && n==10) {
+    index = X6::u16(p+4);
+    if (X6::u32(p)!=transfer.schema || index>=int(count)) {
+      error(id,"SCHEMA","Refresh parameters before writing");
+    } else {
+      const auto &param = table[index];
+      const uint32_t bits = X6::u32(p+6);
+      float f;
+      memcpy(&f,&bits,4);
+      if (!param.integer && (bits & 0x7f800000u)==0x7f800000u) {
+        error(id,"RANGE","Non-finite value");
+      } else {
+        char value[VALUE_SIZE];
+        formatValue(index,param.integer ? double(int32_t(bits)) : double(f),value,sizeof(value));
+        snprintf(line,sizeof(line),"PARAM SET %lu %s %s",(unsigned long)id,param.name,value);
+        handleCommand(line);
+      }
+    }
+  } else if (X6::command(type,id,p,n,line,sizeof(line))) {
+    handleCommand(line);
+  } else {
+    error(id,"SYNTAX","Invalid command or expired snapshot");
+  }
+  encodeReply(id,index);
+}
+
+void ParameterSession::radioNext() {
+  if (!listing) {
+    if (sdNotice==StorageNotice::None && eeNotice==StorageNotice::None) return;
+    const bool ee = eeNotice!=StorageNotice::None;
+    auto &notice = ee ? eeNotice : sdNotice;
+    X6::Writer w(txLine,sizeof(txLine),X6::Storage,0);
+    w.byte(ee); w.byte(notice==StorageNotice::Saved);
+    notice = StorageNotice::None;
+    txLength = w.finish();
+  } else if (listIndex<count) {
+    txLength = transfer.frame(txLine,sizeof(txLine),listIndex);
+    listIndex += transfer.cached ? X6::batchSize : 1;
+    if (!txLength) {
+      listing = false;
+      error(transfer.request,"PARAM_SIZE","Parameter metadata too long");
+      encodeReply(transfer.request);
+    }
+  } else {
+    txLength = transfer.frame(txLine,sizeof(txLine),0xffff);
+    listing = false;
+  }
+}
+
 void ParameterSession::service(ParameterChannel &channel) {
   if (channel.replySize.load()) return; // Telemetry is still using txLine.
   txLength = txOffset = 0;
@@ -791,10 +912,14 @@ void ParameterSession::service(ParameterChannel &channel) {
     epoch = current;
   }
   if (deviceRebootPending()) return;
+  const bool wasListing = listing;
   if (!listing && ready) {
     const uint32_t origin = channel.commandEpoch;
-    if (!table || !count || count > MAX_PARAMETERS)
+    if (!table || !count || count > MAX_PARAMETERS) {
       error(0, "REGISTRY_INVALID", "Parameter registry invalid");
+      if (this==&radioSession) encodeReply(X6::u32(reinterpret_cast<uint8_t *>(channel.command)+4));
+    } else if (this==&radioSession)
+      radioCommand(reinterpret_cast<uint8_t *>(channel.command));
     else if (channel.overflow)
       error(0, "LINE_TOO_LONG", "Command exceeds 767 bytes");
     else
@@ -808,9 +933,13 @@ void ParameterSession::service(ParameterChannel &channel) {
     }
   } else {
     if (!(current & 1u)) return;
-    prepareNext();
+    if (this==&radioSession) radioNext();
+    else prepareNext();
   }
   if (txLength) {
+    using Frame = ParameterChannel::ListFrame;
+    channel.listFrame = wasListing ? (listing ? Frame::Value : Frame::End)
+                                   : (listing ? Frame::Begin : Frame::None);
     channel.reply = txLine;
     channel.replyEpoch = current;
     channel.replySize.store(txLength);
@@ -829,20 +958,19 @@ void pollParameterService() {
 }
 #endif
 
-bool takeDiagnosticOutput(char *text, size_t capacity, size_t &length, bool &usbOnly) {
+bool takeDiagnosticOutput(char *text, size_t capacity, size_t &length) {
   TaskCriticalSection guard;
   if (!diagnosticCount) return false;
   const auto &frame = diagnosticQueue[diagnosticRead];
   if (capacity < frame.length) return false;
   memcpy(text, frame.text, frame.length);
   length = frame.length;
-  usbOnly = frame.usbOnly;
   diagnosticRead = (diagnosticRead + 1) % diagnosticDepth;
   --diagnosticCount;
   return true;
 }
 
-static bool enqueueDiagnostic(const char *text, size_t length, bool usbOnly) {
+bool queueUsbDiagnosticOutput(const char *text, size_t length) {
   if (!text || !length ||
       length >= LINE_SIZE || text[length - 1] != '\n' || deviceRebootPending())
     return false;
@@ -851,19 +979,11 @@ static bool enqueueDiagnostic(const char *text, size_t length, bool usbOnly) {
   auto &frame = diagnosticQueue[(diagnosticRead + diagnosticCount) % diagnosticDepth];
   memcpy(frame.text, text, length);
   frame.length = length;
-  frame.usbOnly = usbOnly;
   ++diagnosticCount;
 #if !COFLY_BUILD_HIL
   notifyTelemetryTask();
 #endif
   return true;
-}
-
-bool queueDiagnosticOutput(const char *text, size_t length) {
-  return enqueueDiagnostic(text, length, false);
-}
-bool queueUsbDiagnosticOutput(const char *text, size_t length) {
-  return enqueueDiagnostic(text, length, true);
 }
 
 bool parameterMaintenanceBusy() { return maintenanceBusy.load(); }

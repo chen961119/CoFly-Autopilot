@@ -14,8 +14,6 @@
 #include "parameters/parameter_service.h"
 
 namespace {
-// HAPS50-CAN：SW1/BTN4 接 U20.16，SW3/BTN3 接 U20.21。D31 是 CTX3。
-constexpr unsigned calibrationPin = 41, modePin = 36;
 constexpr unsigned led1Pin = 33, led2Pin = 32; // 两灯均由低电平点亮。
 bool led2On = false; // 仅由 HMI 任务读写。
 const int DEBOUNCE_DELAY = 10;              // 消抖时间(ms)
@@ -114,8 +112,8 @@ void displayFlightModeIndicators(FlightMode mode) {
 
 // 初始化按键和 OLED。
 void initializeHumanInterface() {
-  pinMode(modePin, INPUT_PULLUP);
-  pinMode(calibrationPin, INPUT_PULLUP);
+  pinMode(BoardPins::modeButton, INPUT_PULLUP);
+  pinMode(BoardPins::imuButton, INPUT_PULLUP);
   displayReady = display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS);
   if (!displayReady) {
     USBSerial.println(F("SSD1306 allocation failed"));
@@ -415,8 +413,8 @@ void pollButton(Button &button, unsigned pin, bool isModeButton) {
 }
 
 void ProcessButtonState() {
-  pollButton(modeButton, modePin, true);
-  pollButton(calibrationButton, calibrationPin, false);
+  pollButton(modeButton, BoardPins::modeButton, true);
+  pollButton(calibrationButton, BoardPins::imuButton, false);
 }
 
 #if COFLY_BUILD_HIL

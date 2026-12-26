@@ -11,12 +11,12 @@
 | 阶段 | 要准备的设备或动作 |
 |---|---|
 | P0 | 先接 A 的 USB，释放地面站占用的串口。可先列端口，确认身份后逐板登记 B/C |
-| P1 | 各板单独上电、冷启动，按提示打开时序诊断 |
+| P1 | 各板单独接入，按本轮要求热重启 3 次，打开时序诊断 |
 | P2 | A 接收机和遥控器，按提示动杆、切换模式 |
 | P3 | 接 A+B、A+C、三板，按提示做左右识别和单板重启 |
 | P4 | A 的 USB 与数传，按提示重连 |
 | P5 | 测试 SD 卡、读卡器，核对实板参数、文件与日志 |
-| P6 | 测空速采集和控制。无空速计也能测调度和无效回退 |
+| P6 | 测空速采集和控制。未接时验证无周期采集和基础油门直通 |
 | P7 | 追踪固件和测试卡，采集实板调度时间轴 |
 | P8 | 普通固件做三机长稳，汇总各阶段证据与复原情况 |
 
@@ -29,7 +29,7 @@
 
 目标是给 CoFly 的 free_rtos 实飞固件做三板台架验证。先核对当前分支、工作区差异、实际协议和已有工具，保留用户未提交修改。默认把新工具放在 tools/board_bench/，Python 3，Windows PowerShell 可用，优先标准库和 pyserial。入口建议 python -m tools.board_bench。不要为完成测试改飞控控制逻辑、遥测格式或地面站行为。若源码和大纲冲突，指出具体文件和差异。
 
-板号 A=1、B=2、C=3，端口映射由用户显式选择。USB 默认 921600，X6 默认 57600 8N1。使用 --live 和已明确的端口连接真板，不扫描后逐个试发。默认只读，板号、配置和锁定状态先核对。无新鲜状态、失锁、身份冲突时停止测试动作，保留被动记录和原因。不要自动写参数、发解锁、重启、标定、刷机、绑定映射或控制执行器。任何阶段均不得在重连时自动发 PARAM READ/SET。只有操作者明确要求刷新时发起单次完整读表。未确认写入禁止自动重试。由人操作的步骤提供提示及时间标记，事件发生时间和操作提示时间分开保存。
+板号 A=1、B=2、C=3，端口映射由用户显式选择。USB 默认 921600，X6 默认 115200 8N1。使用 --live 和已明确的端口连接真板，不扫描后逐个试发。默认只读，板号、配置和锁定状态先核对。无新鲜状态、失锁、身份冲突时停止测试动作，保留被动记录和原因。不要自动写参数、发解锁、重启、标定、刷机、绑定映射或控制执行器。独立记录脚本重连时不自动发 PARAM READ/SET。记录脚本仅在操作者要求时发起单次完整读表。地面站自身的自动读表按 P4 单独验证。未确认写入禁止自动重试。由人操作的步骤提供提示及时间标记，事件发生时间和操作提示时间分开保存。
 
 统一支持 --help、实时采集或真板记录分析、Ctrl+C 收尾。输出 build/board_bench/<run_id>/，目录冲突时新建，禁止覆盖原始证据。manifest.json 记录版本、Git HEAD、工作区状态、脚本版本、设备、端口、固件文件 SHA-256、采样配置、UTC 起点、来源和工况。区分“本地文件哈希”和“确认烧录的版本”。events.jsonl 至少含单调时间戳、端口、会话、板号、方向、类型、原始位置和解析结果，另存原始收发字节、markers.csv、metrics.csv、report.md。敏感的本地路径和设备序列号不需写入对外报告。
 
@@ -49,7 +49,7 @@
 ## P1　单板时序与健康检查 · T01、T08
 
 ```text
-基于 P0 增加 timing。读取 src/diagnostics/debug_print.cpp、src/system/flight_clock.cpp、src/main.cpp、src/system/flight_tasks.h 和 src/diagnostics/diagnostic_frame.h。操作提示要求手动记录并打开 usb_loop_rate_debug，结束后恢复。解析所有 dt: 诊断字段，兼容字段顺序变化、斜线分组、可选追踪字段和旧固件缺字段。诊断行可能整条被丢弃，不能把缺行当作计数为零。保留原始行和取样跨度。
+基于 P0 增加 timing。读取 src/diagnostics/debug_print.cpp、src/system/flight_clock.cpp、src/main.cpp、src/system/flight_tasks.h 和 src/diagnostics/diagnostic_frame.h。记录原值并打开 usb_loop_rate_debug，或用仅开启相同时序打印的临时固件。结束后恢复原设置或普通发布版。每次热重启核对 USB 设备、板号、锁定和板载时钟，带卡时核对 SD 挂载。解析所有 dt: 诊断字段，兼容字段顺序变化、斜线分组、可选追踪字段和旧固件缺字段。诊断行可能整条被丢弃，不能把缺行当作计数为零。保留原始行和取样跨度。
 
 按端口、启动、模式和人工工况分段，用累计计数差计算 10 秒滑窗及全段频率。处理 uint32 回绕和重启，依据设备 ms、重连、其他计数和电脑单调时间交叉判断。不能直接用 10 Hz 诊断行数当飞控频率。分别给出 gyr/acc/pub、air_read/air、sbus_rx、manual/stabilize/roll/cycles、rx/tx 分支、missed、imu_missed、fifo_reset、execution_gt_1ms、log_drops、log_write_errors。max_* 和 stack_words 取历史峰值或最小余量，解析括号中的任务名，不把未创建任务的 0 当溢栈。intervals_ge_2ms 不能当漏周期。
 
@@ -77,9 +77,9 @@
 ## P4　USB、数传与命令完整性 · T06
 
 ```text
-增加 telemetry。复用地面站 telemetry_monitor.py、protocol.py、station_protocol.py，并对照 src/telemetry/telemetry.cpp、src/system/frame_rx.cpp、src/parameters/parameter_service.cpp。分别执行 USB 基线、X6 基线、双链路、一次人工刷新期间、长诊断压力和断线重连分析。脚本和地面站不能争用同一串口。主动流的 seq 是每条链路四类帧共享的序列，跨类型合并再算缺口，按会话重置，处理回绕。分类型给出频率、最长静默、LINK.config_hz/stalls/skipped，按需每秒一次 GCS PING <id> 0，输出 RTT P50/P95/最大值、样本数和超时。区分 RF 或串口静默、COM 消失、板载重启、事务超时、正常 CONFIG 降频。没有底层证据时不推断 RF 原因。
+增加 telemetry。复用地面站 telemetry_monitor.py、protocol.py、station_protocol.py、x6_link.py 和 x6_protocol.py，并对照 src/telemetry/telemetry.cpp、src/system/frame_rx.cpp、src/parameters/parameter_service.cpp。分别执行 USB 基线、X6 基线、双链路、一次人工刷新期间、长诊断压力和断线重连分析。脚本和地面站不能争用同一串口。主动流的 seq 是每条链路四类帧共享的序列，跨类型合并再算缺口，按会话重置，处理回绕。分类型给出频率、最长静默、LINK.config_hz/stalls/skipped，按需每秒一次 GCS PING <id> 0，输出 RTT P50/P95/最大值、样本数和超时。USB 正常 HEARTBEAT/DATA/CONFIG/LINK 各为 1/5/2/1 Hz，X6 心跳 1 Hz，DATA、CONFIG、LINK 正常分别为 10、10、5 Hz，读表或拥堵时分别为 2.5、2.5、1.25 Hz。使用主动帧统计频率，单独统计查询回复。核对最后一次拥堵提示后 5 秒、读参也结束时是否恢复。调试文字仅走 USB。区分 RF 或串口静默、COM 消失、板载重启、事务超时和 USB 正常 CONFIG 降频。没有底层证据时不推断 RF 原因。
 
-先用只读 GCS CAPS 测拆包、LF 前无响应、补齐后仅一次回复、USB 中途断开后半行不跨会话。通过地面站实际发送记录核对重连是否自动发 PARAM READ。只有 RX 记录时判证据不足。另出可选的“已收完整写命令后断线”人工步骤，使用锁定、原值已备份、可恢复的调试参数，由人操作并回读复原。禁止脚本自动发 SET。主机 write 成功不代表飞控已收全，缺 ACK 只能判待核对，无法从实板记录区分的内部队列状态标为证据不足。不得自动重发。测试日志需要展示重连后旧回复、请求 ID 复用和多客户端互不串线。
+先用只读 GCS CAPS 测拆包、LF 前无响应、补齐后仅一次回复、USB 中途断开后半行不跨会话。通过地面站实际发送记录核对首次连接自动读一次，意外断线保留最后完整快照，USB 已有表或 X6 命中缓存时恢复后自动发一次 PARAM READ。X6 缓存缺失时等手动刷新，手动断开后清空并停止重连。只有 RX 记录时判证据不足。另出可选的“已收完整写命令后断线”人工步骤，使用锁定、原值已备份、可恢复的调试参数，由人操作并回读复原。禁止脚本自动发 SET。主机 write 成功不代表飞控已收全，缺 ACK 只能判待核对，无法从实板记录区分的内部队列状态标为证据不足。不得自动重发。测试日志需要展示重连后旧回复、请求 ID 复用和多客户端互不串线。
 ```
 
 ## P5　参数、SD 卡和实板 CSV 核查 · T04、T07
@@ -93,7 +93,7 @@
 ## P6　200 Hz 空速采集和 50 Hz 闭环 · T08
 
 ```text
-增加 airspeed。核对 src/main.cpp、src/sensors/airspeed_filter.h、src/control/throttle/throttle_controller.cpp、src/sensors/sensor_processing.cpp 和 src/control/control_pipeline.cpp。按传感器未接、已接未校零、正常、运行中校零、失效后恢复五种情况生成检查项。对齐诊断 air_read/air、TIMES.airspeed_ms、[AIRSPEED] 的 rx/read_ok/status/reads/failed、日志中的原始 airspeed、targets.throttle 和 throttleControlOutput.*。正常 10 秒约 2000 次读取尝试、主机约 500 次控制处理。不要把读取次数当作有效次数，校零阶段另算。
+增加 airspeed。核对 src/main.cpp、src/sensors/airspeed_filter.h、src/control/throttle/throttle_controller.cpp、src/sensors/sensor_processing.cpp 和 src/control/control_pipeline.cpp。按传感器未接、已接未校零、正常、运行中校零、失效后恢复五种情况生成检查项。对齐诊断 air_read/air、TIMES.airspeed_ms、[AIRSPEED] 的 rx/read_ok/status/reads/failed、日志中的原始 airspeed、targets.throttle 和 throttleControlOutput.*。上电未检测到时核对 aux.air=0、air_read 和 air 均不增长。检测到后正常 10 秒约 2000 次读取尝试、主机约 500 次控制处理。不要把读取次数当作有效次数，校零阶段另算。
 
 区分有效零空速和无效样本。验证直通、近零杆、闭环、首个有效发布恢复、积分重置和下次累积的可见证据。检查 PI 时使用实际参数和发布间隔，不用 5 ms 代替 20 ms。真实 50 Hz 日志可能丢失中间状态，不能据此复原 200 Hz 的每个样本，不能精确观察的项目标证据不足。无法从板上数据区分的中间采样故障标记为证据不足。没有空速计时仍交付无效输入工况和调度统计，禁止自动更改控速开关。
 ```
@@ -103,7 +103,7 @@
 ```text
 增加 trace-check。优先支持 tools/rtos_trace/index.html 导出的激活 CSV，对照 tools/rtos_trace/README.md、trace.js、check_trace.js，必要时复用已有 CFT1 解码器。无需改固件。列出操作员按 COFLY_RTOS_TRACE=1 构建普通版、记录、锁定打开 SD 文件会话停止、下载、恢复普通版的步骤。解析任务创建、结束、首次切入、等待、运行、总耗时、被切出片段与缺口。显示样本数、P50/P95/P99/最大值以及最差原始记录位置，剔除 complete=0 与缺口，另列其数量。
 
-按正常手动、增稳、三机负载、校零、参数写入分段。检查 IMU 约 2 ms、AirSensor 约 5 ms、主机 Airspeed 和 Logger 约 20 ms。用可见的激活先后检查 Radio→FlightMgr→Manual→Mixer、IMU→Stabilize→Mixer、AirSensor→Airspeed。Airspeed 不独立触发 Mixer。检查创建优先级和非周期任务阻塞，考虑通知合并、任务名截断、同优先级切换、启动等待和不同机型未创建的任务。没有事件关联 ID 时只给候选关联及歧义，不能把相邻事件当作因果证据。比较普通版与追踪版的 missed、imu_missed、log_drops、trace_drops，禁止用这份追踪反推精确 ISR 时长或真实 PWM 波形。
+按正常手动、增稳、三机负载、校零、参数写入分段。检查 IMU 约 2 ms、Logger 约 20 ms。启动时检测到空速计时，检查 AirSensor 约 5 ms、主机 Airspeed 约 20 ms。用可见的激活先后检查 Radio→FlightMgr 更新输入、IMU→Control→Mixer（手动和增稳）、AirSensor→Airspeed。Airspeed 不独立触发 Mixer。检查创建优先级和非周期任务阻塞，考虑通知合并、任务名截断、同优先级切换、启动等待和不同机型未创建的任务。没有事件关联 ID 时只给候选关联及歧义，不能把相邻事件当作因果证据。比较普通版与追踪版的 missed、imu_missed、log_drops、trace_drops，禁止用这份追踪反推精确 ISR 时长或真实 PWM 波形。
 ```
 
 ## P8　长稳、汇总及回归对比 · T09

@@ -15,7 +15,7 @@ HilFirmwareBackend backend;
 std::optional<Hil::Session> session;
 }
 
-bool queueDiagnosticOutput(const char*,size_t){return false;}
+bool queueUsbDiagnosticOutput(const char*,size_t){return false;}
 // SIL takes input from simulated frames and uses only session-local parameters.
 bool readTuningChannel(unsigned, float&){return false;}
 int32_t ParameterSD::saveEnabled = 0;

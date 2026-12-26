@@ -53,7 +53,7 @@ static_assert(configTICK_RATE_HZ == imuPeriod * 500, "Reconfigure INDI filters f
 
 // Depths in StackType_t words. Only the IMU task needs a full FIFO batch.
 DMAMEM StackType_t mixerStack[2048], linksStack[1536];
-DMAMEM StackType_t imuStack[2048], stabilizeStack[2048], manualStack[1024];
+DMAMEM StackType_t imuStack[2048], controlStack[2048];
 DMAMEM StackType_t airspeedStack[768];
 DMAMEM StackType_t radioStack[1024], flightModeManagerStack[1024];
 StaticTask_t radioTcb, flightModeManagerTcb;
@@ -79,20 +79,16 @@ StaticTask_t loggerTcb, parameterTcb, telemetryTcb;
 TaskHandle_t loggerHandle, parameterHandle, telemetryHandle;
 DMAMEM StackType_t airSensorStack[1024], rotateStack[768], strainStack[768], hmiStack[1536];
 StaticTask_t airSensorTcb, rotateTcb, strainTcb;
-TaskHandle_t airSensorHandle, rotateHandle, strainHandle, barometerHandle;
-#if defined(USE_BAROMETER)
-DMAMEM StackType_t barometerStack[1024];
-StaticTask_t barometerTcb;
-#endif
-StaticSemaphore_t wire1MutexStorage, wire2MutexStorage;
-SemaphoreHandle_t wire1Mutex, wire2Mutex;
+TaskHandle_t airSensorHandle, rotateHandle, strainHandle;
+StaticSemaphore_t wire1MutexStorage;
+SemaphoreHandle_t wire1Mutex;
 // Mixer 在两次等待之间不阻塞。低优先级 Logger 和 HMI 在临界区读取已输出的这一拍。
 ControlSample mixedInput;
 #endif
 StaticTask_t mixerTcb, linksTcb;
-StaticTask_t imuTcb, stabilizeTcb, manualTcb, airspeedTcb;
+StaticTask_t imuTcb, controlTcb, airspeedTcb;
 TaskHandle_t mixerHandle, linksHandle;
-TaskHandle_t imuHandle, stabilizeHandle, manualHandle, airspeedHandle;
+TaskHandle_t imuHandle, controlHandle, airspeedHandle;
 
 StaticQueue_t airControl;
 DMAMEM uint8_t airStorage[sizeof(AirspeedSample)];
@@ -100,8 +96,8 @@ QueueHandle_t airQueue;
 ImuPipelineStats stats{};
 
 void notifyControllers(uint32_t work) {
-  if (work & ControlWork::Stabilize) xTaskNotifyGive(stabilizeHandle);
-  if (work & ControlWork::Manual) xTaskNotifyGive(manualHandle);
+  const uint32_t mode = work & (ControlWork::Manual | ControlWork::Stabilize);
+  if (mode) xTaskNotify(controlHandle, mode, eSetValueWithOverwrite);
 }
 
 #if COFLY_BUILD_HIL
@@ -168,6 +164,9 @@ void imuTask(void *) {
     bool ready = false;
     const auto result = Imu::readBatch(batch);
     if (result == Imu::ReadResult::Ready) {
+      const uint32_t now = millis();
+      if (batch.gyroCount) stats.gyroMs = now;
+      if (batch.accelCount) stats.accelMs = now;
       stats.gyroSamples += batch.gyroCount;
       stats.accelSamples += batch.accelCount;
       Imu::filterBatch(batch);
@@ -250,17 +249,13 @@ void radioTask(void *) {
 void flightModeManagerTask(void *) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    uint32_t work;
-    {
-      TaskCriticalSection guard;
-      if (!controlEnabled() || requestRadioTuning()) continue;
-      work = updateFlightModeManager(takeNewRadioInput());
-    }
-    notifyControllers(work);
+    TaskCriticalSection guard;
+    if (!controlEnabled() || requestRadioTuning()) continue;
+    updateFlightModeManager(takeNewRadioInput());
   }
 }
 
-// Wire1 由转角和 OLED 共用，Wire2 由空速和气压计共用。等待总线时允许抢占。
+// Wire1 由转角和 OLED 共用。等待总线时允许抢占。
 class BusLock {
 public:
   explicit BusLock(SemaphoreHandle_t mutex) : mutex_(mutex) {
@@ -292,15 +287,12 @@ void airSensorTask(void *startup) {
     // 调度按 RTOS 周期推进，低通和 PI 各自使用传感器的实测时间差。
     const bool publish = schedule.poll((release - start) * 1000u) == AirspeedSchedule::Action::Publish;
     AirspeedReading raw{};
-    {
-      BusLock lock(wire2Mutex);
-      if (airspeedCalibrationActive()) {
-        if (publish) pollAirspeedCalibration(); // 校零仍按 50 Hz 读取压力。
-        raw.timeUs = micros();
-      } else {
-        raw = readAirspeedSensor();
-        ++stats.airspeedReads;
-      }
+    if (airspeedCalibrationActive()) {
+      if (publish) pollAirspeedCalibration(); // 校零仍按 50 Hz 读取压力。
+      raw.timeUs = micros();
+    } else {
+      raw = readAirspeedSensor();
+      ++stats.airspeedReads;
     }
     if (aircraftId() == 1) {
       filter.update(raw, micros(), ControlParameters::airspeed_lpf_hz);
@@ -332,19 +324,6 @@ void strainTask(void *) {
     waitForPeriod(release, pdMS_TO_TICKS(2));
   }
 }
-
-#if defined(USE_BAROMETER)
-void barometerTask(void *) {
-  TickType_t release = xTaskGetTickCount();
-  for (;;) {
-    {
-      BusLock lock(wire2Mutex);
-      getbarodata();
-    }
-    waitForPeriod(release, pdMS_TO_TICKS(500));
-  }
-}
-#endif
 
 // 模式灯不依赖 OLED 初始化结果、刷新频率或 Wire1 总线锁。
 void hmiTask(void *) {
@@ -406,16 +385,16 @@ void telemetryTask(void *) {
 
 #endif
 
-// Both mode tasks remain resident. Only a complete result can release Mixer.
-template<uint32_t job>
+// IMU replaces pending work with the newest frozen sample and its mode.
 void controllerTask(void *) {
   for (;;) {
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    uint32_t job;
+    if (xTaskNotifyWait(0, UINT32_MAX, &job, portMAX_DELAY) != pdTRUE) continue;
 #if !COFLY_BUILD_HIL
     FrameRx::ControlWindow rxWindow;
 #endif
     bool ok;
-    if constexpr (job == ControlWork::Manual) {
+    if (job == ControlWork::Manual) {
       ok = processManual();
       if (ok) ++stats.manualUpdates;
     } else {
@@ -484,8 +463,6 @@ void startupTask(void *) {
   while (!attachActuators()) delay(1000); // Retry only on FlexPWM initialization failure.
   initializeCommandLinks();
   initializeSensorLinks();
-  initializeAirDataBus();
-  initializeRotateSensor();
   loadImuCalibration();
   displayAircraftIdentity();
   if (aircraftId() == 1) radioSetup();
@@ -499,15 +476,17 @@ void startupTask(void *) {
     delay(1000);
   }
   USBSerial.printf("%s initialized\n", Imu::name);
+  initializeAuxiliarySensors();
+  const auto sensors = detectedAuxiliarySensors();
   wire1Mutex = xSemaphoreCreateMutexStatic(&wire1MutexStorage);
-  wire2Mutex = xSemaphoreCreateMutexStatic(&wire2MutexStorage);
-  airSensorHandle = xTaskCreateStatic(airSensorTask, "AirSensor",
-      1024, xTaskGetCurrentTaskHandle(), sensorPriority, airSensorStack, &airSensorTcb);
-  if (!wire1Mutex || !wire2Mutex || !airSensorHandle) {
+  if (sensors.airspeed)
+    airSensorHandle = xTaskCreateStatic(airSensorTask, "AirSensor",
+        1024, xTaskGetCurrentTaskHandle(), sensorPriority, airSensorStack, &airSensorTcb);
+  if (!wire1Mutex || (sensors.airspeed && !airSensorHandle)) {
     configASSERT(false);
     for (;;) {}
   }
-  ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+  if (airSensorHandle) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
   initializeInitialAttitude();
   resetControlPipeline();
   // 第一帧混控前也能读取初始模式。保留 revision=0，不产生控制或日志事件。
@@ -531,19 +510,15 @@ void startupTask(void *) {
       3072, nullptr, 2, parameterStack, &parameterTcb);
   telemetryHandle = xTaskCreateStatic(telemetryTask, "Telemetry",
       2048, nullptr, 2, telemetryStack, &telemetryTcb);
-  rotateHandle = xTaskCreateStatic(rotateTask, "Rotate",
-      768, nullptr, sensorPriority, rotateStack, &rotateTcb);
+  if (sensors.rotate)
+    rotateHandle = xTaskCreateStatic(rotateTask, "Rotate",
+        768, nullptr, sensorPriority, rotateStack, &rotateTcb);
   strainHandle = xTaskCreateStatic(strainTask, "Strain",
       768, nullptr, sensorPriority, strainStack, &strainTcb);
-#if defined(USE_BAROMETER)
-  if (barometerAvailable())
-    barometerHandle = xTaskCreateStatic(barometerTask, "Barometer",
-        1024, nullptr, sensorPriority, barometerStack, &barometerTcb);
-#endif
   loggerHandle = xTaskCreateStatic(loggerTask, "Logger",
       1024, nullptr, 3, loggerStack, &loggerTcb);
   const bool servicesReady = parameterHandle && telemetryHandle && loggerHandle &&
-      rotateHandle && strainHandle && (!barometerAvailable() || barometerHandle);
+      (!sensors.rotate || rotateHandle) && strainHandle;
 #endif
   // HIL selects the board role at session start, after the workers are created.
   const bool needsRadio = COFLY_BUILD_HIL || aircraftId() == 1;
@@ -558,17 +533,15 @@ void startupTask(void *) {
       1536, nullptr, flightPriority, linksStack, &linksTcb);
   imuHandle = xTaskCreateStatic(imuTask, "IMU",
       2048, nullptr, flightPriority, imuStack, &imuTcb);
-  stabilizeHandle = xTaskCreateStatic(controllerTask<ControlWork::Stabilize>, "Stabilize",
-      2048, nullptr, flightPriority, stabilizeStack, &stabilizeTcb);
-  manualHandle = xTaskCreateStatic(controllerTask<ControlWork::Manual>, "Manual",
-      1024, nullptr, flightPriority, manualStack, &manualTcb);
+  controlHandle = xTaskCreateStatic(controllerTask, "Control",
+      2048, nullptr, flightPriority, controlStack, &controlTcb);
   airspeedHandle = xTaskCreateStatic(airspeedTask, "Airspeed",
       768, nullptr, airspeedPriority, airspeedStack, &airspeedTcb);
   mixerHandle = xTaskCreateStatic(mixerTask, "Mixer",
       2048, nullptr, flightPriority, mixerStack, &mixerTcb);
   if (!servicesReady || !hmiHandle || (needsRadio && (!radioHandle || !flightModeManagerHandle)) ||
       !linksHandle || !airQueue ||
-      !imuHandle || !stabilizeHandle || !manualHandle ||
+      !imuHandle || !controlHandle ||
       !airspeedHandle || !mixerHandle) {
     configASSERT(false);
     for (;;) {} // Keep the locked outputs and never release a partial set of workers.
@@ -576,7 +549,7 @@ void startupTask(void *) {
 #if !COFLY_BUILD_HIL
   // Each worker drains pre-start frames once before waiting for notifications.
   FrameRx::enableNotifications();
-  xTaskNotifyGive(airSensorHandle);
+  if (airSensorHandle) xTaskNotifyGive(airSensorHandle);
 #endif
   vTaskDelete(nullptr); // The idle task reclaims the one-shot startup stack.
 }
@@ -651,15 +624,13 @@ FlightStackMargins flightStackMargins() {
   return {
     uxTaskGetStackHighWaterMark(storageHandle),
     uxTaskGetStackHighWaterMark(parameterHandle),
-    uxTaskGetStackHighWaterMark(airSensorHandle),
-    uxTaskGetStackHighWaterMark(rotateHandle),
+    airSensorHandle ? uxTaskGetStackHighWaterMark(airSensorHandle) : 0u,
+    rotateHandle ? uxTaskGetStackHighWaterMark(rotateHandle) : 0u,
     uxTaskGetStackHighWaterMark(strainHandle),
-    barometerHandle ? uxTaskGetStackHighWaterMark(barometerHandle) : 0u,
     uxTaskGetStackHighWaterMark(hmiHandle),
     uxTaskGetStackHighWaterMark(linksHandle),
     uxTaskGetStackHighWaterMark(imuHandle),
-    uxTaskGetStackHighWaterMark(stabilizeHandle),
-    uxTaskGetStackHighWaterMark(manualHandle),
+    uxTaskGetStackHighWaterMark(controlHandle),
     uxTaskGetStackHighWaterMark(airspeedHandle),
     uxTaskGetStackHighWaterMark(mixerHandle),
     radioHandle ? uxTaskGetStackHighWaterMark(radioHandle) : 0u,

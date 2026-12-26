@@ -346,6 +346,16 @@ namespace
     }
     LOG_ARRAY(wingRollRate);
 
+    // Each side is a physical UART. Peer times use the adjacent board's clock.
+    LOG_FIELD(linkTimes.left.localSendUs);
+    LOG_FIELD(linkTimes.left.localReceiveUs);
+    LOG_FIELD(linkTimes.left.peerSendUs);
+    LOG_FIELD(linkTimes.left.peerReceiveUs);
+    LOG_FIELD(linkTimes.right.localSendUs);
+    LOG_FIELD(linkTimes.right.localReceiveUs);
+    LOG_FIELD(linkTimes.right.peerSendUs);
+    LOG_FIELD(linkTimes.right.peerReceiveUs);
+
 #undef LOG_ARRAY
 #undef LOG_FIELD
   }
@@ -443,6 +453,7 @@ void captureFlightServices(FlightServiceSample &s, const ControlSample *mixed) {
   s.leftFresh = isSensorDataFresh(true);
   s.rightFresh = isSensorDataFresh(false);
   s.airspeedStatus = airspeedDiagnostics();
+  s.linkTimes = lastLinkLogTimes();
   const int raw[] = {radio_channel1_raw, radio_channel2_raw, radio_channel3_raw, radio_channel4_raw,
                      radio_channel5_raw, radio_channel6_raw, radio_channel7_raw, radio_channel8_raw};
   const float normalized[] = {radio_channel1_normalized, radio_channel2_normalized, radio_channel3_normalized, radio_channel4_normalized,

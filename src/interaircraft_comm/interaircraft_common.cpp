@@ -41,6 +41,7 @@ AircraftSensorLink *right = nullptr;
 
 // 身份参数加载后，仅构造并配置该机使用的命令链。
 void initializeCommandLinks() {
+  resetLinkLogTimes();
   rx = {};
   publishedReception = {};
   controlReception = {};
@@ -237,7 +238,7 @@ void beginInteraircraftLinks() {
 }
 #else
 void beginInteraircraftLinks() {
-  // Teensyduino's default TX ring has 39 usable bytes; a command frame needs 40.
+  // Teensyduino's default TX ring has 39 usable bytes; a command frame needs 48.
   static uint8_t leftTx[64], rightTx[64];
   LeftLinkSerial.addMemoryForWrite(leftTx, sizeof(leftTx));
   RightLinkSerial.addMemoryForWrite(rightTx, sizeof(rightTx));

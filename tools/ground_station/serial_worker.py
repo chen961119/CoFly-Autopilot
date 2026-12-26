@@ -12,13 +12,17 @@ class SerialWorker(threading.Thread):
         self.events = events
         self.connection_id = connection_id
         self.commands = queue.Queue()
+        self.radio = None
         self.stopping = threading.Event()
 
     def emit(self, kind, payload=None):
         self.events.put((self.connection_id, kind, payload))
 
     def send(self, data):
-        self.commands.put(data)
+        if self.radio is not None:
+            self.radio.send(data)
+        else:
+            self.commands.put(data)
 
     def stop(self):
         self.stopping.set()

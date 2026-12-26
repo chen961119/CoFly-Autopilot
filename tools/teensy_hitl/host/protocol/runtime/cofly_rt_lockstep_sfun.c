@@ -429,17 +429,17 @@ static int content_ok(Bench *b, const Round *r) {
                 switch (r->actions[node]) {
                     case TX_UP: {
                         unsigned parent=parent_of(node), side=side_of(node);
-                        if (!tx_ok(p, 1u<<side, 34)) return 0;
+                        if (!tx_ok(p, 1u<<side, 42)) return 0;
                         b->up_mask[parent] |= p[2];
                         b->up_hash[parent][side] = read32(p+8+4*side);
                         break;
                     }
                     case VERIFY_UP:
-                        if (!rx_ok(p,b->up_mask[node],b->up_hash[node],34)) return 0;
+                        if (!rx_ok(p,b->up_mask[node],b->up_hash[node],42)) return 0;
                         break;
                     case TX_DOWN: {
                         uint8_t allowed=node ? (1u<<side_of(node)) : 3;
-                        if (!tx_ok(p,allowed,40)) return 0;
+                        if (!tx_ok(p,allowed,48)) return 0;
                         for(unsigned child=1;child<b->count;++child) {
                             if(parent_of(child)!=node) continue;
                             unsigned side=side_of(child);
@@ -449,7 +449,7 @@ static int content_ok(Bench *b, const Round *r) {
                         break;
                     }
                     case VERIFY_DOWN:
-                        if (!rx_ok(p,b->down_mask[node],b->down_hash[node],40)) return 0;
+                        if (!rx_ok(p,b->down_mask[node],b->down_hash[node],48)) return 0;
                         break;
                 }
                 break;

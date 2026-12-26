@@ -38,7 +38,11 @@ struct AirspeedDiagnostics {
 AirspeedDiagnostics airspeedDiagnostics();
 // Local millis() of the last successful measurement. Diagnostic data only.
 struct AuxiliarySampleTimes {
-  uint32_t airspeedMs = 0, rotateMs = 0, strainMs = 0, barometerMs = 0;
+  uint32_t airspeedMs = 0, rotateMs = 0, strainMs = 0;
+  // Pressure can be present before a zero exists. Never infer wiring from speed.
+  uint32_t airspeedRxMs = 0, pressureMs = 0;
+  bool airspeedZeroed = false;
+  float rotateZero = 0;
 };
 AuxiliarySampleTimes lastAuxiliarySampleTimes();
 // 统一测量接口：三轴顺序 X/Y/Z；角速度 rad/s、角加速度 rad/s²、加速度 m/s²。
@@ -62,10 +66,12 @@ AirspeedReading readAirspeedSensor();
 // 角加速度估计器的专用滤波初始化；由 initializeControlFilters() 调用。
 void initializeAngularAccelerationFilters(float hz);
 void getAngularACC();
-void getbarodata();
-bool barometerAvailable();
-void initializeAirDataBus();
-void initializeRotateSensor();
+// Startup probes once, before the optional acquisition tasks are created.
+struct AuxiliarySensorPresence {
+  bool airspeed, rotate;
+};
+void initializeAuxiliarySensors();
+AuxiliarySensorPresence detectedAuxiliarySensors();
 bool rotateSensorValid();
 void getRotateSensor1();
 void latchAuxiliarySensors();

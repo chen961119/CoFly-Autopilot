@@ -52,20 +52,20 @@ def phase_reply(board, request):
         side = board % 2
         reply_buf[1] = reply_buf[2] = 1 << side
         struct.pack_into("<I", reply_buf, 8 + 4 * side, 310 + board)
-        struct.pack_into("<H", reply_buf, 24 + 2 * side, 34)
+        struct.pack_into("<H", reply_buf, 24 + 2 * side, 42)
     elif action == TX_DOWN:
         mask = 3 if board==1 else 1 << (board%2)
         reply_buf[1] = reply_buf[2] = mask
         for side in range(2):
             if mask & (1 << side):
                 struct.pack_into("<I",reply_buf,8+4*side,400+2*(board-1)+side+1)
-                struct.pack_into("<H",reply_buf,24+2*side,40)
+                struct.pack_into("<H",reply_buf,24+2*side,48)
     elif action in (VERIFY_UP, VERIFY_DOWN):
         reply_buf[3] = mask
         reply_buf[16:24] = request[4:12]
         for side in range(2):
             if mask & (1 << side):
-                length = 34 if action == VERIFY_UP else 40
+                length = 42 if action == VERIFY_UP else 48
                 struct.pack_into("<H", reply_buf, 28 + 2 * side, length)
                 struct.pack_into("<H", reply_buf, 32 + 2 * side, length)
     return reply_buf

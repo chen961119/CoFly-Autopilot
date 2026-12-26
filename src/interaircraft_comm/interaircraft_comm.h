@@ -4,6 +4,15 @@
 #include <type_traits>
 #include "control/control_types.h"
 
+// Physical port timestamps for logging only. Peer values come from the last valid RX.
+struct LinkTimestamps {
+  uint32_t localSendUs = 0, localReceiveUs = 0;
+  uint32_t peerSendUs = 0, peerReceiveUs = 0;
+};
+struct LinkLogTimes { LinkTimestamps left, right; };
+void resetLinkLogTimes();
+LinkLogTimes lastLinkLogTimes();
+
 // 每个对象管理一条命令链；A 使用 left/right，从机只使用所在侧对象。
 class AircraftCommandLink {
 public:
@@ -42,6 +51,7 @@ private:
     int16_t controlOutputs[CHILD_COUNT * 5] = {
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     int16_t pitchAngles[CHILD_COUNT] = {}; // 0.001 rad；范围 [-32.768, 32.767] rad。
+    uint32_t sendTimeUs = 0, receiveTimeUs = 0;
   };
 #pragma pack(pop)
   static_assert(std::is_trivially_copyable<CommandPayload>::value,
@@ -50,7 +60,7 @@ private:
   CommandPayload commandPayload{};
   // 解码结果与链路对象同寿命，getCommandLink() 返回其稳定引用。
   SlaveCommand parsedCommand{MANUAL_MODE, {}, {0, 0, 0, 0, 0}};
-  static_assert(sizeof(int16_t) == 2 && sizeof(CommandPayload) == 37, "Command wire layout changed");
+  static_assert(sizeof(int16_t) == 2 && sizeof(CommandPayload) == 45, "Command wire layout changed");
 
   bool dataReceived = false;
   bool blocked = false;
@@ -105,9 +115,10 @@ private:
     int16_t rollAngles[CHILD_COUNT] = {};     // 0.001 rad。
     int16_t pitchAngles[CHILD_COUNT] = {};    // 0.001 rad。
     int16_t yawAngles[CHILD_COUNT] = {};      // 0.001 rad。
+    uint32_t sendTimeUs = 0, receiveTimeUs = 0;
   };
 #pragma pack(pop)
-  static_assert(sizeof(bool) == 1 && sizeof(SensorPayload) == 31, "Sensor wire layout changed");
+  static_assert(sizeof(bool) == 1 && sizeof(SensorPayload) == 39, "Sensor wire layout changed");
   static_assert(std::is_trivially_copyable<SensorPayload>::value,
                 "Sensor payload must support byte copying");
   static constexpr size_t FRAME_SIZE = HEADER_SIZE + sizeof(SensorPayload) + CHECKSUM_SIZE;

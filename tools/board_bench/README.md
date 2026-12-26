@@ -24,7 +24,9 @@ $python = "tools/ground_station/.venv/Scripts/python.exe"
 
 ## 多链路与实板原始记录
 
-确认各板和线束后，可同时记录多路。USB 为 921600，X6 为 57600，均 8N1。相同角色重复绑定和一个端口多次绑定会被拒绝。每条链路有独立的串口读取线程、队列与解析线程。若设备被替换，重新确认映射再开始新一轮。
+标记为 `-X6` 的端口自动识别二进制 v2 或旧文本帧。二进制模式按零字节划分原始帧，检查 COBS、长度和 CRC16。手动读表复用地面站参数定义缓存。原始定义帧和批量值帧以 PROGRESS 记录，整表校验通过后才提交 VALUE 及 END。VALUE 的偏移指向提交该快照的最后一帧，逐包取证请查看 PROGRESS 和 RX 原件。直接导入只有接收数据的日志时，缺少请求上下文，不能重建参数事务。
+
+确认各板和线束后，可同时记录多路。USB 为 921600，X6 为 115200，均 8N1。相同角色重复绑定和一个端口多次绑定会被拒绝。每条链路有独立的串口读取线程、队列与解析线程。若设备被替换，重新确认映射再开始新一轮。
 
 ```powershell
 & $python -B -X utf8 -m tools.board_bench capture --live --port A=COM7 --port B=COM8 --port C=COM9 --port A-X6=COM12 --seconds 60 --condition "三板与 A 数传"
@@ -36,3 +38,34 @@ $python = "tools/ground_station/.venv/Scripts/python.exe"
 地面站“记录全部接收”导入只复制 RX 字节，`offset` 对应源文件字节位置。保留板上 `ms` 与原始顺序，主机采集时间为空，无法推断发送时间或往返延迟。`manifest.json` 记录的是导入操作时间和本地工作区。对外分享时注意本地清单包含设备信息。
 
 全程进度记录在 `build/board_bench/progress.md`。报告只判断记录能直接支持的观测项。固件烧录来源、已有备份、标定与 SD 内容仍需按现场证据单独登记。
+
+## P1 时序与刷机后的 SD 检查
+
+先核对单板 USB、身份和锁定。使用已启用 `usb_loop_rate_debug` 的固件时，记录原值并在测试后恢复。也可单独构建一份仅开启已有时序打印的临时固件，保持持久化参数不变，测试后恢复普通版。以下命令不会烧录或更改参数。
+
+```powershell
+& $python -B -X utf8 -m tools.board_bench capture --live --port C=COM5 --timing --check-sd --seconds 70 --condition "C 单板，刷后热重启"
+& $python -B -X utf8 -m tools.board_bench timing "build/board_bench/<实板采集目录>" --tolerance 0.05
+```
+
+- `--check-sd` 仅对 USB 首次握手成功后执行一次。锁定时以 `SD LIST` 打开根目录，收到 `SD_BEGIN` 后立即发 `SD CANCEL` 退出。会短暂停止日志，不读目录项。成功可证明根目录能打开。卡内其他文件和日志内容需要另查。无卡与挂载失败都可能得到 `NO_SD`。
+- `--timing` 对实板采集生成 `timing.md`、`timing.csv`。用 `timing` 子命令可重新分析该次记录并保留先前报告。多机工况使用 `--linked`。不对地面站纯 RX 文件推算主机采集时刻。
+- 按会话、模式和现场事件分段。计数差用板载时间或主机单调时钟的实测跨度换算。滑窗长约 10 秒，步长约 1 秒。未创建的任务单列。低频诊断缺行和真实采样漏次分开记录。
+- 本轮 P1 每板热重启三次，分别登记刷机重启与软件重启。未实际断电时不报告冷启动结论。姿态轴向和回平需记录实物动作。
+
+## P3 机间通讯
+
+根据**实际连接的飞机**选择 `--links AB`、`AC` 或 `ABC`。可只记录 A，或显式指定其他观测口。USB 用板号，X6 用板号加 `-X6`，同一块板只选一个记录口。地面站人工重启使用单独的空闲端口。以下 COM 号仅为示例。
+
+```powershell
+& $python -B -X utf8 -m tools.board_bench capture --live --links AB --port A=COM4 --times-hz 4 --seconds 70 --condition "A+B 单侧启动"
+& $python -B -X utf8 -m tools.board_bench capture --live --links ABC --port A=COM4 --port B-X6=COM10 --seconds 310 --condition "三机增稳"
+& $python -B -X utf8 -m tools.board_bench capture --live --links ABC --port A=COM4 --restart B --times-hz 5 --seconds 120 --condition "地面站单独重启 B"
+& $python -B -X utf8 -m tools.board_bench links "build/board_bench/<实板采集目录>" --start 85 --end 395
+& $python -B -X utf8 -m tools.board_bench links "build/board_bench/<实板采集目录>" --flight-csv "本次启动的 A 板日志.csv"
+```
+
+- `--restart` 只标记人工重启的目标。先确认身份、锁定和稳定基线。重启后至少继续观察 30 秒。复位前后的串口会话分别计算，未重启板连续记录。整个系统一同断电不能验证单侧中断。
+- `links.md` 记录各段收发、模式和有效标志。`links.csv` 保存全段和滑窗统计。`links-timeline.csv` 保留提示、实测信号变化和观察到的停顿。动作标记根据 CONFIG 与起始值之差超过 8°、回到 3° 内提取，供定位波形，需和人工动作核对。重复分析使用新文件名。
+- 只验证所测方向。A 的发送成功不证明 B/C 已收到。不同板按主机时间取重叠区间，分母各用自身有效观测时长。板载时间戳只在本板内比较。诊断的 rx_drop 同时计入快照覆盖和串口接收异常。缺少时序打印时仍可用 TIMES 和 CONFIG 核对方向与中断，不能从查询条数推断帧率。
+- `--start` 和 `--end` 只裁剪 USB 或数传的主机记录。可选的 `--flight-csv` 使用本次启动的 A 板日志，保留整段板载时间，报告首个非零滚转角、相对角峰值和输出范围。不会把零角度判成无效帧。取文件前段时只统计完整行。

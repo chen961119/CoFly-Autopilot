@@ -55,11 +55,12 @@ void publishControllerOutputs(const Outputs &out) {
 
 Inputs latest, pendingImu;
 Outputs completed;
-bool haveInput, haveRadio, haveResult, manualPending, stabilizePending;
+bool haveInput, haveRadio, haveResult;
+uint32_t pendingWork;
 // Airspeed 发布完整油门结果，Flight Mode Manager 在直通时跟随杆量。
 ThrottleControlOutput throttleSnapshot;
 
-// Only Stabilize owns these fields and all angle/rate controller histories.
+// Only the stabilized branch of Control updates these fields and the angle/rate histories.
 struct StabilizeState {
   uint32_t previousUs = 0, modeEpoch = 0, pitchEpoch = 0, rollEpoch = 0;
   bool started = false;
@@ -131,7 +132,8 @@ void resetControlPipeline() {
   latest = {};
   pendingImu = {};
   completed = {};
-  haveInput = haveRadio = haveResult = manualPending = stabilizePending = false;
+  haveInput = haveRadio = haveResult = false;
+  pendingWork = 0;
   state = {};
   throttleSnapshot = {};
 
@@ -145,27 +147,13 @@ void resetControlPipeline() {
   for (auto &command : slaveCommands) command = {};
 }
 
-uint32_t updateFlightModeManager(bool newValidFrame) {
-  if (aircraftId() != 1) return 0;
-  // 主机由 Flight Mode Manager 发布。首帧后即使停帧，也沿用上一次有效的输入。
+void updateFlightModeManager(bool newValidFrame) {
+  if (aircraftId() != 1) return;
   if (newValidFrame) haveRadio = true;
   const auto intent = readControlIntent({}, haveRadio);
   const bool automatic = automaticThrottleEnabled(intent);
   TaskCriticalSection guard;
-  const auto &old = latest.sample.intent;
-  const bool changed = intent.mode != old.mode || intent.brake != old.brake ||
-      intent.strategy != old.strategy ||
-      std::memcmp(intent.manual, old.manual, sizeof(intent.manual)) != 0 ||
-      std::memcmp(&intent.targets, &old.targets, sizeof(intent.targets)) != 0;
   setIntentLocked(intent, automatic);
-  if (intent.mode != MANUAL_MODE) {
-    manualPending = false;
-    return 0;
-  }
-  stabilizePending = false;
-  // An expiry wake with no new frame must not advance the manual path.
-  if (newValidFrame || changed) manualPending = true;
-  return manualPending ? ControlWork::Manual : 0u;
 }
 
 uint32_t publishImuWork(uint32_t readCycles, uint32_t sampleUs) {
@@ -184,16 +172,9 @@ uint32_t publishImuWork(uint32_t readCycles, uint32_t sampleUs) {
   sample.sampleUs = sampleUs;
   ++sample.sequence;
   haveInput = true;
-  if (isStabilizedMode(sample.intent.mode)) {
-    pendingImu = latest;
-    stabilizePending = true;
-    manualPending = false;
-    return ControlWork::Stabilize;
-  }
-  stabilizePending = false;
-  if (master) return 0;
-  manualPending = true;
-  return ControlWork::Manual;
+  pendingImu = latest;
+  pendingWork = isStabilizedMode(sample.intent.mode) ? ControlWork::Stabilize : ControlWork::Manual;
+  return pendingWork;
 }
 
 void publishPeerSamples(uint8_t sides, const AircraftPeerState &peers) {
@@ -212,9 +193,9 @@ bool processStabilize(bool *rollUpdated) {
   Inputs in;
   {
     TaskCriticalSection guard;
-    if (!stabilizePending || !isStabilizedMode(latest.sample.intent.mode)) return false;
+    if (pendingWork != ControlWork::Stabilize || pendingImu.sample.modeEpoch != latest.sample.modeEpoch) return false;
     in = pendingImu;
-    stabilizePending = false;
+    pendingWork = 0;
   }
   auto &input = in.sample;
   const bool modeChanged = !state.started || input.modeEpoch != state.modeEpoch;
@@ -237,9 +218,9 @@ bool processManual() {
   Inputs in;
   {
     TaskCriticalSection guard;
-    if (!manualPending || latest.sample.intent.mode != MANUAL_MODE) return false;
-    in = latest;
-    manualPending = false;
+    if (pendingWork != ControlWork::Manual || pendingImu.sample.modeEpoch != latest.sample.modeEpoch) return false;
+    in = pendingImu;
+    pendingWork = 0;
   }
   Outputs out{};
   if (in.rollReady()) {

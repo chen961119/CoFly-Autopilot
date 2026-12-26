@@ -7,7 +7,11 @@ import serial
 from serial.tools import list_ports
 
 from protocol import ReplyFramer
+from x6_link import RadioLink
 from station_protocol import decode_fields
+
+USB_BAUD = 921600
+X6_BAUD = 115200
 
 
 def flight_controller_port(port):
@@ -31,11 +35,12 @@ class DetectedLink:
 
 
 class FlightControllerDetector(threading.Thread):
-    def __init__(self, preferred_port="", usb_baud=921600, radio_baud=57600):
+    def __init__(self, preferred_port="", usb_baud=USB_BAUD, radio_baud=X6_BAUD, *, port_bauds=None):
         super().__init__(daemon=True)
         self.preferred_port = preferred_port
         self.usb_baud = usb_baud
         self.radio_baud = radio_baud
+        self.port_bauds = dict(port_bauds or {})
         self.stopping = threading.Event()
         self.result = None
 
@@ -52,9 +57,9 @@ class FlightControllerDetector(threading.Thread):
         candidates = []
         for port in ports:
             if flight_controller_port(port):
-                candidates.append(DetectedLink(port.device, "USB", self.usb_baud))
+                candidates.append(DetectedLink(port.device, "USB", self.port_bauds.get(port.device, self.usb_baud)))
             elif telemetry_port(port) or port.device == self.preferred_port:
-                candidates.append(DetectedLink(port.device, "3DR X6", self.radio_baud))
+                candidates.append(DetectedLink(port.device, "3DR X6", self.port_bauds.get(port.device, self.radio_baud)))
         candidates.sort(key=lambda link: (link.link_type != "USB",
                                          link.port != self.preferred_port, link.port))
         for link in candidates:
@@ -66,10 +71,17 @@ class FlightControllerDetector(threading.Thread):
                     if self.stopping.is_set():
                         return
                     request_id = 4294967294
-                    connection.write(f"GCS CAPS {request_id}\n".encode("ascii"))
-                    framer = ReplyFramer()
+                    query = f"GCS CAPS {request_id}\n".encode("ascii")
+                    if link.link_type == "USB":
+                        framer = ReplyFramer()
+                        connection.write(query)
+                    else:
+                        framer = RadioLink(connection.write)
+                        framer.send(query)
                     deadline = time.monotonic() + (1.2 if link.link_type == "USB" else 3)
                     while not self.stopping.is_set() and time.monotonic() < deadline:
+                        if isinstance(framer, RadioLink):
+                            framer.tick()
                         for reply_id, kind, fields in framer.feed(connection.read(1024)):
                             if reply_id == request_id and kind == "CAPS":
                                 try:

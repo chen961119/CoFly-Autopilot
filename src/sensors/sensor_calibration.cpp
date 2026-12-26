@@ -1,4 +1,5 @@
 #include "sensors/sensor_calibration.h"
+#include "sensors/sensor_processing.h"
 #include "sensors/imu_sampling.h"
 #include "parameters/parameter_service.h"
 #include "logging/parameter_storage.h"
@@ -43,6 +44,12 @@ const char *beginJob(Job kind, bool fromButton = false) {
   if (phase != Job::Idle || parameterMaintenanceBusy()) return "BUSY";
   if (!isFlightLocked()) return "LOCK_REQUIRED";
   if (parameterRebootRequired() || deviceRebootPending()) return "REBOOT_REQUIRED";
+#if !COFLY_BUILD_HIL && !defined(COFLY_BUILD_SIL)
+  // A job without an acquisition task would never be polled, even for timeout.
+  const auto sensors = detectedAuxiliarySensors();
+  if ((kind == Job::Airspeed && !sensors.airspeed) ||
+      (kind == Job::Rotate && !sensors.rotate)) return "SENSOR_NOT_CONNECTED";
+#endif
   const char *name = kind == Job::Airspeed ? "AIRSPEED" : kind == Job::Rotate ? "ROTATE" : "IMU";
   job = {name, "RUNNING", "NONE", "NONE", 0, fromButton};
   phase = kind;

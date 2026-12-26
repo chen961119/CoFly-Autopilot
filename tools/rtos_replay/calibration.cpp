@@ -3,12 +3,14 @@
 #include <FreeRTOS.h>
 #include <cstdio>
 #include <Adafruit_SSD1306.h>
+#include "config/serial_config.h"
 #include "interface/human_interface.h"
 #include "logging/logger.h"
 #include "parameters/parameter_service.h"
 #include "logging/parameter_storage.h"
 #include "sensors/imu_sampling.h"
 #include "sensors/sensor_calibration.h"
+#include "sensors/sensor_processing.h"
 #include "sensors/strain_frame.h"
 #include "system/device_reboot.h"
 #include "system/flight_lock.h"
@@ -17,6 +19,7 @@
 namespace {
 unsigned locks, notifications, imuReads, angleReads, pressureReads, zeros, saves;
 bool locked, reboot, pending, validAngle = true, validImu = true, fresh = true;
+AuxiliarySensorPresence sensors{};
 }
 unsigned long current_time = 0;
 float att[3]{}, relativeAngle_ready = 0;
@@ -24,6 +27,7 @@ int aircraftId() { return 1; }
 bool aircraftConfigurationValid() { return true; }
 bool imuCalibrationValid() { return saves != 0; }
 bool rotateSensorValid() { return false; }
+AuxiliarySensorPresence detectedAuxiliarySensors() { return sensors; }
 LoggerStatus loggerStatus() { return LoggerStatus::NoCard; }
 unsigned loggerFileNumber() { return 0; }
 bool isFlightLocked() { return locked; }
@@ -83,6 +87,12 @@ static void panelTicks(unsigned ms) {
 
 static void checkCalibration() {
   assert(!strcmp(startSensorCalibration("ROTATE"), "LOCK_REQUIRED"));
+  locked = true;
+  assert(!strcmp(startSensorCalibration("ROTATE"), "SENSOR_NOT_CONNECTED"));
+  assert(!strcmp(startSensorCalibration("AIRSPEED"), "SENSOR_NOT_CONNECTED"));
+  assert(!sensorCalibrationBusy() && !locks && !angleReads && !pressureReads);
+  sensors = {true, true};
+  locked = false;
   initializeHumanInterface();
   // Startup initializes the display and buttons. Only HMI configures or drives LEDs.
   assert(!pinModes[32] && !pinModes[33] && !pinWrites[32] && !pinWrites[33]);
@@ -95,24 +105,25 @@ static void checkCalibration() {
   for (unsigned i = 0; i < 500; ++i) displayFlightModeIndicators(STABILIZE_MODE);
   assert(levels[33] == HIGH && levels[32] == HIGH);
   assert(pinWrites[33] == 1 && pinWrites[32] == 3);
-  // HAPS50-CAN SW1 -> U20.16 (D41). D31 is CAN TX.
-  levels[31] = LOW;
+  // The other board revision's SW1 pin must not trigger calibration.
+  constexpr unsigned unusedPin = BoardPins::imuButton == 41 ? 31 : 41;
+  levels[unusedPin] = LOW;
   panelTicks(1100);
-  levels[31] = HIGH;
-  levels[41] = LOW;
+  levels[unusedPin] = HIGH;
+  levels[BoardPins::imuButton] = LOW;
   panelTicks(80);
-  levels[41] = HIGH;
+  levels[BoardPins::imuButton] = HIGH;
   panelTicks(20);
   assert(!sensorCalibrationBusy() && !locked);
-  levels[41] = LOW;
+  levels[BoardPins::imuButton] = LOW;
   panelTicks(1000);
   assert(!sensorCalibrationBusy() && !locked);
   panelTicks(2);
-  printf("SW1 1s: locked=%d busy=%d D31_mode=%d D41_mode=%d LED1=%d LED2=%d\n",
-         locked, sensorCalibrationBusy(), pinModes[31], pinModes[41], levels[33], levels[32]);
+  printf("SW1 1s: locked=%d busy=%d unused_mode=%d SW1_mode=%d LED1=%d LED2=%d\n",
+         locked, sensorCalibrationBusy(), pinModes[unusedPin], pinModes[BoardPins::imuButton], levels[33], levels[32]);
   fflush(stdout);
   assert(locked && sensorCalibrationBusy() && locks == 1);
-  assert(pinModes[41] == INPUT_PULLUP && pinModes[36] == INPUT_PULLUP && pinModes[31] == 0);
+  assert(pinModes[BoardPins::imuButton] == INPUT_PULLUP && pinModes[BoardPins::modeButton] == INPUT_PULLUP && pinModes[unusedPin] == 0);
   assert(levels[33] == HIGH && levels[32] == HIGH);
   displayAttitude();
   assert(panelText.find("IMU CAL") != std::string::npos);
@@ -145,14 +156,14 @@ static void checkCalibration() {
   displayAttitude();
   assert(panelText.find("SAVED") != std::string::npos);
   assert(locks == 1 && saves == 1 && !sensorCalibrationBusy());
-  levels[41] = HIGH;
+  levels[BoardPins::imuButton] = HIGH;
   panelTicks(2200);
   displayAttitude();
   assert(panelText.find("Roll: ") != std::string::npos);
 
-  levels[36] = LOW;
+  levels[BoardPins::modeButton] = LOW;
   panelTicks(80);
-  levels[36] = HIGH;
+  levels[BoardPins::modeButton] = HIGH;
   panelTicks(20);
   assert(sensorCalibrationBusy() && !strcmp(sensorCalibrationSnapshot().sensor, "ROTATE"));
   pollRotateCalibration();
@@ -197,30 +208,30 @@ static void checkCalibration() {
 
   reboot = false;
   assert(!startSensorCalibration("AIRSPEED"));
-  levels[41] = LOW;
+  levels[BoardPins::imuButton] = LOW;
   panelTicks(1100);
   displayAttitude();
   assert(airspeedCalibrationActive() && panelText.find("BUSY") != std::string::npos);
-  levels[41] = HIGH;
+  levels[BoardPins::imuButton] = HIGH;
   panelTicks(20);
   nowUs += 15001000;
   pollAirspeedCalibration();
   validImu = false;
-  levels[41] = LOW;
+  levels[BoardPins::imuButton] = LOW;
   panelTicks(1100);
   acknowledgeCalibrationLock();
   pollImuCalibration();
   displayAttitude();
   assert(panelText.find("SENSOR_INVALID") != std::string::npos && saves == 2);
   assert(!sensorCalibrationBusy() && isFlightLocked());
-  levels[41] = HIGH;
-  levels[36] = LOW;
+  levels[BoardPins::imuButton] = HIGH;
+  levels[BoardPins::modeButton] = LOW;
   panelTicks(1500);
   assert(!isFlightLocked());
-  levels[36] = HIGH;
+  levels[BoardPins::modeButton] = HIGH;
   panelTicks(20);
   assert(!sensorCalibrationBusy() && !criticalDepth);
-  puts("OK HAPS50-CAN SW1/D41 IMU, SW3/D36 rotate and lock, LEDs, OLED progress, save, failure and busy");
+  puts("OK SW1 IMU, SW3 rotate and lock, LEDs, OLED progress, save, failure and busy");
 }
 
 static void checkStrain() {

@@ -3,8 +3,11 @@
 #include <FreeRTOS.h>
 #include <cstdio>
 #include <cmath>
+#include <algorithm>
+#include <cstring>
 #include "../teensy_hitl/plants/flexible/ElevatorServo.h"
 #include "config/aircraft_config.h"
+#include "config/serial_config.h"
 #include "math/units.h"
 #include "control/control_modes.h"
 #include "control/controller_instances.h"
@@ -25,15 +28,15 @@ float invSqrt(float x) { return 1 / std::sqrt(x); }
 float keeppositive(float x) { return x > 0 ? x : 0; }
 bool deviceRebootPending() { return false; }
 bool parameterRebootRequired() { return false; }
-bool queueDiagnosticOutput(const char *, size_t) { return true; }
+bool queueUsbDiagnosticOutput(const char *, size_t) { return true; }
 
 #include "system/uart_rx.h"
 static unsigned wakes[5]{};
 void FrameRx::notifyAfterControl(FrameRx::Source source) { notifyFromISR(source); }
 void FrameRx::notifyFromISR(FrameRx::Source source) { ++wakes[unsigned(source)]; }
 static void append(Stream &port, const std::vector<uint8_t> &frame, bool idle = true) {
-  if (&port == &Serial2 || &port == &Serial3 || &port == &Serial5) {
-    const auto source = &port == &Serial2 ? FrameRx::Source::Radio :
+  if (&port == &SbusSerial || &port == &Serial3 || &port == &Serial5) {
+    const auto source = &port == &SbusSerial ? FrameRx::Source::Radio :
                         &port == &Serial3 ? FrameRx::Source::Left : FrameRx::Source::Right;
     UartRx::inject(source, frame.data(), frame.size(), idle);
     return;
@@ -42,8 +45,20 @@ static void append(Stream &port, const std::vector<uint8_t> &frame, bool idle = 
 }
 
 static uint32_t publishStep(uint32_t cycles, uint32_t sampleUs) {
-  const auto radio = updateFlightModeManager();
-  return radio | publishImuWork(cycles, sampleUs);
+  updateFlightModeManager();
+  return publishImuWork(cycles, sampleUs);
+}
+
+static void checkForwarded(const std::vector<uint8_t> &frame, const std::vector<uint8_t> &input) {
+  assert(frame.size() == FrameRx::CommandSize && input.size() == frame.size());
+  const size_t offset = frame.size() - 1 - 2 * sizeof(uint32_t);
+  assert(std::equal(frame.begin(), frame.begin() + offset, input.begin()));
+  uint32_t sendUs;
+  std::memcpy(&sendUs, frame.data() + offset, sizeof(sendUs));
+  assert(sendUs == nowUs);
+  uint8_t sum = 0;
+  for (size_t i = 0; i + 1 < frame.size(); ++i) sum += frame[i];
+  assert(sum == frame.back());
 }
 
 static void checkRollStartup() {
@@ -144,7 +159,7 @@ static void master() {
       assert(!publishChildCommands(frame.revision));
       pollFlightLinks(peers);
       pollFlightLinks(peers);
-      assert(Serial3.tx.size() == n * 40 && Serial5.tx.size() == n * 40);
+      assert(Serial3.tx.size() == n * FrameRx::CommandSize && Serial5.tx.size() == n * FrameRx::CommandSize);
     }
   }
   if (aircraftIsSingle()) {
@@ -202,17 +217,19 @@ static void master() {
   finishLocal(frame);
   assert(frame.readCycles == 604 && std::fabs(frame.imu.dt - .004f) < 1.e-7f);
 
-  // A mode switch cancels pending stabilized work. No extra IMU is required.
+  // A mode switch cancels pending stabilized work. Manual also waits for the next IMU.
   assert(publishImuWork(605, nowUs+2000) == ControlWork::Stabilize);
   ControlParameters::flight_mode = 0;
-  assert(updateFlightModeManager() == ControlWork::Manual);
-  assert(!processStabilize() && !mixLatestControls(frame));
+  updateFlightModeManager();
+  assert(!processStabilize() && !processManual() && !mixLatestControls(frame));
+  nowUs += 4000;
+  assert(publishImuWork(606, nowUs) == ControlWork::Manual);
   assert(processManual() && mixLatestControls(frame) && currentFlightMode == MANUAL_MODE);
   assert(equivalentRollControlOutput.pidOutput == 0 && configurationControlOutput.pidOutputs[0] == 0);
   assert(linkFrameCounts().leftTx == 501 && linkFrameCounts().rightTx == 501);
 
   // Only valid frames from the expected side can wake Links.
-  std::vector<uint8_t> left(34), right(34);
+  std::vector<uint8_t> left(FrameRx::StateSize), right(FrameRx::StateSize);
   left[0] = right[0] = 0x55;
   left[1] = right[1] = 0x71;
   left[2] = 1;
@@ -319,7 +336,7 @@ static void slave(bool left) {
   cmd.target.pitch = .123f;
   assert(sender.setCommandLink(0, cmd));
   sender.sendPreparedChildCommands(1);
-  assert(source.tx.size() == 40);
+  assert(source.tx.size() == FrameRx::CommandSize);
   AircraftPeerState peers;
   att[0] = .2f;
   ang_vel_filtered[0] = -.45f;
@@ -329,11 +346,11 @@ static void slave(bool left) {
     pollFlightLinks(peers);
     pollFlightLinks(peers);
   }
-  assert(parent.tx.size() == 500 * 34 && child.tx.empty());
+  assert(parent.tx.size() == 500 * FrameRx::StateSize && child.tx.empty());
   Stream statePort;
   AircraftSensorLink stateReceiver;
   stateReceiver.configure(nullptr, &statePort, left);
-  std::vector<uint8_t> state(parent.tx.begin(), parent.tx.begin()+34);
+  std::vector<uint8_t> state(parent.tx.begin(), parent.tx.begin()+FrameRx::StateSize);
   statePort.rx.insert(statePort.rx.end(), state.begin(), state.begin()+13);
   assert(!stateReceiver.receiveSensorData(peers, 0));
   statePort.rx.insert(statePort.rx.end(), state.begin()+13, state.end());
@@ -348,24 +365,24 @@ static void slave(bool left) {
   append(statePort, state);
   assert(!stateReceiver.receiveSensorData(peers, 0));
 
-  child.freeBytes = 39;
+  child.freeBytes = FrameRx::CommandSize - 1;
   append(parent, source.tx);
   pollFlightLinks(peers);
   assert(child.tx.empty() && flightLinkWritePending());
-  child.freeBytes = 40;
+  child.freeBytes = FrameRx::CommandSize;
   pollFlightLinks(peers);
-  assert(child.tx == source.tx);
+  checkForwarded(child.tx, source.tx);
   pollFlightLinks(peers);
-  assert(child.tx == source.tx);
+  checkForwarded(child.tx, source.tx);
   assert(!flightLinkWritePending());
   append(parent, {source.tx.begin(), source.tx.begin()+10});
   pollFlightLinks(peers);
-  assert(child.tx == source.tx);
+  checkForwarded(child.tx, source.tx);
   auto damaged = source.tx;
   damaged.back() ^= 1;
   append(parent, {damaged.begin()+10,damaged.end()});
   pollFlightLinks(peers);
-  assert(child.tx == source.tx);
+  checkForwarded(child.tx, source.tx);
   auto bad = source.tx;
   bad[4] ^= 1;
   append(parent, bad);
@@ -374,13 +391,13 @@ static void slave(bool left) {
   ++bad.back();
   append(parent, bad);
   pollFlightLinks(peers);
-  assert(child.tx == source.tx);
+  checkForwarded(child.tx, source.tx);
   assert(std::fabs(latestParentCommand().target.pitch - .123f) < 1e-6f);
   // The latest complete command supersedes an unread one. Count both on RX.
   append(parent, source.tx);
   append(parent, source.tx);
   pollFlightLinks(peers);
-  assert(child.tx.size() == 80 && linkFrameCounts().parentRx == 3);
+  assert(child.tx.size() == 2 * FrameRx::CommandSize && linkFrameCounts().parentRx == 3);
   assert(FrameRx::drops(left ? FrameRx::Source::Right : FrameRx::Source::Left) == 1);
   assert(linkFrameCounts().stateTx == 500);
   ControlParameters::pitch_controller = 1;
@@ -622,19 +639,16 @@ static std::vector<uint8_t> sbusPacket(uint16_t roll, uint16_t throttle, uint8_t
 
 static void radioFrame(uint16_t roll, uint16_t throttle, uint8_t flags) {
   nowUs += 10000;
-  append(Serial2, sbusPacket(roll, throttle, flags));
+  append(SbusSerial, sbusPacket(roll, throttle, flags));
   assert(pollRadioInput());
   const bool accepted = latchRadioInput();
   assert(accepted == !(flags & 8));
   assert(takeNewRadioInput() == accepted && !takeNewRadioInput());
-  const auto work = updateFlightModeManager(accepted);
-  if (accepted && ControlParameters::flight_mode == 0)
-    assert(work == ControlWork::Manual && processManual() && !processManual());
-  else
-    assert(!work && !processManual());
+  updateFlightModeManager(accepted);
+  assert(!processManual() && !processStabilize());
 }
 
-static void checkRadioWithoutImu() {
+static void checkRadioAndImuTriggers() {
   resetControlPipeline();
   radioSetup();
   ControlParameters::flight_mode = 0;
@@ -645,17 +659,19 @@ static void checkRadioWithoutImu() {
   radio_channel1_normalized = .8f;
   radio_channel3_normalized = 0;
   assert(!pollRadioInput() && !latchRadioInput() && !radioInputValid());
-  assert(!updateFlightModeManager(false) && !processManual());
+  updateFlightModeManager(false);
+  assert(!processManual());
   radioFrame(1811, 1811, 8);
   assert(!radioInputValid() && radio_channel1_raw == 0 && radio_channel3_raw == 0);
   assert(radio_channel1_normalized == .8f && radio_channel3_normalized == 0);
   // A complete packet that was already stale when consumed cannot seed the filter.
-  append(Serial2, sbusPacket(1811, 1811, 0));
+  append(SbusSerial, sbusPacket(1811, 1811, 0));
   nowUs += 250001;
   assert(pollRadioInput() && !latchRadioInput() && !radioInputValid());
-  assert(!updateFlightModeManager(false) && !processManual());
+  updateFlightModeManager(false);
+  assert(!processManual());
   ControlParameters::flight_mode = 1;
-  assert(!updateFlightModeManager(false));
+  updateFlightModeManager(false);
   assert(publishImuWork(40, nowUs) == ControlWork::Stabilize);
   ControlSample startup;
   finishLocal(startup);
@@ -670,14 +686,19 @@ static void checkRadioWithoutImu() {
   assert(radio_channel1_raw == neutral && radio_channel2_raw == neutral &&
          radio_channel3_raw == neutral && radio_channel4_raw == neutral);
   ControlSample old, next;
-  assert(radioInputValid() && mixLatestControls(old) && old.sequence == 0);
-  assert(!publishImuWork(42, nowUs) && !processManual() && !processStabilize());
-  radioFrame(992, 992, 0);
+  assert(radioInputValid() && !mixLatestControls(old));
+  assert(publishImuWork(41, nowUs) == ControlWork::Manual && processManual() && !processManual());
   assert(mixLatestControls(old) && old.sequence == 1);
+  nowUs += 2000;
+  assert(publishImuWork(42, nowUs) == ControlWork::Manual && processManual());
+  assert(mixLatestControls(old) && old.sequence == 2);
+  radioFrame(992, 992, 0);
   radioFrame(1800, 1700, 4);
   assert(sbusLostFrameCount() == 1 && radioInputValid());
+  assert(!mixLatestControls(next, &old.revision));
+  assert(publishImuWork(43, nowUs) == ControlWork::Manual && processManual());
   assert(mixLatestControls(next, &old.revision));
-  assert(next.sequence == old.sequence && next.sampleUs == old.sampleUs);
+  assert(next.sequence == old.sequence + 1 && next.sampleUs == nowUs);
   assert(next.revision != old.revision && manual_input[0] > .6f);
   assert(throttleControlOutput.throttleCommand > .75f);
   assert(commands.local.throttle == next.intent.manual[2]);
@@ -686,7 +707,8 @@ static void checkRadioWithoutImu() {
   const auto held = next;
   nowUs += 4000;
   assert(!pollRadioInput() && !latchRadioInput());
-  assert(!updateFlightModeManager(false) && !processManual());
+  updateFlightModeManager(false);
+  assert(!processManual());
   // A second wake for the same result must not overwrite a previous output.
   const float throttle = commands.local.throttle;
   commands.local.throttle = -1.0f;
@@ -706,7 +728,7 @@ static void checkRadioWithoutImu() {
   assert(mixLatestControls(next) && next.intent.targets.roll < 0 && !processStabilize());
   AirspeedFilter sensor;
   ControlParameters::airspeed_control_enabled = 1;
-  assert(!updateFlightModeManager());
+  updateFlightModeManager();
   assert(processAirspeed(filterAndPublish(sensor, {nowUs, 14.f, true}, nowUs, 2.f)));
   nowUs += 20000;
   assert(processAirspeed(filterAndPublish(sensor, {nowUs, 14.f, true}, nowUs, 2.f)));
@@ -736,17 +758,17 @@ static void checkRadioWithoutImu() {
   // a late 4 ms wake. Publish the latest complete one and retain the fragment.
   const auto rxBefore = FrameRx::radioFrames();
   const auto tail = sbusPacket(200, 992, 4);
-  append(Serial2, sbusPacket(200, 992, 12));
-  append(Serial2, sbusPacket(1800, 992, 4));
+  append(SbusSerial, sbusPacket(200, 992, 12));
+  append(SbusSerial, sbusPacket(1800, 992, 4));
   const auto notified = wakes[0];
-  append(Serial2, {tail.begin(), tail.begin()+9}, false);
+  append(SbusSerial, {tail.begin(), tail.begin()+9}, false);
   assert(wakes[0] == notified);
   pollRadioInput();
   latchRadioInput();
-  assert(Serial2.rx.empty() && radioInputValid() && sbusLostFrameCount() == 4);
+  assert(SbusSerial.rx.empty() && radioInputValid() && sbusLostFrameCount() == 4);
   assert(radio_channel1_raw > 1700);
   nowUs += 4000;
-  append(Serial2, {tail.begin()+9,tail.end()});
+  append(SbusSerial, {tail.begin()+9,tail.end()});
   assert(wakes[0] == notified+1);
   pollRadioInput();
   latchRadioInput();
@@ -754,7 +776,7 @@ static void checkRadioWithoutImu() {
   auto broken = tail;
   broken.back() = 0xff;
   const auto before = wakes[0];
-  append(Serial2, broken);
+  append(SbusSerial, broken);
   assert(wakes[0] == before+1 && !pollRadioInput() && sbusLostFrameCount() == 5);
   assert(FrameRx::radioFrames() == rxBefore + 3);
   assert(radioExpiryDelayMs() == 251);
@@ -771,15 +793,18 @@ static void checkRadioWithoutImu() {
   for (bool expireFirst : {false, true}) {
     nowUs = UINT32_MAX - 100000u;
     radioFrame(992, 992, 0);
+    assert(publishImuWork(0, nowUs) == ControlWork::Manual && processManual());
     assert(mixLatestControls(old) && old.intent.manual[2] == .5f);
     nowUs += 250001;
     if (expireFirst) {
       assert(!pollRadioInput() && !latchRadioInput() && !radioInputValid());
-      assert(!updateFlightModeManager(false) && !processManual());
+      updateFlightModeManager(false);
+      assert(!processManual());
       assert(!mixLatestControls(next, &old.revision) && radio_channel1_raw == neutral);
     }
     radioFrame(1811, 1811, 0);
     assert(radioInputValid() && radio_channel1_raw == high && radio_channel3_raw == high);
+    assert(publishImuWork(0, nowUs) == ControlWork::Manual && processManual());
     assert(mixLatestControls(next) && next.intent.manual[0] == 1 && next.intent.manual[2] == 1);
     radioFrame(172, 172, 8);
     assert(!radioInputValid() && !mixLatestControls(old, &next.revision));
@@ -788,12 +813,12 @@ static void checkRadioWithoutImu() {
   // Exactly 250 ms is continuous. The time the task reads it is irrelevant.
   radioFrame(992, 992, 0);
   nowUs += 250000;
-  append(Serial2, sbusPacket(1811, 1811, 0));
+  append(SbusSerial, sbusPacket(1811, 1811, 0));
   nowUs += 9000;
   assert(pollRadioInput() && latchRadioInput() && radioInputValid());
   assert(radio_channel1_raw == 1857 && radio_channel3_raw == 1857);
   nowUs += 241001;
-  append(Serial2, sbusPacket(992, 992, 0));
+  append(SbusSerial, sbusPacket(992, 992, 0));
   assert(pollRadioInput() && latchRadioInput() && radio_channel1_raw == neutral);
 }
 
@@ -856,10 +881,12 @@ static void checkPitchTransitions() {
   assert(std::fabs(step(-.2f) - .063f) < 1.e-6f); // back from INDI
   assert(std::fabs(step(-.1f) - (.0315f - .9f)) < 1.e-5f); // normal D resumes
   flight_mode = 0;
-  assert(updateFlightModeManager() == ControlWork::Manual && processManual());
+  updateFlightModeManager();
+  assert(!processManual());
+  assert(publishImuWork(1, nowUs) == ControlWork::Manual && processManual());
   assert(mixLatestControls(frame) && frame.modeEpoch != before.modeEpoch);
   assert(equivalentRollControlOutput.pidOutput == 0 && pitchPidControlOutput.pidOutput == 0);
-  assert(!publishImuWork(2, nowUs) && !processStabilize());
+  assert(publishImuWork(2, nowUs) == ControlWork::Manual && !processStabilize());
   flight_mode = 1;
   updateFlightModeManager();
   assert(std::fabs(step(.2f) + .063f) < 1.e-6f); // back from manual
@@ -1030,7 +1057,9 @@ static void checkModeIntegrals() {
     step(true);
     step(false);
     flight_mode = 0;
-    assert(updateFlightModeManager() == ControlWork::Manual && processManual() && mixLatestControls(frame));
+    updateFlightModeManager();
+    assert(!processManual());
+    assert(publishImuWork(1, nowUs) == ControlWork::Manual && processManual() && mixLatestControls(frame));
     configurationControlScale = 0;
     updateFlightModeManager();
     configurationControlScale = 1;
@@ -1039,7 +1068,8 @@ static void checkModeIntegrals() {
     step(false);
     // Even a switch too brief for Manual to consume must invalidate all I terms.
     flight_mode = 0;
-    assert(updateFlightModeManager() == ControlWork::Manual);
+    updateFlightModeManager();
+    assert(!processManual());
     flight_mode = 1;
     step(true);
     step(false);
@@ -1260,7 +1290,9 @@ static void checkThrottleHandover() {
     assert(std::fabs(throttleControlOutput.integralTerm - .00028f) < 1.e-7f);
   }
   flight_mode = 0;
-  assert(updateFlightModeManager() == ControlWork::Manual && processManual());
+  updateFlightModeManager();
+  assert(!processManual());
+  assert(publishImuWork(1, nowUs) == ControlWork::Manual && processManual());
   assert(mixLatestControls(frame));
   check(.8f, false);
   flight_mode = 1;
@@ -1331,7 +1363,7 @@ static void checkLinkStartup(bool left) {
     bytes.back() = 0;
     for (unsigned i = 0; i + 1 < bytes.size(); ++i) bytes.back() += bytes[i];
   };
-  std::vector<uint8_t> command(40), state(34);
+  std::vector<uint8_t> command(FrameRx::CommandSize), state(FrameRx::StateSize);
   command[0] = state[0] = 0x55;
   command[1] = 0x60;
   state[1] = 0x71;
@@ -1364,7 +1396,11 @@ static void checkLinkStartup(bool left) {
   assert(sides == (left ? LinkSide::Left : LinkSide::Right));
   publishPeerSamples(sides, peers);
   assert(!pollFlightLinks(peers));
-  assert(child.tx == command && linkFrameCounts().parentRx == 20);
+  checkForwarded(child.tx, command);
+  assert(linkFrameCounts().parentRx == 20);
+  const auto stamps = lastLinkLogTimes();
+  assert((left ? stamps.right : stamps.left).localReceiveUs == 40000);
+  assert((left ? stamps.left : stamps.right).localReceiveUs == 41000);
   assert(std::fabs(latestParentCommand().target.pitch - .020f) < 1e-6f);
   const auto times = lastLinkReceiveTimes();
   assert(times.parentMs == 40 && (left ? times.leftMs : times.rightMs) == 41);
@@ -1411,7 +1447,7 @@ int main(int argc, char **argv) {
   assert(mixLatestControls(frame) && frame.sequence == 1);
   assert(mixLatestControls(frame));
   if (aircraftId() == 1) checkIndividualIntegrals();
-  if (aircraftId() == 1) checkRadioWithoutImu();
+  if (aircraftId() == 1) checkRadioAndImuTriggers();
   if (aircraftId() == 1) checkPitchTransitions();
   if (aircraftId() == 1) checkCascadeTiming();
   if (aircraftId() == 1) {

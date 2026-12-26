@@ -30,14 +30,6 @@ float relativeAngle_raw, relativeAngle_ready, relativeAngle_offset;
 #include <cmath>
 #include <cstring>
 #include <Wire.h>
-#if defined USE_BAROMETER
-#include <Adafruit_BMP280.h>
-Adafruit_BMP280 bmp(&Wire2);
-float filteredAltitude = 0;
-float temp;
-float pressure;
-bool barometerReady = false;
-#endif
 
 // 以 115200 波特率启动应变传感器所用的 StrainSensorSerial。
 void beginStrainSensorLink() { StrainSensorSerial.begin(115200); }
@@ -127,8 +119,7 @@ float relativeAngle_raw, relativeAngle_ready, relativeAngle_offset;
 
 namespace {
 MT6701 angleSensor(Wire1);
-
-bool angleReadAttempted = false;
+AuxiliarySensorPresence detected{};
 unsigned long angleReadAttemptTime = 0;
 constexpr unsigned long ANGLE_RETRY_INTERVAL_US = 20000;
 } // namespace
@@ -148,29 +139,37 @@ static AirspeedDiagnostics readAirspeedDiagnostics() {
           (sample.pressure - sample.pressure_drift) * PSI_to_Pa, sample.temperature};
 }
 
+// AirSensor owns Wire2. Publish from existing reads, including calibration reads.
+static void publishPressure(const AirspeedDiagnostics &diagnostic) {
+  published.diagnostic = diagnostic;
+  if (diagnostic.receivedBytes) published.lastValid.airspeedRxMs = millis();
+  if (diagnostic.readOk && diagnostic.status == 0)
+    published.lastValid.pressureMs = published.lastValid.airspeedRxMs;
+}
+
 void calibrateAirspeedSensor() {
   if (airspeedSensor.calibrateZero()) {
     airspeedZeroReady = true;
   } else {
     USBSerial.println(F("[AIRSPEED] Startup zero skipped: insufficient fresh samples"));
   }
-  published.diagnostic = readAirspeedDiagnostics(); // 其他采集与日志任务尚未启动。
+  publishPressure(readAirspeedDiagnostics()); // 其他采集与日志任务尚未启动。
 }
 
 bool readAirspeedCalibrationSample(float &pressure) {
   const bool fresh = airspeedSensor.readFreshPressure(pressure);
   const auto diagnostic = readAirspeedDiagnostics();
   TaskCriticalSection guard;
-  published.diagnostic = diagnostic;
+  publishPressure(diagnostic);
   return fresh;
 }
 
 void applyAirspeedCalibration(float pressure) {
   airspeedSensor.MS4525_param.pressure_drift = pressure;
-  airspeedZeroReady = true;
   airspeedSensor.MS4525_param.airspeed = 0;
   const auto diagnostic = readAirspeedDiagnostics();
   TaskCriticalSection guard;
+  airspeedZeroReady = true;
   published.diagnostic = diagnostic;
   published.airspeed = 0;
 }
@@ -203,86 +202,54 @@ AirspeedReading readAirspeedSensor() {
   const auto diagnostic = readAirspeedDiagnostics();
   TaskCriticalSection guard;
   published.airspeed = value;
-  published.diagnostic = diagnostic;
+  publishPressure(diagnostic);
   if (valid) published.lastValid.airspeedMs = millis();
   return sample;
 }
 
-bool barometerAvailable() {
-#if defined USE_BAROMETER
-  return barometerReady;
-#else
-  return false;
-#endif
-}
-
-// 辅助任务按传感器的待机周期读取温度、气压和高度。
-void getbarodata() {
-  // 读取气压计温度、气压和按标准海平面气压换算的高度。
-#if defined USE_BAROMETER
-  if (!barometerReady) return;
-  // 快速读取原始数据
-  temp = bmp.readTemperature() + 273.15f;  // K
-  pressure = bmp.readPressure(); // Pa
-  // 计算海拔高度(国际标准大气模型)
-  filteredAltitude = bmp.readAltitude(1013.25);
-  if (finiteReading(temp) && finiteReading(pressure) && pressure > 0 && finiteReading(filteredAltitude)) {
-    TaskCriticalSection guard;
-    published.lastValid.barometerMs = millis();
+static bool readRotateAngle() {
+  angleReadAttemptTime = micros();
+  float angle;
+  const bool valid = angleSensor.readAngle(angle);
+  TaskCriticalSection guard;
+  published.angleOk = valid;
+  if (valid) {
+    published.angleDegrees = angle;
+    published.lastValid.rotateMs = millis();
   }
-#endif
+  return valid;
 }
 
+AuxiliarySensorPresence detectedAuxiliarySensors() { return detected; }
 
-// Startup owns Wire2 initialization; both air-data sensors share SDA2/SCL2.
-void initializeAirDataBus() {
+// Startup owns both buses during detection. A missing device is left alone until reboot.
+void initializeAuxiliarySensors() {
   Wire2.setSCL(24);
   Wire2.setSDA(25);
-#if defined USE_BAROMETER
-  // Adafruit_BMP280 starts Wire2 before probing each address, even on NACK.
-  barometerReady = bmp.begin(0x76) || bmp.begin(0x77);
-  if (barometerReady) {
-    bmp.setSampling(Adafruit_BMP280::MODE_NORMAL,
-                    Adafruit_BMP280::SAMPLING_X2,
-                    Adafruit_BMP280::SAMPLING_X16,
-                    Adafruit_BMP280::FILTER_X16,
-                    Adafruit_BMP280::STANDBY_MS_500);
-  } else {
-    USBSerial.println("BMP280初始化失败!");
-  }
-#else
   Wire2.begin();
-#endif
   Wire2.setClock(100000);
-}
-
-
-// MT6701 接入屏幕所在 Wire1 总线；初始化一次，不在采样时重设总线。
-void initializeRotateSensor() {
   Wire1.begin();
   Wire1.setClock(100000);
-  published.angleOk = false;
-  angleReadAttempted = false;
-  getRotateSensor1();
+
+  // Require a complete reply. A stale pressure frame still identifies a connected
+  // sensor, but only fresh pressure may enter the subsequent zero calibration.
+  for (unsigned attempt = 0; attempt < 3; ++attempt) {
+    if (attempt) delay(5);
+    if (!detected.airspeed && airspeedSensor.readMS4525()) {
+      detected.airspeed = true;
+      publishPressure(readAirspeedDiagnostics());
+    }
+    if (!detected.rotate) detected.rotate = readRotateAngle();
+    if (detected.airspeed && detected.rotate) break;
+  }
 }
 
 bool rotateSensorValid() { return active.angleOk; }
 
 // 每周期读取绝对角，减去本机零点并处理跨越 0/360 度的夹角。
 void getRotateSensor1() {
-  const unsigned long now = micros();
-  if (!published.angleOk && angleReadAttempted &&
-      now - angleReadAttemptTime < ANGLE_RETRY_INTERVAL_US) return;
-  angleReadAttempted = true;
-  angleReadAttemptTime = now;
-  float angle;
-  const bool valid = angleSensor.readAngle(angle);
-  TaskCriticalSection guard;
-  published.angleOk = valid;
-  if (published.angleOk) {
-    published.angleDegrees = angle;
-    published.lastValid.rotateMs = millis();
-  }
+  if (!published.angleOk && micros() - angleReadAttemptTime < ANGLE_RETRY_INTERVAL_US) return;
+  readRotateAngle();
 }
 
 bool readRotateCalibrationSample(float &degrees) {
@@ -293,7 +260,10 @@ bool readRotateCalibrationSample(float &degrees) {
 
 AuxiliarySampleTimes lastAuxiliarySampleTimes() {
   TaskCriticalSection guard;
-  return published.lastValid;
+  auto result = published.lastValid;
+  result.airspeedZeroed = airspeedZeroReady;
+  result.rotateZero = relativeAngle_offset;
+  return result;
 }
 
 void latchAuxiliarySensors() {

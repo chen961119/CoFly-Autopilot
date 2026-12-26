@@ -25,7 +25,7 @@ pio run -e teensy41 -t upload
 pio device monitor -e teensy41
 ```
 
-固件位于 `.pio/build/teensy41/firmware.hex`，上传协议为 `teensy-gui`，监视器默认 921600 baud。清理编译产物可执行 `pio run -e teensy41 -t clean`。若删除整个 `.pio/`，PlatformIO 会按 [platformio.ini](../platformio.ini) 重新安装 ArduinoEigen、BMP280 等外部库。板级平台、配套 Arduino core、工具链和外部库若缺少本机缓存，仍需联网下载。`.pio/`、本机 IDE 配置和打包产物不提交。
+固件位于 `.pio/build/teensy41/firmware.hex`，上传协议为 `teensy-gui`，监视器默认 921600 baud。清理编译产物可执行 `pio run -e teensy41 -t clean`。若删除整个 `.pio/`，PlatformIO 会按 [platformio.ini](../platformio.ini) 重新安装 ArduinoEigen 等外部库。板级平台、配套 Arduino core、工具链和外部库若缺少本机缓存，仍需联网下载。`.pio/`、本机 IDE 配置和打包产物不提交。
 
 板上断点调试使用 `teensy41_debug` 和 VS Code 的“TeensyDebug：编译、上传并调试”。调试固件的 `Serial` 保留地面站，`SerialUSB1` 用于 GDB；断点暂停时地面站请求也暂停。克隆后先构建以生成本机配置，详见 [板上调试](../tools/teensy_debug/README.md)。
 
@@ -33,7 +33,7 @@ pio device monitor -e teensy41
 
 [地面站软件](../tools/ground_station/README.md) 位于 `tools/ground_station/`，支持参数读取、就地编辑、SD 恢复、重启提示、传感器/遥控/飞行数据显示及串口助手。参数页双击当前值编辑，Enter 保存，Esc 取消。启动方式、协议和电脑端依赖统一在工具文档维护。
 
-实飞 Radio 锁存接收机通道，Flight Mode Manager 结合模式和目标参数发布控制快照。Telemetry 收到完整命令行时处理请求，按 5 Hz 发布飞行数据、2 Hz 发布构型、1 Hz 分别发布心跳和链路统计。USB 参数与地面站协议共用 `Serial`，3DR X6 通过 `Serial8` 独立收发同一协议。两条链路各自维护解析和回复状态；自动连接优先 USB，规则见地面站工具文档，接线和模块配置见 [X6 数传接入](x6-radio.md)。立即生效参数接受后在 RAM 中使用，Parameters 按事件更新内存，Storage 对各介质分别进行 2 秒合并保存；身份重启生效。USB/X6 地面站支持锁定后的内置 IMU、空速和 MT6701 零点校准，分周期采样并返回进度；气压计校准及传感器设置暂不支持。
+实飞 Radio 锁存接收机通道，Flight Mode Manager 结合模式和目标参数发布控制快照。Telemetry 收到完整命令帧时处理请求，USB 以 5 Hz 发布飞行数据、2 Hz 发布构型、1 Hz 发布链路统计。X6 的 DATA、CONFIG、LINK 正常分别为 10、10、5 Hz，读表或拥堵时分别为 2.5、2.5、1.25 Hz。两端心跳均为 1 Hz。USB 参数与地面站协议共用 `Serial`，3DR X6 通过 `Serial8` 独立收发二进制 v2 帧。两条链路各自维护解析和回复状态；自动连接优先 USB，规则见地面站工具文档，接线和模块配置见 [X6 数传接入](x6-radio.md)。立即生效参数接受后在 RAM 中使用，Parameters 按事件更新内存，Storage 对各介质分别进行 2 秒合并保存；身份重启生效。USB/X6 地面站支持锁定后的 BMI088、空速和 MT6701 零点校准，分周期采样并返回进度。
 
 ## 执行器映射与方向迁移
 
@@ -56,9 +56,9 @@ trim 不随 rev 反向。模式 0 的 -1/0/+1 对应 min/trim/max；模式 1 的
 
 ## 执行器锁定与限幅
 
-各机上电独立锁定。人机交互任务 `HMI` 处理两枚按键、两盏模式灯和屏幕。HAPS50-CAN 的 SW3（BTN3，D36）长按 1 秒解锁并停止姿态屏幕刷新，再长按上锁并恢复刷新。锁定时短按 SW3 请求 `Rotate` 归零夹角。锁定状态不经机间链路传播，每架飞机需要独立操作。身份未配置、IMU 校准无效或存在待重启设置时禁止解锁。
+各机上电独立锁定。人机交互任务 `HMI` 处理两枚按键、两盏模式灯和屏幕。两版底板的 SW3（BTN3，D36）长按 1 秒解锁并停止姿态屏幕刷新，再长按上锁并恢复刷新。锁定时短按 SW3 请求 `Rotate` 归零夹角。锁定状态不经机间链路传播，每架飞机需要独立操作。身份未配置、IMU 校准无效或存在待重启设置时禁止解锁。
 
-HAPS50-CAN 的 SW1（BTN4，U20 第 16 脚，Teensy D41）用于 IMU 标定。D31 对应 CAN 的 CTX3。水平静置时长按 SW1 满 1 秒，Mixer 确认锁定输出后，`IMU` 分批采集约 3 秒的原始样本。保持按住只触发一次。OLED 显示 `IMU CAL` 和进度。`IMU APPLIED` 表示已在内存中生效，`SAVE PENDING` 表示等待保存，`SAVED` 表示存储任务已确认写入。拒绝或失败时显示原因。提示结束后恢复姿态画面。
+SW1（BTN4）用于 IMU 标定。HAPS50-CAN 接 U20 第 16 脚 D41，D31 留给 CAN 的 CTX3。HAPS50-3imuindi 接 U1 第 23 脚 D31。水平静置时长按 SW1 满 1 秒，Mixer 确认锁定输出后，`IMU` 分批采集约 3 秒的原始样本。保持按住只触发一次。OLED 显示 `IMU CAL` 和进度。`IMU APPLIED` 表示已在内存中生效，`SAVE PENDING` 表示等待保存，`SAVED` 表示存储任务已确认写入。拒绝或失败时显示原因。提示结束后恢复姿态画面。
 
 模式灯为低电平点亮。`HMI` 启动时先熄灭两灯，配置有效时显示初始模式，无需等待第一帧遥控输入。随后 `HMI` 每 2 ms 读取最近一次混控采用的模式，只在灯态变化时写引脚。屏幕关闭或初始化失败不影响模式灯。手动时只亮 LED2（D32），增稳时两灯均灭。标定进度以 OLED 为准。
 
@@ -90,22 +90,39 @@ HAPS50-CAN 的 SW1（BTN4，U20 第 16 脚，Teensy D41）用于 IMU 标定。D3
 | `Wire2`，SDA=25、SCL=24 | CUAV MEAS/MS4525 空速计，底板6号口 |
 | 内置 SD | `datalogNNN.csv`、参数主备文件 |
 
-串口宏集中在 `src/config/serial_config.h`：
+在 [serial_config.h](../src/config/serial_config.h) 开头按注释分别选择底板按键和 SBUS 接口。两组各启用一行，修改后重新编译并烧录。默认选用 HAPS50-CAN 和 5GTR1。
 
 | 宏 | 硬件串口 | 用途 |
 | --- | --- | --- |
 | `USBSerial` | `Serial` | 地面站、参数与调试 |
 | `LeftLinkSerial` | `Serial3` | 左侧邻机，921600 baud；A/左翼为下级，右翼为上级 |
 | `RightLinkSerial` | `Serial5` | 右侧邻机，921600 baud；A/右翼为下级，左翼为上级 |
-| `SbusSerial` | `Serial2` | SBUS |
+| `SbusSerial` | `Serial1`（默认）或 `Serial2` | 主机 SBUS，5GTR1 / D0 或原 H1 第 6 路 / D7 |
 | `StrainSensorSerial` | `Serial7` | Modbus 应变，115200 baud |
-| `TelemetrySerial` | `Serial8` | 3DR X6 双向地面站，57600 / 8N1，无流控（TX=35、RX=34） |
+| `TelemetrySerial` | `Serial8` | 3DR X6 双向地面站，115200 / 8N1，无流控（TX=35、RX=34） |
 
 机间通信只初始化 Serial3、Serial5，Serial6 已释放。各相邻节点的右接口 Serial5 接另一节点的左接口 Serial3，TX/RX 交叉、GND 共地；旧接在从机 Serial6 的上级线需迁移。翼尖仍配置未接线的下级端口，沿用现有收发判断。6号口现用于空速计 Wire2，不得同时启用 Serial6。
 
+### USB 供电时接入 SBUS
+
+HAPS50-CAN 和 HAPS50-3imuindi 均可使用 5GTR1（U10，GH 1.25 mm 4 芯）。从元件面看，Teensy 的 USB 口朝上时，5GTR1 在两排 5GTR 插座的左上角。按**板端针号**接线，插头正面和线尾视角互为镜像。
+
+| 5GTR1 板端 | 接收机端 |
+| --- | --- |
+| 1 · +5 V | 电源正极，先确认接收机支持 5 V |
+| 2 · GND | 负极 / 地 |
+| 3 · TX1 | 不接，线端绝缘 |
+| 4 · RX1（D0） | SBUS OUT，3.3 V 逻辑 |
+
+先断电核对线序，接收机暂不接。只用 USB 给飞控供电，量 1 脚对 2 脚应约为 +5 V。两版底板的 5GTR1 电源均接 Teensy VIN，依赖 VUSB 与 VIN 之间的出厂连接。不要把它与 H1 中排的 8 V 电源网相连，也不要并接其他电源。D0 直连 Teensy，若接收机信号输出为 5 V，须先用保持信号极性的电平转换器降到 3.3 V。核对后断电插线。见 [PJRC 供电和输入电平说明](https://www.pjrc.com/store/teensy41.html) 和 [串口引脚表](https://www.pjrc.com/teensy/td_uart.html)。
+
+实飞和调试固件只在主机上启用实体接收机。标准反相 SBUS 使用 100000 baud、8E2，硬件串口负责反相。USB 串口仍可同时用于调试。专用 `teensy41_hil` 固件使用仿真端注入的遥控通道，切换插座不会改变 HIL 的输入源。
+
 ### CUAV MEAS/MS4525 空速计接6号口
 
-MS4525 的 7 位地址为 `0x28`。`Startup` 通过 `initializeAirDataBus()` 配置 SDA=25、SCL=24，空速计使用 100 kHz 的 `Wire2`。上电校零仅累计完整四字节、状态为 0 的新压力样本，收齐 1000 个才更新零偏。连续三次未读满四字节就跳过校零并继续启动。对持续返回旧样本的设备，取样窗口为 2.5 秒，已开始的 I²C 事务受驱动自身的超时限制。[应用层校零实现](../src/sensors/airspeed_sensor.cpp)
+MS4525 的 7 位地址为 `0x28`。`Startup` 通过 `initializeAuxiliarySensors()` 配置 SDA=25、SCL=24，空速计使用 100 kHz 的 `Wire2`。上电校零仅累计完整四字节、状态为 0 的新压力样本，收齐 1000 个才更新零偏。连续三次未读满四字节就跳过校零并继续启动。对持续返回旧样本的设备，取样窗口为 2.5 秒，已开始的 I²C 事务受驱动自身的超时限制。[应用层校零实现](../src/sensors/airspeed_sensor.cpp)
+
+启动时 MS4525 和 MT6701 各最多探测三次。只有读满四字节的 MS4525 才启动 `AirSensor`，只有两个角度寄存器均读成功的 MT6701 才启动 `Rotate`。未识别的设备本次上电不再探测，也不能发起校准。接好后重新上电。未识别空速计时基础油门跟随遥控杆。
 
 `AirSensor` 每 5 ms 采集一次。主机在同一线程中检查有效性、更新低通，每 20 ms 发布一次结果并唤醒 `Airspeed` 计算基础油门。发布时若读数无效或正在校零，控制器切回直通。本次上电尚未成功校零时，空速闭环保持禁用。接好传感器后，可在静止无气流时通过地面站完成空速校准。
 
@@ -118,7 +135,7 @@ MS4525 的 7 位地址为 `0x28`。`Startup` 通过 `initializeAirDataBus()` 配
 
 空速计线序 `5V/SCL/SDA/GND` 与底板 `5V/GND/TX6/RX6` 不同，按信号转接，不能按顺序直接对插。模块5V供电与 I²C 信号电平不是同一要求；SCL/SDA 上拉须兼容 Teensy 的3.3V输入，若模块上拉到5V，使用 I²C 双向电平转换。外部上拉一般取 2.2～4.7 kΩ，接至3.3V，已有合适上拉时不要重复添加。上电校零时保持皮托管无气流、两路压力相等。
 
-`USE_BAROMETER` 当前停用；如以后启用 BMP280，其同样使用 Wire2（0x76/0x77），与空速计共享总线，校零阶段会将总线统一设为100 kHz。OLED 与 MT6701 保持在 Wire1。
+空速计独占 Wire2，OLED 与 MT6701 共用 Wire1。
 
 在地面站参数页将 Debug 组的 `usb_airspeed_debug` 设为 1，可在 USB 或 X6 数传串口助手中以最高10 Hz查看 `[AIRSPEED] airspeed=... (m/s)`；设为0关闭。该参数默认0、立即生效，并通过 SD 延迟保存。输出仅显示当前空速值，不作为传感器在线或测量有效的判据。
 
@@ -165,8 +182,8 @@ SD 日志末尾记录 `commands.local.aileron1`、`commands.local.aileron2`、`c
 
 | 协议 | 帧头 | 当前内容 |
 | --- | --- | --- |
-| 级联命令 | `55 60` | 40 字节，模式、五路定点逻辑输出和俯仰目标 |
-| 状态汇总 | `55 71` | 34 字节，左右标志、相对角、滚转角速度和三轴姿态 |
+| 级联命令 | `55 60` | 48 字节，模式、五路定点逻辑输出、俯仰目标及收发时间 |
+| 状态汇总 | `55 71` | 42 字节，左右标志、相对角、滚转角速度、三轴姿态及收发时间 |
 | 应变 | Modbus RTU | 五通道请求，CRC16/Modbus |
 | 地面站 | `GCS` / `PARAM` | USB / Serial8 ASCII 行协议 |
 

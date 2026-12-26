@@ -50,11 +50,11 @@ class Board:
         if action in (TX_UP, TX_DOWN):
             assert self.send(PHASE, payload, step) == reply
             assert reply[1] == reply[2] != 0  # no per-link time throttling
-            frame_bytes = 34 if action == TX_UP else 40
+            frame_bytes = 42 if action == TX_UP else 48
             for side, n in enumerate(struct.unpack_from('<HH', reply, 24)):
                 assert n == (frame_bytes if reply[2] & (1 << side) else 0)
         if action in (VERIFY_UP, VERIFY_DOWN):
-            frame_bytes = 34 if action == VERIFY_UP else 40
+            frame_bytes = 42 if action == VERIFY_UP else 48
             for side, n in enumerate(struct.unpack_from('<HH', reply, 28)):
                 assert n == (frame_bytes if mask & (1 << side) else 0)
             assert reply[28:32] == reply[32:36]
@@ -85,7 +85,7 @@ def replay(nodes, session, steps, profiles=None):
             state = struct.pack('<15fI', b.id, 2, 3, k * .1, .1, .2, 14, .2, -.3, .4, .1,
                                 0, 0, 0, 0, int(k != 0))
             assert b.send(PREPARE, state, k) == b.send(PREPARE, state, k)
-        # One real 34-byte status frame per side and per step, tip to root.
+        # One real 42-byte status frame per side and per step, tip to root.
         for d in reversed(range(len(levels))):
             for p in parents(d):
                 p.phase(ARM_UP, k)

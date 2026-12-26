@@ -5,36 +5,6 @@ ORDERS = {1: ("A",), 3: ("B", "A", "C"),
           5: ("D", "B", "A", "C", "E"), 7: ("F", "D", "B", "A", "C", "E", "G")}
 
 
-def wing_segments(configuration):
-    """Return (name, left endpoint, right endpoint, absolute roll) in span units."""
-    count = configuration["count"]
-    order = ORDERS[count]
-    base = configuration["roll_a"]
-    angles = {"A": base, "B": base + configuration["ab"], "C": base + configuration["ac"],
-              "D": base + configuration["ab"] + configuration["bd"],
-              "E": base + configuration["ac"] + configuration["ce"],
-              "F": base + configuration["ab"] + configuration["bd"] + configuration["df"],
-              "G": base + configuration["ac"] + configuration["ce"] + configuration["eg"]}
-    def vector(name):
-        radians = math.radians(angles[name])
-        return math.cos(radians), math.sin(radians)
-    ax, ay = vector("A")
-    segments = {"A": ((-ax / 2, -ay / 2), (ax / 2, ay / 2))}
-    tip = segments["A"][0]
-    for name in reversed(order[:order.index("A")]):
-        dx, dy = vector(name)
-        other = tip[0] - dx, tip[1] - dy
-        segments[name] = other, tip
-        tip = other
-    tip = segments["A"][1]
-    for name in order[order.index("A")+1:]:
-        dx, dy = vector(name)
-        other = tip[0] + dx, tip[1] + dy
-        segments[name] = tip, other
-        tip = other
-    return [(name, *segments[name], angles[name]) for name in order]
-
-
 def configuration_ready(configuration):
     return bool(configuration and configuration.get("config_valid", 1) == 1 and configuration["master"] == 1 and
                 (configuration["count"] == 1 or
@@ -56,14 +26,14 @@ def aircraft_attitudes(configuration, data, local_name=None):
     return result
 
 
-def wing_surfaces(configuration):
+def wing_surfaces(configuration, data=None, local_name=None):
     """Equal-span, tip-connected wing panels rotated by each IMU roll/pitch.
 
     Coordinates are (right, forward, up). Heading is shared because remote
     yaw is not transmitted; this is an attitude schematic, not a position map.
     """
     order = ORDERS[configuration["count"]]
-    attitudes = aircraft_attitudes(configuration, {})
+    attitudes = aircraft_attitudes(configuration, data, local_name)
     if not configuration_ready(configuration) or any(
             attitudes[name][key] is None for name in order for key in ("roll", "pitch")):
         return []

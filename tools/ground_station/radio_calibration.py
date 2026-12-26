@@ -19,10 +19,13 @@ STEPS = (
 CHANNELS = (3, 3, 3, 4, 4, 1, 1, 2, 2)
 ENDPOINT_LOW = 1200
 ENDPOINT_HIGH = 1800
+MIN_SAMPLES = 6
 
 
 class RadioCalibration:
-    def __init__(self):
+    def __init__(self, *, x6=False):
+        self.x6 = x6
+        self.max_gap = 1.5 if x6 else 0.5
         self.step = 0
         self.samples = deque()
         self.positions = []
@@ -53,18 +56,20 @@ class RadioCalibration:
             if delta == 0:
                 self.samples.clear()
                 return True
-            if delta > 2000:
+            if delta > (1500 if self.x6 else 2000):
                 self.samples.clear()
         self.last_ms = ms
-        if self.samples and now - self.samples[-1][0] > 0.5:
+        if self.samples and now - self.samples[-1][0] > self.max_gap:
             self.samples.clear()
         self.samples.append((now, values))
-        while len(self.samples) > 1 and now - self.samples[1][0] >= 1:
+        # A one-second window alone cannot hold six 2 Hz X6 samples.
+        keep = MIN_SAMPLES if self.x6 else 1
+        while len(self.samples) > keep and now - self.samples[1][0] >= 1:
             self.samples.popleft()
         return True
 
     def stable(self):
-        if len(self.samples) < 6 or self.samples[-1][0] - self.samples[0][0] < 1:
+        if len(self.samples) < MIN_SAMPLES or self.samples[-1][0] - self.samples[0][0] < 1:
             return False
         channels = range(4) if self.step == 0 else (CHANNELS[self.step] - 1,)
         return all(max(v[c] for _, v in self.samples) - min(v[c] for _, v in self.samples) <= 12
@@ -73,6 +78,8 @@ class RadioCalibration:
     def capture_position(self):
         """Use the same position checks for button readiness and capture."""
         if not self.stable():
+            if self.x6:
+                raise ValueError(f"请保持稳定，需连续 {MIN_SAMPLES} 帧（正常约 2.5 秒）")
             raise ValueError("请在指定位置保持稳定至少一秒")
         position = tuple(round(sum(v[c] for _, v in self.samples) / len(self.samples)) for c in range(4))
         c = CHANNELS[self.step] - 1
@@ -122,7 +129,7 @@ class RadioCalibration:
 class RadioCalibrationDialog:
     def __init__(self, station):
         self.station = station
-        self.model = RadioCalibration()
+        self.model = RadioCalibration(x6=not station.direct_usb)
         self.closed = False
         self.window = tk.Toplevel(station.root)
         self.window.title("遥控器校准")
@@ -149,7 +156,8 @@ class RadioCalibrationDialog:
 
     def show_step(self):
         extra = "\n请将滚转、俯仰和偏航杆放在中位，以采集中位值。" if self.model.step == 0 else ""
-        self.prompt.set(f"第 {self.model.step + 1} / 9 步：{STEPS[self.model.step]}{extra}\n保持稳定至少一秒后，单击“下一步”。")
+        hold = "保持稳定，等 6 帧数据到齐" if self.model.x6 else "保持稳定至少一秒"
+        self.prompt.set(f"第 {self.model.step + 1} / 9 步：{STEPS[self.model.step]}{extra}\n{hold}后，单击“下一步”。")
         self.next.configure(state="disabled")
         self.note.set("正在等待摇杆到达指定位置并保持稳定…")
 
@@ -177,7 +185,12 @@ class RadioCalibrationDialog:
             return
         if self.station.gcs_pending or self.station.pending:
             return
-        if not self.station.connected or self.station.last_data == 0 or time.monotonic() - self.station.last_data > 0.5:
+        age = time.monotonic() - self.station.last_data
+        if self.station.connected and self.model.x6 and 0.5 < age <= self.model.max_gap:
+            self.next.configure(state="disabled")
+            self.note.set("请保持摇杆位置，下一帧到达后再点击。")
+            return
+        if not self.station.connected or self.station.last_data == 0 or age > 0.5:
             self.cancel("遥控数据已过期，校准已取消")
             return
         try:

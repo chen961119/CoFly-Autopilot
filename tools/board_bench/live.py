@@ -11,7 +11,7 @@ import serial
 
 from tools.ground_station.protocol import MAX_REPLY_LINE
 
-from .frames import Lines, Parameters
+from .frames import Lines, Parameters, RadioFrames
 from .record import ports, save
 
 SECOND = 1_000_000_000
@@ -40,14 +40,14 @@ class Bindings:
             return self.blocked.get(role)
 
 
-def read_bytes(device, chunks, stop):
+def read_bytes(device, chunks, stop, framer):
     missing = 0
     partial = False
     try:
         while not stop.is_set():
             data = device.read(max(1, min(8192, device.in_waiting)))
             if data:
-                partial = not data.endswith(b"\n")
+                partial = not data.endswith((b"\n", b"\0"))
                 try:
                     chunks.put_nowait((time.monotonic_ns(), data, missing))
                     missing = 0
@@ -56,7 +56,8 @@ def read_bytes(device, chunks, stop):
         # A blocking read of one byte may return the next '@' at the deadline.
         # Finish only that line, bounded by the serial timeout and frame limit.
         if partial:
-            tail = device.read_until(b"\n", size=MAX_REPLY_LINE + 1)
+            end = b"\0" if isinstance(framer, RadioFrames) and framer.link.mode == "binary" else b"\n"
+            tail = device.read_until(end, size=MAX_REPLY_LINE + 1)
             if tail:
                 chunks.put((time.monotonic_ns(), tail, missing))
                 missing = 0
@@ -74,9 +75,10 @@ class Session:
         self.name = f"{label}-{index:03d}"
         self.interval = interval
         self.read_params = read_params and index == 1
+        self.sd_query = "SD_BEGIN" if run.check_sd and index == 1 and "-" not in label else None
         self.rx, self.tx = [files.enter_context((run.directory / f"{self.name}.{side}.bin")
                             .open("xb", buffering=0)) for side in ("rx", "tx")]
-        self.lines = Lines()
+        self.lines = RadioFrames() if label.endswith("-X6") else Lines()
         self.params = Parameters()
         self.opened = time.monotonic_ns()
         self.due = self.opened + 80_000_000
@@ -131,6 +133,18 @@ class Session:
             return
         else:
             expected = self.pending[1]
+            if expected == "SD_BEGIN" and kind == "ERROR":
+                frame.update(match="reply", elapsed_request_ns=stamp-self.sent)
+                print(self.name, "SD", frame["data"], flush=True)
+                self.pending = None
+                self.sd_query = "SD_CANCEL" if frame["data"][:1] == ["OPEN_FAILED"] else None
+                if frame["data"][:1] not in (["NO_SD"], ["OPEN_FAILED"]):
+                    self.halt("SD 检查被拒绝 " + str(frame["data"]))
+                return
+            if expected == "READ" and kind == "PROGRESS":
+                self.deadline = stamp + 8*SECOND
+                frame["match"] = "progress"
+                return
             if kind != expected and not (expected == "READ" and kind in ("BEGIN", "VALUE", "END")):
                 frame["match"] = "wrong_kind"
                 self.halt(f"预期 {expected} 收到 {kind}")
@@ -144,7 +158,10 @@ class Session:
         self.check_status(kind, data, stamp)
         if not request or self.passive:
             return
-        if expected == "READ":
+        if expected in ("SD_BEGIN", "SD_CANCEL"):
+            self.sd_query = "SD_CANCEL" if expected == "SD_BEGIN" else None
+            print(self.name, expected, flush=True)
+        elif expected == "READ":
             try:
                 result = self.params.accept(kind, data)
             except ValueError as exc:
@@ -162,7 +179,7 @@ class Session:
                     "master", "config_valid"), "DATA": ("locked", "mode", "ms"), "TIMES": ("ms",)}
             print(self.name, kind, {k: data.get(k) for k in keys[kind]}, flush=True)
         self.pending = None
-        if kind == "TIMES":
+        if kind in ("TIMES", "PING"):
             self.due = self.sent + self.interval
 
     def tick(self, device):
@@ -176,7 +193,15 @@ class Session:
         if any(t is not None and now-t > 3*SECOND for t in (self.last_data, self.last_config)):
             self.halt("DATA 或 CONFIG 超过 3 秒未更新")
             return
+        if isinstance(self.lines, RadioFrames) and self.lines.link.mode is None and now-self.opened < SECOND:
+            return  # Wait for a valid stream frame before selecting the wire format.
         if self.pending:
+            if isinstance(self.lines, RadioFrames) and self.lines.link.mode == "binary":
+                if self.lines.link.tick():
+                    self.halt("X6 参数补包失败")
+                    return
+                while self.lines.outgoing:
+                    self.send(device, self.lines.outgoing.pop(0), now, "REPEAT", self.pending[0])
             if now > self.deadline:
                 self.halt(f"{self.pending[1]} 请求超时")
             return
@@ -184,16 +209,36 @@ class Session:
             if not self.step and now < self.due:
                 return
             kind = HANDSHAKE[self.step]
+        elif self.sd_query:
+            kind = self.sd_query
         elif self.read_params:
             kind = "READ"
             self.read_params = False
         elif self.interval and now >= self.due:
-            kind = "TIMES"
+            kind = "PING" if self.run.ping else "TIMES"
         else:
             return
         request = next(IDS)
-        prefix = "PARAM" if kind == "READ" else "GCS"
-        payload = f"{prefix} {kind} {request}\n".encode("ascii")
+        if kind == "SD_BEGIN":
+            payload = f"SD LIST {request} 2f\n".encode("ascii")
+        elif kind == "SD_CANCEL":
+            payload = f"SD CANCEL {request}\n".encode("ascii")
+        elif kind == "PING":
+            payload = f"GCS PING {request} 0\n".encode("ascii")
+        else:
+            prefix = "PARAM" if kind == "READ" else "GCS"
+            payload = f"{prefix} {kind} {request}\n".encode("ascii")
+        if isinstance(self.lines, RadioFrames) and self.lines.link.mode == "binary":
+            self.lines.link.send(payload)
+            if len(self.lines.outgoing) != 1:
+                self.halt("无法编码 X6 只读请求")
+                return
+            payload = self.lines.outgoing.pop()
+        if self.send(device, payload, now, kind, request):
+            self.sent, self.pending = now, (request, kind)
+            self.deadline = now + (8 if kind in ("CAPS", "READ") else 3)*SECOND
+
+    def send(self, device, payload, now, kind, request):
         try:
             count = device.write(payload)
         except (serial.SerialException, OSError) as exc:
@@ -206,12 +251,11 @@ class Session:
         if count != len(payload):
             self.halt("命令未完整发出")
             return
-        self.sent, self.pending = now, (request, kind)
-        self.deadline = now + (8 if kind in ("CAPS", "READ") else 3)*SECOND
+        return True
 
     def consume(self, device, stop):
         chunks = queue.Queue(maxsize=1024)
-        reader = threading.Thread(target=read_bytes, args=(device, chunks, stop), daemon=True)
+        reader = threading.Thread(target=read_bytes, args=(device, chunks, stop, self.lines), daemon=True)
         reader.start()
         raw = f"{self.name}.rx.bin"
         while True:
@@ -319,7 +363,7 @@ def capture(run, devices, args):
         print(args.prompt, flush=True)
     try:
         for label, config in devices.items():
-            read = args.read_params and (label != "A-X6" or "A" not in devices)
+            read = args.read_params and ("-" not in label or label[0] not in devices)
             thread = threading.Thread(target=maintain,
                                       args=(run, label, config, stop, interval, read, bindings))
             thread.start()

@@ -1,7 +1,12 @@
 // Host replay of both real protocol tasks, without opening any physical port.
 // Include the session states here so a small synthetic registry can replace boot.
 #include <string>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include "system/frame_rx.h"
+#include "system/flight_tasks.h"
 #include "parameters/parameter_service.cpp"
 #include "telemetry/telemetry.h"
 #include "logging/flight_service_sample.h"
@@ -96,6 +101,8 @@ bool readTuningChannel(unsigned ch, float &input) {
 }
 uint32_t sbusLostFrameCount() { return 0; }
 AuxiliarySampleTimes lastAuxiliarySampleTimes() { return {}; }
+AuxiliarySensorPresence detectedAuxiliarySensors() { return {true, true}; }
+ImuPipelineStats imuPipelineStats() { return {}; }
 LinkReceiveTimes lastLinkReceiveTimes() { return {}; }
 void copyFlightServiceSample(FlightServiceSample &out) {
   out = {};
@@ -401,7 +408,22 @@ static void checkUsbReconnect(float &gain) {
   fprintf(stderr, "OK USB reconnect: retain complete commands at all RX stages, discard fragments and isolate old replies\n");
 }
 
+static std::string request(X6::Type kind, uint32_t id, uint32_t value = 0) {
+  char buf[64];
+  X6::Writer w(buf, sizeof(buf), kind, id);
+  if (kind == X6::Ping) w.byte(value);
+  if (kind == X6::Set) {
+    w.put32(transfer.schema);
+    w.put16(12);  // value_10 follows aircraft_id, trim and ten other values.
+    w.real(float(value));
+  }
+  return std::string(buf, w.finish());
+}
+
 int main() {
+#ifdef _WIN32
+  _setmode(_fileno(stdout), _O_BINARY);
+#endif
   aircraftIdParameter = 1;
   activateAircraftConfiguration();
   static int32_t pwm = 1500;
@@ -421,11 +443,14 @@ int main() {
   loadStats.defaultsUsed = count;
   for (auto &a : indices.actuators) a = {1, 1, 1, 1};
   RadioTuning::publishStatus();
+  transfer.initialize(table, count);
   beginTelemetryLink();
   FrameRx::enableNotifications();
   FrameRx::usbSession(true);
   telemetryReady = false;
-  inject(Serial8, "GCS CA");
+  const auto caps = request(X6::Caps, 1);
+  const auto expired = request(X6::Set, 55, 8);
+  inject(Serial8, caps.substr(0, 4));
   assert(telemetryReady && !FrameRx::hasLine(false));
   telemetryReady = false;
   inject(Serial, "GCS CA");
@@ -434,33 +459,34 @@ int main() {
   Serial8.buffered = true;
   Serial8.freeBytes = 1087;
   Serial.freeBytes = 17; // split even the shortest reply
-  for (unsigned t = 0; t < 14000; ++t) {
+  for (unsigned t = 0; t < 25000; ++t) {
     nowUs = t * 1000;
-    if (t == 1) inject(Serial8, "PS 1\nPARAM READ 2\n");
+    if (t == 1) inject(Serial8, caps.substr(4) + request(X6::Read, 2));
     if (t == 40) inject(Serial, "PS 30\nSD KEEP 32\n");
-    if (t == 750) inject(Serial8, "GCS PING 3 0\n");
-    if (t == 1250) inject(Serial8, "GCS PING 4 1\n");
+    if (t == 750) inject(Serial8, request(X6::Ping, 3));
+    if (t == 1250) inject(Serial8, request(X6::Ping, 4, 1));
     if (t == 1550) inject(Serial, "GCS DATA 31\n");
-    if (t == 8100) inject(Serial8, "PARAM SET 5 value_10 2\n");
-    if (t == 8500) inject(Serial8, "SD KEEP 77\n");
-    if (t == 8600) inject(Serial8, "GCS CONFIG 6\n");
-    if (t == 8700) inject(Serial8, std::string(800, 'x') + "\nGCS CAPS 7\n");
-    if (t == 9000) inject(Serial, "PARAM SET 54 value_10 ");
-    if (t == 9005) { Serial.connected = false; FrameRx::usbSession(false); }
-    if (t == 9020) { Serial.connected = true; FrameRx::usbSession(true); inject(Serial, "7\n"); }
-    if (t == 9300) inject(Serial8, "PARAM SET 55 value_10 ");
-    if (t == 11500) inject(Serial8, "8\n");
-    if (t == 11900) inject(Serial8, "GCS CAPS 8\n");
-    // Drain X6 at exactly 57600 baud, 8N1. Stop progress for a burst.
-    if (t < 10000 || t >= 10450)
-      Serial8.freeBytes = std::min(1087, Serial8.freeBytes + int((t+1)*576/100 - t*576/100));
+    if (t == 14100) inject(Serial8, request(X6::Set, 5, 2));
+    if (t == 14500) inject(Serial8, request(X6::Repeat, 77));
+    if (t == 14600) inject(Serial8, request(X6::Config, 6));
+    if (t == 14700) inject(Serial8, std::string(800, 'x') + '\0' + request(X6::Caps, 7));
+    if (t == 15000) inject(Serial, "PARAM SET 54 value_10 ");
+    if (t == 15005) { Serial.connected = false; FrameRx::usbSession(false); }
+    if (t == 15020) { Serial.connected = true; FrameRx::usbSession(true); inject(Serial, "7\n"); }
+    if (t == 15300) inject(Serial8, expired.substr(0, 6));
+    if (t == 17500) inject(Serial8, expired.substr(6));
+    if (t == 17900) inject(Serial8, request(X6::Caps, 8));
+    // Drain at the configured 8N1 baud and force a stall longer than a stream period.
+    auto drained = [](uint64_t ms) { return ms * TELEMETRY_BAUD / 10000; };
+    if (t >= 16000 && t < 17700) Serial8.freeBytes = 0;
+    else Serial8.freeBytes = std::min(1087, Serial8.freeBytes + int(drained(t+1) - drained(t)));
     if (telemetryReady || t >= telemetryDue) {
       telemetryReady = false;
       telemetry();
       telemetryDue = t + telemetryDelayMs(t);
     }
     // No parameter wakeups for the normal stream or a UART stall.
-    if (t >= 10000 && t < 11400) assert(!paramReady);
+    if (t >= 16000 && t < 17400) assert(!paramReady);
     if (paramReady && (t < 3000 || t >= 3600)) {
       paramReady = false;
       pollParameterService();
@@ -477,7 +503,7 @@ int main() {
   assert(usb.find("@COFLY\t31\tDATA") != std::string::npos);
   assert(usb.find("@COFLY\t2\tVALUE") == std::string::npos);
   auto end = Serial8.tx.size();
-  while (end && Serial8.tx[end-1] != '\n') --end;
+  while (end && Serial8.tx[end-1] != 0) --end;
   checkUsbReconnect(gains[10]);
   std::fwrite(Serial8.tx.data(), 1, end, stdout);
 }

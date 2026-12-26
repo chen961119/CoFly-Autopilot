@@ -4,7 +4,7 @@ import re
 
 MODES = {"MANUAL": "手动", "STABILIZE": "增稳"}
 NUMERIC = ("ms", "roll", "pitch", "yaw", "gx", "gy", "gz", "ax", "ay", "az",
-           "airspeed", "angle", "angle_valid", "locked", "rc1", "rc2", "rc3", "rc4", "rc5", "rc6")
+           "airspeed", "locked", "rc1", "rc2", "rc3", "rc4", "rc5", "rc6")
 
 
 def imu_sampled(caps):
@@ -33,33 +33,48 @@ def decode_fields(kind, fields):
     if kind in ("HEARTBEAT", "LINK", "PING"):
         _uint32(result, "ms")
         if kind == "LINK":
-            for key in ("config_hz", "stalls", "skipped"):
+            for key in ("stalls", "skipped"):
                 _uint32(result, key)
-            if result["config_hz"] not in (1, 2):
+            hz = {"0.5": 0.5, "1": 1, "2": 2, "2.5": 2.5, "10.0": 10, "10": 10}.get(result.get("config_hz"))
+            if "low" in result:
+                result["low"] = int(result["low"])
+                result["link_hz"] = float(result["link_hz"])
+                result["data_hz"] = float(result["data_hz"])
+            if hz is None:
                 raise ValueError("构型上报频率无效")
+            result["config_hz"] = hz
     elif kind == "CAPS":
-        required = ("version", "imu", "airspeed", "rotate", "barometer", "radio",
-                    "calibration", "sensor_setting", "flight_modes")
+        required = ("version", "imu", "airspeed", "rotate", "radio", "calibration", "flight_modes")
         if any(key not in result for key in required) or result["version"] != "1":
             raise ValueError("不支持的地面站协议版本")
     elif kind == "TIMES":
-        keys = ("ms", "airspeed_ms", "rotate_ms", "strain_ms", "barometer_ms",
+        keys = ("ms", "airspeed_ms", "rotate_ms", "strain_ms",
                 "left_ms", "right_ms", "parent_ms")
         if "sbus_lost_frames" in result:
             keys += ("sbus_lost_frames",)
+        extra = ("gyro_ms", "accel_ms", "airspeed_rx_ms", "pressure_ms", "airspeed_zeroed", "imu_calibrated")
+        if any(key in result for key in (*extra, "mt_zero")):
+            keys += extra
+            zero = float(result.get("mt_zero", "nan"))
+            if not 0 <= zero < 360:
+                raise ValueError("转角零点无效")
+            result["mt_zero"] = zero
         for key in keys:
-            value = result.get(key, "")
-            if not value.isascii() or not value.isdecimal() or int(value) > 0xffffffff:
-                raise ValueError("传感器时间或链路统计无效")
-            result[key] = int(value)
+            _uint32(result, key)
+        if any(result.get(key, 0) > 1 for key in ("airspeed_zeroed", "imu_calibrated")):
+            raise ValueError("传感器校准状态无效")
     elif kind == "DATA":
-        if any(key not in result for key in (*NUMERIC, "mode")) or result["mode"] not in MODES:
+        numeric = NUMERIC if result.get("binary") == "2" else (*NUMERIC, "angle", "angle_valid")
+        if any(key not in result for key in (*numeric, "mode")) or result["mode"] not in MODES:
             raise ValueError("数据帧不完整或模式无效")
-        for key in NUMERIC:
+        for key in numeric:
             result[key] = float(result[key])
             if not math.isfinite(result[key]):
                 raise ValueError("数据包含非有限数值")
-        for key in ("angle_valid", "locked"):
+        for key in ("angle_valid", "locked", "airspeed_valid"):
+            if key not in result:
+                continue
+            result[key] = float(result[key])
             if result[key] not in (0, 1):
                 raise ValueError("状态字段无效")
         if not 0 <= result["ms"] <= 0xffffffff or not result["ms"].is_integer():
@@ -93,7 +108,12 @@ def decode_fields(kind, fields):
                 raise ValueError("遥控映射数值无效")
             result[key] = (parts[0], *numbers, parts[4] == "1")
     elif kind == "CONFIG":
-        required = ("count", "master", "roll_a", "ab", "ac", "bd", "ce", "df", "eg", "left_valid", "right_valid")
+        binary = result.get("binary") == "2"
+        required = ("count", "master", "left_valid", "right_valid")
+        if binary:
+            _uint32(result, "ms")
+        else:
+            required += ("roll_a", "ab", "ac", "bd", "ce", "df", "eg")
         if any(key not in result for key in required):
             raise ValueError("构型数据不完整")
         for key in required:
@@ -119,6 +139,8 @@ def decode_fields(kind, fields):
         if any(key.startswith(("r_", "p_", "v_")) for key in result):
             for node in range(result["count"]):
                 suffix = chr(97 + node)
+                if binary and f"v_{suffix}" not in result:
+                    continue
                 for prefix in ("r", "p", "v"):
                     key = f"{prefix}_{suffix}"
                     if key not in result:
@@ -144,7 +166,7 @@ def decode_fields(kind, fields):
         if result["status"] == "FAILED" and result["error"] == "NONE":
             raise ValueError("传感器校准缺少失败原因")
     elif kind == "RC_MAP":
-        if result not in ({"status": "SAVED"}, {"status": "RAM_ONLY"}):
+        if result not in ({"status": "SAVED"}, {"status": "RAM_ONLY"}, {"status": "PENDING"}):
             raise ValueError("遥控映射保存响应无效")
     elif kind == "RC_SAVE":
         if result != {"status": "SAVED"}:

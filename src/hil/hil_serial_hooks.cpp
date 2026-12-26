@@ -30,8 +30,8 @@ bool serialReadByte(LinkKind k,const void*p){auto*l=find(k,p);if(!l)return false
   if(++l->rxReadBytes>128){serialFault(SerialFault::ByteBudget);return false;}return true;}
 bool serialAcceptFrame(LinkKind k,const void*p,const uint8_t*b,size_t n){auto*l=find(k,p);if(!l)return false;
   if(!l->rxPermit||l->rxFrames){serialFault(SerialFault::ExtraFrame);return false;}
-  if((k==LinkKind::Command&&(n!=40||b[2]>1))||
-     (k==LinkKind::Sensor&&(n!=34||b[2]>1||(b[2]!=0)!=(l->side==1)))){serialFault(SerialFault::Semantic);return false;}
+  if((k==LinkKind::Command&&(n!=48||b[2]>1))||
+     (k==LinkKind::Sensor&&(n!=42||b[2]>1||(b[2]!=0)!=(l->side==1)))){serialFault(SerialFault::Semantic);return false;}
   l->rxFrames=1;l->rxBytes=uint16_t(n);l->rxHash=fingerprint(b,n);return true;}
 Evidence serialEvidence(LinkKind k){Evidence e;e.fault=fault;for(unsigned i=0;i<count;++i){const auto&l=links[i];if(l.kind!=k)continue;
   unsigned s=l.side==1?0:1;if(l.txDone)e.doneMask|=l.side;if(l.txSent)e.txMask|=l.side;if(l.rxFrames)e.rxMask|=l.side;
