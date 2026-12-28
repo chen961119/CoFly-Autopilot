@@ -58,7 +58,7 @@ CoFly-Autopilot/
 │   ├── control/              # 控制模式、分配与运行状态
 │   ├── sensors/              # 传感器、滤波与姿态估计
 │   ├── actuators/            # 执行器输出与 PWM 限制
-│   ├── interaircraft_comm/   # 机间通讯：收发实现与公共逻辑
+│   ├── links/                # CAN FD 机间通信与日志对时
 │   ├── ground_station_service/ # USB / X6 地面站服务
 │   ├── radio_comm/           # 遥控接收
 │   ├── telemetry/            # X6 双向数传

@@ -556,6 +556,7 @@ class Browser(LayoutTools):
             self.requests.pop(path, None)
             self.logs.pop(path, None)
             self.time_offsets.pop(path, None)
+            self.time_ppm.pop(path, None)
             self.assigned_roles.pop(path, None)
             self.layout_labels = {e: v for e, v in self.layout_labels.items() if e[0] != path}
             self.signatures.pop(path, None)
@@ -642,7 +643,7 @@ class Browser(LayoutTools):
             self.status.set("导出 CSV 时，请在当前子图中选择同一个文件的变量。")
             return
         path = selected[0][0]
-        log = aligned(self.logs[path], self.time_offsets.get(path, 0))
+        log = aligned(self.logs[path], self.time_offsets.get(path, 0), self.time_ppm.get(path, 0))
         destination = filedialog.asksaveasfilename(
             parent=self.root, title="导出 CSV", initialdir=str(log.path.parent),
             initialfile=log.path.stem + "_selected.csv", defaultextension=".csv",
@@ -861,7 +862,7 @@ class Browser(LayoutTools):
 
     def series(self, entry):
         path, column = entry
-        log = aligned(self.logs[path], self.time_offsets.get(path, 0))
+        log = aligned(self.logs[path], self.time_offsets.get(path, 0), self.time_ppm.get(path, 0))
         scale, offset = self.transforms.get(entry, (1, 0))
         values = log.data[:, column]
         if scale != 1 or offset != 0:
@@ -1002,7 +1003,8 @@ class Browser(LayoutTools):
         if not paths:
             return None
         lower = min(float(self.logs[path].time[0])+self.time_offsets.get(path,0) for path in paths)
-        upper = max(float(self.logs[path].time[-1])+self.time_offsets.get(path,0) for path in paths)
+        upper = max(float(self.logs[path].time[-1]) * (1 + self.time_ppm.get(path, 0) * 1e-6)
+                    + self.time_offsets.get(path, 0) for path in paths)
         return (lower, upper) if upper > lower else None
 
     def restore_current_view(self):

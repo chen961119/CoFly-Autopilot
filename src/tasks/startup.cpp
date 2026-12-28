@@ -5,7 +5,6 @@
 #if !COFLY_BUILD_HIL
 #include "config/aircraft_config.h"
 #include "config/serial_config.h"
-#include "config/flight_config.h"
 #include "mixer/actuators/actuator_output.h"
 #include "flight_mode_manager/control_modes.h"
 #include "control/control_pipeline.h"
@@ -28,7 +27,6 @@ void FlightTasks::initializeHardware() {
   // 建立串口链路，再初始化传感器、执行器和控制器。
   initializeFirmwareDebug();
   beginTelemetryLink();
-  beginInteraircraftLinks();
 
   initializeHumanInterface();
   // Wait for the same storage owner used in flight, including boot migrations.
@@ -43,14 +41,17 @@ void FlightTasks::initializeHardware() {
   displayfilenum();
   RadioTuning::publishStatus();
   while (!attachActuators()) delay(1000); // Retry only on FlexPWM initialization failure.
-  initializeCommandLinks();
-  initializeSensorLinks();
+  resetInteraircraftLinks();
   loadImuCalibration();
   displayAircraftIdentity();
   if (aircraftId() == 1) radioSetup();
   commandSafeActuatorPositions();
   if (!UartRx::begin(aircraftId() == 1)) {
     USBSerial.println("UART RX DMA allocation failed; outputs remain locked");
+    for (;;) delay(1000);
+  }
+  if (!beginInteraircraftLinks()) {
+    USBSerial.println("CAN FD setup failed; outputs remain locked");
     for (;;) delay(1000);
   }
   while (!Imu::initialize()) {

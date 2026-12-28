@@ -6,6 +6,6 @@
 
 void FlightTasks::links(AircraftPeerState &peers) {
   const uint8_t sides = pollFlightLinks(peers);
-  if (sides) publishPeerSamples(sides, peers);
+  if (sides) publishPeerSamples(sides, peers, receivedLinkSides());
 }
 #endif

@@ -39,34 +39,21 @@ bool parameterRebootRequired() { return false; }
 bool queueUsbDiagnosticOutput(const char *, size_t) { return true; }
 
 #include "system/uart_rx.h"
-static unsigned wakes[5]{};
+static unsigned wakes[unsigned(FrameRx::Source::Can) + 1]{};
 void FrameRx::notifyAfterControl(FrameRx::Source source) { notifyFromISR(source); }
 void FrameRx::notifyFromISR(FrameRx::Source source) { ++wakes[unsigned(source)]; }
 static void append(Stream &port, const std::vector<uint8_t> &frame, bool idle = true) {
-  if (&port == &SbusSerial || &port == &Serial3 || &port == &Serial5) {
-    const auto source = &port == &SbusSerial ? FrameRx::Source::Radio :
-                        &port == &Serial3 ? FrameRx::Source::Left : FrameRx::Source::Right;
-    UartRx::inject(source, frame.data(), frame.size(), idle);
-    return;
-  }
-  port.rx.insert(port.rx.end(), frame.begin(), frame.end());
+  assert(&port == &SbusSerial);
+  UartRx::inject(FrameRx::Source::Radio, frame.data(), frame.size(), idle);
+}
+
+namespace CanFdDriver {
+extern Frame incoming[rxCount], outgoing[txCount];
 }
 
 static uint32_t publishStep(uint32_t cycles, uint32_t sampleUs) {
   updateFlightModeManager();
   return publishImuWork(cycles, sampleUs);
-}
-
-static void checkForwarded(const std::vector<uint8_t> &frame, const std::vector<uint8_t> &input) {
-  assert(frame.size() == FrameRx::CommandSize && input.size() == frame.size());
-  const size_t offset = frame.size() - 1 - 2 * sizeof(uint32_t);
-  assert(std::equal(frame.begin(), frame.begin() + offset, input.begin()));
-  uint32_t sendUs;
-  std::memcpy(&sendUs, frame.data() + offset, sizeof(sendUs));
-  assert(sendUs == nowUs);
-  uint8_t sum = 0;
-  for (size_t i = 0; i + 1 < frame.size(); ++i) sum += frame[i];
-  assert(sum == frame.back());
 }
 
 static void checkRollStartup() {
@@ -177,11 +164,11 @@ static void master() {
       assert(!publishChildCommands(frame.revision));
       pollFlightLinks(peers);
       pollFlightLinks(peers);
-      assert(Serial3.tx.size() == n * FrameRx::CommandSize && Serial5.tx.size() == n * FrameRx::CommandSize);
+      assert(linkFrameCounts().leftTx == n * (aircraftCount()/2) && linkFrameCounts().rightTx == n * (aircraftCount()/2));
     }
   }
   if (aircraftIsSingle()) {
-    assert(Serial3.tx.empty() && Serial5.tx.empty());
+    assert(!linkFrameCounts().leftTx && !linkFrameCounts().rightTx);
     assert(!processStabilize());
     return;
   }
@@ -220,6 +207,9 @@ static void master() {
   assert(publishChildCommands(frame.revision));
   assert(!publishChildCommands(frame.revision));
   pollFlightLinks(peers);
+  // A due SYNC defers commands until the simulated TX-complete interrupt.
+  if (flightLinkWritePending()) pollFlightLinks(peers);
+  assert(!flightLinkWritePending());
   // Both wings silent. Keep the last measurements and integrate actual IMU time.
   for (const uint32_t gapUs : {4000u, 12000u, 120000u}) {
     const float before = configurationControlOutput.pidOutputs[1];
@@ -244,52 +234,8 @@ static void master() {
   assert(publishImuWork(606, nowUs) == ControlWork::Manual);
   assert(processManual() && mixLatestControls(frame) && currentFlightMode == MANUAL_MODE);
   assert(equivalentRollControlOutput.pidOutput == 0 && configurationControlOutput.pidOutputs[0] == 0);
-  assert(linkFrameCounts().leftTx == 501 && linkFrameCounts().rightTx == 501);
-
-  // Only valid frames from the expected side can wake Links.
-  std::vector<uint8_t> left(FrameRx::StateSize), right(FrameRx::StateSize);
-  left[0] = right[0] = 0x55;
-  left[1] = right[1] = 0x71;
-  left[2] = 1;
-  left.back() = 0x55 + 0x71 + 1;
-  right.back() = 0x55 + 0x71;
-  append(Serial3, {left.begin(), left.begin()+17}, false);
-  append(Serial5, left); // wrong side
-  assert(!wakes[1] && wakes[2] == 1 && !pollFlightLinks(peers));
-  append(Serial3, {left.begin()+17,left.end()});
-  assert(wakes[1] == 1 && wakes[2] == 1);
-  auto mask = pollFlightLinks(peers);
-  assert(mask == LinkSide::Left);
-  publishPeerSamples(mask, peers);
-  assert(!processStabilize());
-  append(Serial5, right);
-  assert(wakes[2] == 2);
-  mask = pollFlightLinks(peers);
-  assert(mask == LinkSide::Right);
-  publishPeerSamples(mask, peers);
-  assert(!processStabilize() && !pollFlightLinks(peers));
-  assert(linkFrameCounts().leftRx == 1 && linkFrameCounts().rightRx == 1);
-
-  // Each idle burst wakes Links. Validation must reject a broken burst in the
-  // worker and leave the next complete packet intact.
-  auto invalid = left;
-  invalid[4] ^= 1;
-  append(Serial3, invalid);
-  append(Serial3, {left.begin(),left.begin()+10});
-  assert(wakes[1] == 3 && !pollFlightLinks(peers));
-  append(Serial3, left);
-  assert(wakes[1] == 4 && pollFlightLinks(peers) == LinkSide::Left);
-  for (unsigned i = 1; i <= 9; ++i) {
-    right[15] = i; // first roll angle, milliradians
-    right.back() = 0x55 + 0x71 + i;
-    append(Serial5, right);
-  }
-  assert(FrameRx::drops(FrameRx::Source::Right) == 0); // no parsing in ISR
-  assert(pollFlightLinks(peers) == LinkSide::Right && !pollFlightLinks(peers));
-  assert(FrameRx::drops(FrameRx::Source::Right) == 8);
-  assert(std::fabs(peers.attitude[1][0] - .009f) < 1e-6f && linkFrameCounts().rightRx == 10);
-  append(Serial5, right);
-  assert(pollFlightLinks(peers) == LinkSide::Right);
+  assert(linkFrameCounts().leftTx == 501 * (aircraftCount()/2));
+  assert(linkFrameCounts().rightTx == 501 * (aircraftCount()/2));
 
   // Mixer can reuse the airspeed output, but manual/idle must override it.
   ControlParameters::airspeed_control_enabled = 1;
@@ -344,17 +290,12 @@ static void master() {
 }
 
 static void slave(bool left) {
-  Stream &parent = left ? Serial5 : Serial3;
-  Stream &child = left ? Serial3 : Serial5;
-  Stream source;
-  AircraftCommandLink sender;
-  sender.configure(&source, nullptr);
   SlaveCommand cmd;
   cmd.mode = STABILIZE_MODE;
-  cmd.target.pitch = .123f;
-  assert(sender.setCommandLink(0, cmd));
-  sender.sendPreparedChildCommands(1);
-  assert(source.tx.size() == FrameRx::CommandSize);
+  cmd.target.pitch = .1234567f;
+  auto send = [&] {
+    assert(AircraftCommandLink::setCommandLink(aircraftId()-2, cmd, CanFdDriver::incoming[0]));
+  };
   AircraftPeerState peers;
   att[0] = .2f;
   ang_vel_filtered[0] = -.45f;
@@ -364,59 +305,11 @@ static void slave(bool left) {
     pollFlightLinks(peers);
     pollFlightLinks(peers);
   }
-  assert(parent.tx.size() == 500 * FrameRx::StateSize && child.tx.empty());
-  Stream statePort;
-  AircraftSensorLink stateReceiver;
-  stateReceiver.configure(nullptr, &statePort, left);
-  std::vector<uint8_t> state(parent.tx.begin(), parent.tx.begin()+FrameRx::StateSize);
-  statePort.rx.insert(statePort.rx.end(), state.begin(), state.begin()+13);
-  assert(!stateReceiver.receiveSensorData(peers, 0));
-  statePort.rx.insert(statePort.rx.end(), state.begin()+13, state.end());
-  assert(stateReceiver.receiveSensorData(peers, 0));
-  assert(std::fabs(peers.rollRate[left ? 0 : 1] + .45f) < 1e-6f);
-  assert(!stateReceiver.receiveSensorData(peers, 0));
-  state[4] ^= 1;
-  append(statePort, state);
-  assert(!stateReceiver.receiveSensorData(peers, 0));
-  state[4] ^= 1;
-  stateReceiver.configure(nullptr, &statePort, !left);
-  append(statePort, state);
-  assert(!stateReceiver.receiveSensorData(peers, 0));
-
-  child.freeBytes = FrameRx::CommandSize - 1;
-  append(parent, source.tx);
+  assert(AircraftSensorLink::getSensorLink(left ? 0 : 1, CanFdDriver::outgoing[0], peers));
+  assert(peers.rollRate[left ? 0 : 1] == -.45f);
+  send();
   pollFlightLinks(peers);
-  assert(child.tx.empty() && flightLinkWritePending());
-  child.freeBytes = FrameRx::CommandSize;
-  pollFlightLinks(peers);
-  checkForwarded(child.tx, source.tx);
-  pollFlightLinks(peers);
-  checkForwarded(child.tx, source.tx);
-  assert(!flightLinkWritePending());
-  append(parent, {source.tx.begin(), source.tx.begin()+10});
-  pollFlightLinks(peers);
-  checkForwarded(child.tx, source.tx);
-  auto damaged = source.tx;
-  damaged.back() ^= 1;
-  append(parent, {damaged.begin()+10,damaged.end()});
-  pollFlightLinks(peers);
-  checkForwarded(child.tx, source.tx);
-  auto bad = source.tx;
-  bad[4] ^= 1;
-  append(parent, bad);
-  bad = source.tx;
-  bad[2] = 2;
-  ++bad.back();
-  append(parent, bad);
-  pollFlightLinks(peers);
-  checkForwarded(child.tx, source.tx);
-  assert(std::fabs(latestParentCommand().target.pitch - .123f) < 1e-6f);
-  // The latest complete command supersedes an unread one. Count both on RX.
-  append(parent, source.tx);
-  append(parent, source.tx);
-  pollFlightLinks(peers);
-  assert(child.tx.size() == 2 * FrameRx::CommandSize && linkFrameCounts().parentRx == 3);
-  assert(FrameRx::drops(left ? FrameRx::Source::Right : FrameRx::Source::Left) == 1);
+  assert(latestParentCommand().target.pitch == cmd.target.pitch);
   assert(linkFrameCounts().stateTx == 500);
   ControlParameters::pitch_controller = 1;
   assert(publishStep(1, nowUs) == ControlWork::Stabilize);
@@ -425,10 +318,7 @@ static void slave(bool left) {
   assert(pitchIndiControlOutput.isValid);
   const auto sameImu = frame.sequence;
   cmd.masterContribution.throttle = .375f;
-  source.tx.clear();
-  assert(sender.setCommandLink(0, cmd));
-  sender.sendPreparedChildCommands(2);
-  append(parent, source.tx);
+  send();
   pollFlightLinks(peers);
   assert(mixLatestControls(frame) && frame.sequence == sameImu);
   assert(commands.local.throttle == 0 && !processStabilize() && !processManual());
@@ -438,10 +328,7 @@ static void slave(bool left) {
   assert(std::fabs(commands.local.throttle - .375f) < .001f);
   cmd.mode = MANUAL_MODE;
   cmd.masterContribution.elevator = -.25f;
-  source.tx.clear();
-  assert(sender.setCommandLink(0, cmd));
-  sender.sendPreparedChildCommands(3);
-  append(parent, source.tx);
+  send();
   pollFlightLinks(peers);
   assert(!processManual() && !processStabilize());
   nowUs += 2000;
@@ -1481,85 +1368,17 @@ static void checkThrottleHandover() {
   check(.82f, true);
 }
 
-// Start a seven-board relay late, with both UARTs already receiving.
-static void checkLinkStartup(bool left) {
-  auto &parent = left ? Serial5 : Serial3;
-  auto &child = left ? Serial3 : Serial5;
-  auto put = [](auto &bytes, unsigned offset, int value) {
-    bytes[offset] = uint8_t(value);
-    bytes[offset+1] = uint8_t(value >> 8);
-  };
-  auto seal = [](auto &bytes) {
-    bytes.back() = 0;
-    for (unsigned i = 0; i + 1 < bytes.size(); ++i) bytes.back() += bytes[i];
-  };
-  std::vector<uint8_t> command(FrameRx::CommandSize), state(FrameRx::StateSize);
-  command[0] = state[0] = 0x55;
-  command[1] = 0x60;
-  state[1] = 0x71;
-  state[2] = left;
-  for (int i = 1; i <= 20; ++i) {
-    nowUs = 2000 * i;
-    put(command, 33, i);
-    seal(command);
-    append(parent, command);
-    nowUs += 1000;
-    put(state, 11, 400); put(state, 13, 900);
-    put(state, 17, 480 + i); put(state, 19, 800);
-    seal(state);
-    append(child, state);
-  }
-  assert(!wakes[1] && !wakes[2]);
-  nowUs = 1000000;
-  FrameRx::enableNotifications();
-  // A bad checksum, wrong side, or partial frame cannot replace the snapshot.
-  auto invalid = command;
-  invalid.back() ^= 1;
-  append(parent, invalid);
-  state[2] = !left;
-  seal(state);
-  append(child, state);
-  append(parent, {command.begin(), command.begin() + 10});
-  assert(wakes[1] + wakes[2] == 3); // all three bursts require task-side validation
-  AircraftPeerState peers;
-  const auto sides = pollFlightLinks(peers);
-  assert(sides == (left ? LinkSide::Left : LinkSide::Right));
-  publishPeerSamples(sides, peers);
-  assert(!pollFlightLinks(peers));
-  checkForwarded(child.tx, command);
-  assert(linkFrameCounts().parentRx == 20);
-  const auto stamps = lastLinkLogTimes();
-  assert((left ? stamps.right : stamps.left).localReceiveUs == 40000);
-  assert((left ? stamps.left : stamps.right).localReceiveUs == 41000);
-  assert(std::fabs(latestParentCommand().target.pitch - .020f) < 1e-6f);
-  const auto times = lastLinkReceiveTimes();
-  assert(times.parentMs == 40 && (left ? times.leftMs : times.rightMs) == 41);
-  assert(FrameRx::drops(FrameRx::Source::Left) == 19 && FrameRx::drops(FrameRx::Source::Right) == 19);
-  att[0] = .2f;
-  ang_vel_filtered[0] = .1f;
-  ControlSample frame;
-  assert(publishStep(9, nowUs) == ControlWork::Manual && processManual() && mixLatestControls(frame));
-  const int slot = left ? 2 : 3;
-  assert(std::fabs(configurationControlOutput.measuredAngles[slot] - .3f) < 1e-6f);
-  assert(std::fabs(configurationControlOutput.measuredRates[slot] - .3f) < 1e-6f);
-  assert(std::fabs(configurationControlOutput.measuredAngles[slot+2] - .3f) < 1e-6f);
-  assert(std::fabs(configurationControlOutput.measuredRates[slot+2] - .5f) < 1e-6f);
-}
-
 int main(int argc, char **argv) {
+  extern int runCanFd();
+  if (argc == 1) return runCanFd();
   checkFlexibleServoDelay();
   checkFlexibleThrottle();
   checkIndiDelay();
-  assert(argc == 2 || (argc == 3 && aircraftCount() == 7 && !std::strcmp(argv[2], "startup")));
+  assert(argc == 2);
   aircraftIdParameter = !std::strcmp(argv[1], "master") ? 1 : (!std::strcmp(argv[1], "left") ? 2 : 3);
   activateAircraftConfiguration();
-  initializeCommandLinks();
-  initializeSensorLinks();
-  if (argc == 3) {
-    checkLinkStartup(aircraftIsLeft());
-    std::printf("OK startup %s: latest state/command, RX timestamps and downstream joints\n", argv[1]);
-    return 0;
-  }
+  resetInteraircraftLinks();
+  assert(beginInteraircraftLinks());
   FrameRx::enableNotifications();
   if (aircraftId() == 1 && !aircraftIsSingle()) checkRollStartup();
   if (aircraftId() == 1) master(); else slave(aircraftIsLeft());

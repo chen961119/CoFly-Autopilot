@@ -7,7 +7,7 @@
 #include "hil/hil_firmware_backend.h"
 #include "hil/hil_network.h"
 #include "hil/hil_profile.h"
-#include "hil/hil_serial_phase.h"
+#include "hil/hil_can_phase.h"
 #include "hil/hil_observation.h"
 #include "parameters/parameter_service.h"
 #include "hil/hil_output.h"
@@ -30,7 +30,7 @@ void info(){const auto&n=hilNetStatus();USBSerial.printf("[CoFly HIL] id=%d coun
 void boot(){if(booted||!hilProfileReady())return;
   // SD建文件只在启动期。USB遥测不依赖SD可用。
   hilBeginObservation(unsigned(aircraftId()));
-  hilBeginPhysicalSerial();session=new(sessionStorage)Hil::Session(backend,uint8_t(aircraftId()));hilNetInit(uint8_t(aircraftId()));booted=true;
+  hilBeginPhysicalCan();session=new(sessionStorage)Hil::Session(backend,uint8_t(aircraftId()));hilNetInit(uint8_t(aircraftId()));booted=true;
   displayHilIdentity(false,parameterRebootRequired());info();}
 FLASHMEM void pollUsb(){
   if(!USBSerial){usbLength=0;usbOverflow=false;return;}

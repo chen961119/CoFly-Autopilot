@@ -34,10 +34,12 @@ def assign_roles(paths, assigned):
     return roles
 
 
-def aligned(log, offset):
-    if not offset:
+def aligned(log, offset, ppm=0.0):
+    if not offset and not ppm:
         return log
-    return replace(log, time=log.time+offset, source_time=log.source_time+offset)
+    scale = 1 + ppm * 1e-6
+    return replace(log, time=log.time * scale + offset, source_time=log.source_time * scale + offset,
+                   sample_rate=log.sample_rate / scale)
 
 
 def bounds(value):

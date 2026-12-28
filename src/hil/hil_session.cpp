@@ -1,12 +1,12 @@
 // [CoFly HIL 2026-10-27 v1.0] 新飞行基线：528c840b04296e903bf9f42cbf5d01fbae19a33c
-// 职责与边界：每块板的单会话状态机；缓存当前和上一拍完整请求/回复。重复 PREPARE/RUN/TX 只回放应答，不重复推进滤波器、积分或串口写出。失败停止该会话，只有全部节点新 SID/QUIESCE 才能重新开始。超时参数是墙钟 ms。
+// 职责与边界：每块板的单会话状态机；缓存当前和上一拍完整请求/回复。重复 PREPARE/RUN/TX 只回放应答，不重复推进滤波器、积分或CAN 发送。失败停止该会话，只有全部节点新 SID/QUIESCE 才能重新开始。超时参数是墙钟 ms。
 // CoFly HIL NEW | 2026-10-21 v1.0
 // CoFly HIL N16 | Replaces single-board business logic, retaining donor session/cache principles.
 #include "config/hil_config.h"
 #if COFLY_BUILD_HIL
 #include "hil/hil_session.h"
 #include <string.h>
-#include "hil/hil_topology.h"
+#include "config/aircraft_config.h"
 namespace Hil {
 namespace {
 bool errorFrame(Frame&out,uint8_t node,uint32_t session,uint32_t step,Error error,uint16_t detail,Stage stage){
@@ -107,22 +107,22 @@ bool Session::receive(const Frame&request,uint32_t stamp,Frame&out){
   if(d.type==Message::Prepare){
     if(stage!=Stage::Ready)return deny(Error::Order);State input;
     if(!decodeState(d.payload,d.length,input))return deny(Error::Input);
-    // [HIL DEBUG FIX01 2026-10-21 v1.1] Preserve UART cause when PREPARE rejects stale bytes.
-    if(!io.prepare(input,d.step,d.step==0))return deny(io.fault()?Error::Serial:Error::Input,io.fault());
+    // [HIL DEBUG FIX01 2026-10-21 v1.1] Preserve CAN cause when PREPARE rejects stale frames.
+    if(!io.prepare(input,d.step,d.step==0))return deny(io.fault()?Error::Link:Error::Input,io.fault());
     stage=Stage::Prepared;uint8_t p[4]{};put32(p,fingerprint(d.payload,d.length));
     return response(*c,Message::Prepared,p,4,out);
   }
-  const uint8_t childMask=children(nodeId);
+  const uint8_t children = (1u << (aircraftCount()-1)) - 1;
   const bool root=nodeId==1;
   if(d.type==Message::Run){
-    const Stage beforeRun=root ? (childMask ? Stage::UpVerified : Stage::Prepared)
-                               : (childMask ? Stage::DownSent : Stage::DownVerified);
+    const Stage beforeRun=root ? (children ? Stage::UpVerified : Stage::Prepared)
+                               : Stage::DownVerified;
     if(d.length||stage!=beforeRun)return deny(Error::Order);
     // Grant exactly one deferred RUN. Computation happens in poll(), not in the decoder callback.
     pending=c;pendingRun=true;pendingQuiet=false;pendingStarted=stamp;return false;
   }
   if(d.type==Message::Commit){
-    const Stage beforeCommit=root ? (childMask ? Stage::DownSent : Stage::AComputed) : Stage::Computed;
+    const Stage beforeCommit=root ? (children ? Stage::DownSent : Stage::AComputed) : Stage::Computed;
     if(stage!=beforeCommit)return deny(Error::Order);
     const uint8_t *record=nullptr;
     if(d.length){
@@ -135,39 +135,44 @@ bool Session::receive(const Frame&request,uint32_t stamp,Frame&out){
     }
     stage=Stage::Ready;++expected;return response(*c,Message::Committed,record,record?64:0,out);
   }
-  if(d.type!=Message::Phase||d.length!=16||action<1||action>6||d.payload[2]||d.payload[3]||u32(d.payload+12))return deny(Error::Contract);
-  const Action a=Action(action);const bool childLink=a==Action::ArmUp||a==Action::VerifyUp||a==Action::TxDown;
-  const uint8_t ownMask=childLink?childMask:(root?0:branch(nodeId));
+  if(d.type!=Message::Phase||d.length!=28||action<1||action>6||d.payload[2]||d.payload[3])return deny(Error::Contract);
+  const Action a=Action(action);
+  const uint8_t own=root ? 0 : 1u << (nodeId-2);
+  const bool upRx=a==Action::ArmUp||a==Action::VerifyUp;
+  const uint8_t ownMask=upRx ? children & ~own : a==Action::TxDown ? (root ? children : 0) : own;
   if(!ownMask)return deny(Error::Order);
-  const uint8_t mask=d.payload[1];const uint32_t hashes[2]={u32(d.payload+4),u32(d.payload+8)};
-  if(mask&~ownMask)return deny(Error::Contract);
+  const uint8_t mask=d.payload[1];
   const bool verify=a==Action::VerifyUp||a==Action::VerifyDown;
-  if(!verify&&(mask||hashes[0]||hashes[1]))return deny(Error::Contract);
-  if(verify&&((!(mask&1)&&hashes[0])||(!(mask&2)&&hashes[1])))return deny(Error::Contract);
+  if((mask&~ownMask)||(!verify&&mask)||(a==Action::VerifyUp&&mask!=ownMask))return deny(Error::Contract);
+  uint32_t hashes[6]{};
+  for(unsigned i=0;i<6;++i) {
+    hashes[i]=u32(d.payload+4+4*i);
+    if(!(mask&(1u<<i))&&hashes[i])return deny(Error::Contract);
+  }
   if(a==Action::ArmUp||a==Action::ArmDown){
     if((a==Action::ArmUp&&stage!=Stage::Prepared)||
-       (a==Action::ArmDown&&(nodeId==1||stage!=Stage::UpSent)))return deny(Error::Order);
-    io.armReceive(a);if(io.fault())return deny(Error::Serial,io.fault());armedAt=stamp;
+       (a==Action::ArmDown&&(root||stage!=Stage::UpVerified)))return deny(Error::Order);
+    io.armReceive(a);if(io.fault())return deny(Error::Link,io.fault());armedAt=stamp;
     stage=a==Action::ArmUp?Stage::UpArmed:Stage::DownArmed;
     uint8_t ack[36]{};encodeEvidence(ack,a,Evidence{});return response(*c,Message::PhaseAck,ack,36,out);
   }
   if(a==Action::TxUp||a==Action::TxDown){
-    if((a==Action::TxUp&&(stage!=(childMask?Stage::UpVerified:Stage::Prepared)))||
-       (a==Action::TxDown&&(stage!=(root?Stage::AComputed:Stage::DownVerified))))return deny(Error::Order);
-    Evidence e=io.transmit(a);if(e.fault!=SerialFault::None||io.fault()||e.doneMask!=ownMask)return deny(Error::Serial,uint16_t(e.fault));
+    if((a==Action::TxUp&&(stage!=Stage::UpArmed))||
+       (a==Action::TxDown&&(stage!=Stage::AComputed)))return deny(Error::Order);
+    Evidence e=io.transmit(a);if(e.fault!=LinkFault::None||io.fault()||e.doneMask!=ownMask)return deny(Error::Link,uint16_t(e.fault));
     stage=a==Action::TxUp?Stage::UpSent:Stage::DownSent;
     uint8_t ack[36]{};encodeEvidence(ack,a,e);return response(*c,Message::PhaseAck,ack,36,out);
   }
-  if((a==Action::VerifyUp&&stage!=Stage::UpArmed)||
+  if((a==Action::VerifyUp&&stage!=(root?Stage::UpArmed:Stage::UpSent))||
      (a==Action::VerifyDown&&(nodeId==1||stage!=Stage::DownArmed)))return deny(Error::Order);
   pending=c;pendingQuiet=false;pendingAction=a;pendingMask=mask;
-  pendingHashes[0]=hashes[0];pendingHashes[1]=hashes[1];pendingStarted=stamp;return false;
+  memcpy(pendingHashes,hashes,sizeof hashes);pendingStarted=stamp;return false;
 }
 bool Session::poll(uint32_t stamp,Frame&out){
   if(stage==Stage::Idle||stage==Stage::Failed)return false;
-  io.serviceSerial();
+  io.serviceCan();
   // A new group first drains the OLD UART/fault state; it is cleared only by resetControl().
-  if(stage!=Stage::NeedQuiet&&!pendingQuiet&&io.fault())return fail(Error::Serial,io.fault(),current,out);
+  if(stage!=Stage::NeedQuiet&&!pendingQuiet&&io.fault())return fail(Error::Link,io.fault(),current,out);
   if(uint32_t(stamp-lastActivity)>HilConfig::IdleTimeoutMs)return fail(Error::Timeout,0,current,out);
   if(!pending){
     if((stage==Stage::UpArmed||stage==Stage::DownArmed)&&uint32_t(stamp-armedAt)>HilConfig::OperationTimeoutMs)
@@ -183,14 +188,14 @@ bool Session::poll(uint32_t stamp,Frame&out){
   }
   if(pendingQuiet){
     if(!io.quiescent(stamp))return false;
-    io.resetControl();if(io.fault())return fail(Error::Serial,io.fault(),NoStep,out);
+    io.resetControl();if(io.fault())return fail(Error::Link,io.fault(),NoStep,out);
     Cache*c=pending;pending=nullptr;pendingQuiet=false;stage=Stage::Ready;uint8_t ack[4]{};put32(ack,HilConfig::EpochUs);
     return response(*c,Message::Quiesced,ack,4,out);
   }
   Evidence e;bool complete=false;
-  if(!io.verifyReceive(pendingAction,pendingMask,pendingHashes,complete,e))return fail(Error::Serial,uint16_t(e.fault),current,out);
+  if(!io.verifyReceive(pendingAction,pendingMask,pendingHashes,complete,e))return fail(Error::Link,uint16_t(e.fault),current,out);
   if(!complete)return false;
-  if(e.fault!=SerialFault::None||e.rxMask!=pendingMask)return fail(Error::Serial,uint16_t(SerialFault::Evidence),current,out);
+  if(e.fault!=LinkFault::None||e.rxMask!=pendingMask)return fail(Error::Link,uint16_t(LinkFault::Evidence),current,out);
   Cache*c=pending;pending=nullptr;stage=pendingAction==Action::VerifyUp?Stage::UpVerified:Stage::DownVerified;
   uint8_t ack[36]{};encodeEvidence(ack,pendingAction,e);return response(*c,Message::PhaseAck,ack,36,out);
 }

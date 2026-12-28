@@ -45,31 +45,22 @@ def fingerprint(body):
     return result
 
 
-def phase_reply(board, request):
+def phase_reply(board, request, count):
     action, mask = request[:2]
-    reply_buf = bytearray(36)
-    reply_buf[0] = action
-    if action == TX_UP:
-        side = board % 2
-        reply_buf[1] = reply_buf[2] = 1 << side
-        struct.pack_into("<I", reply_buf, 8 + 4 * side, 310 + board)
-        struct.pack_into("<H", reply_buf, 24 + 2 * side, 42)
-    elif action == TX_DOWN:
-        mask = 3 if board==1 else 1 << (board%2)
-        reply_buf[1] = reply_buf[2] = mask
-        for side in range(2):
-            if mask & (1 << side):
-                struct.pack_into("<I",reply_buf,8+4*side,400+2*(board-1)+side+1)
-                struct.pack_into("<H",reply_buf,24+2*side,48)
+    reply = bytearray(36)
+    reply[0] = action
+    if action in (TX_UP, TX_DOWN):
+        mask = 1 << (board - 2) if action == TX_UP else (1 << (count - 1)) - 1
+        reply[1] = reply[2] = mask
+        for i in range(6):
+            if mask & (1 << i):
+                struct.pack_into("<I", reply, 8 + i*4, (310 if action == TX_UP else 400) + i)
     elif action in (VERIFY_UP, VERIFY_DOWN):
-        reply_buf[3] = mask
-        reply_buf[16:24] = request[4:12]
-        for side in range(2):
-            if mask & (1 << side):
-                length = 42 if action == VERIFY_UP else 48
-                struct.pack_into("<H", reply_buf, 28 + 2 * side, length)
-                struct.pack_into("<H", reply_buf, 32 + 2 * side, length)
-    return reply_buf
+        reply[3] = mask
+        reply[8:32] = request[4:28]
+    if mask:
+        struct.pack_into("<H", reply, 6, 24 if action in (TX_UP, VERIFY_UP) else 32)
+    return reply
 
 
 def pwm(board, step):
@@ -97,7 +88,7 @@ def reply(board, message, step, payload, mode="preset", count=3):
     if message == HELLO:
         limits = (1000,) * 5 + (2000,) * 5 + (1500,) * 5 + (0,)
         return HELLO_ACK, struct.pack(
-            "<8I16H", 2000, 0x43460003, 10000, count, 0, 0x26102804, 3, board, *limits
+            "<8I16H", 2000, 0x43460004, 10000, count, 0, 0x26102804, 3, board, *limits
         )
     if message == QUIESCE:
         return QUIESCED, struct.pack("<I", 10000)
@@ -106,7 +97,7 @@ def reply(board, message, step, payload, mode="preset", count=3):
             raise ValueError("missing virtual PWM permit")
         return PREPARED, struct.pack("<I", fingerprint(payload))
     if message == PHASE:
-        return PHASE_ACK, phase_reply(board, payload)
+        return PHASE_ACK, phase_reply(board, payload, count)
     if message == RUN:
         values = pwm(board, step) if mode == "preset" else [1500, 1500, 1500, flexible_trim_pwm(count), 1500]
         if mode == "pulse" and step < 4:
@@ -162,7 +153,7 @@ def main():
                     raise ValueError(f"unexpected PC endpoint {sender}")
                 message, sid, step, payload = decode(raw, board)
 
-                if message==HELLO and struct.unpack("<4I",payload)!=(2000,0x43460003,10000,cfg.count):
+                if message==HELLO and struct.unpack("<4I",payload)!=(2000,0x43460004,10000,cfg.count):
                     raise ValueError("HELLO contract/count mismatch")
                 if message == PREPARE and board == 1:
                     if step in (0, 249, 500, 1250, 2499):

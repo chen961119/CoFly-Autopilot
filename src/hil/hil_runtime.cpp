@@ -4,7 +4,7 @@
 #include "hil/hil_adapter.h"
 #include "hil/hil_clock.h"
 #include "hil/hil_output.h"
-#include "hil/hil_serial_hooks.h"
+#include "hil/hil_can_phase.h"
 #include "config/aircraft_config.h"
 #include "tasks/flight_tasks.h"
 #include "control/control_pipeline.h"
@@ -33,7 +33,7 @@ bool serviceLinks(uint8_t operation) {
   AircraftPeerState peers;
   const uint8_t sides = serviceFlightLinks(operation, peers);
   if (sides) publishPeerSamples(sides, peers);
-  return serialLastFault() == SerialFault::None;
+  return linkFault() == LinkFault::None;
 }
 } // namespace
 

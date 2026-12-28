@@ -1,6 +1,6 @@
 /* 中文导读：CoFly 多机实时锁步 HIL 协议 S-Function（升级版）。
- * 基于 Aircraft261118_1802 的 aircraft3_single_sfun.c 演化，100% 保持 CoFly V2 协议、
- * Schema 0x43460003、三机 9 轮锁步顺序、UART 证据核验与虚拟 PWM 许可。
+ * 基于 Aircraft261118_1802 的 aircraft3_single_sfun.c 演化，沿用 CoFly V2 的 UDP 帧结构、
+ * Schema 0x43460004、CAN FD 逐机锁步与帧摘要核验、虚拟 PWM 许可。
  *
  * 相比原版的三项核心升级：
  * 1) 新增第 4 输入端口（C 索引 3，double[8]）：实时接收每拍 8 路归一化遥控/外环制导指令 [-1, 1]，
@@ -91,8 +91,8 @@ typedef struct {
     Round plan[MAX_ROUNDS + 3];
     uint8_t up_mask[MAX_NODES];
     uint8_t down_mask[MAX_NODES];
-    uint32_t up_hash[MAX_NODES][2];
-    uint32_t down_hash[MAX_NODES][2];
+    uint32_t up_hash[MAX_NODES][6];
+    uint32_t down_hash[MAX_NODES][6];
     int failure_step;
     int failure_phase;
     char failure[160];
@@ -148,44 +148,38 @@ static void slide_window(Bench *b) {
     b->window_start+=(int)keep;
 }
 
-// Zero-based wire indices. B/D/F and C/E/G form two independent branches.
-static unsigned parent_of(unsigned i) { return i <= 2 ? 0 : i - 2; }
-static unsigned side_of(unsigned i) { return (i - 1) % 2; }
+// All slaves broadcast one state. Every other node verifies that same frame.
+// A then sends one command per slave. Mask bits 0..5 refer to B..G.
 static void make_plan(Bench *b, unsigned count) {
-    const uint8_t all = (uint8_t)((1u << count) - 1);
-    uint8_t layer[4] = {1}, parents[4] = {0};
-    int depth = count / 2, next = 0;
+    const uint8_t all = (uint8_t)((1u << count) - 1), slaves = all & ~1u;
+    int next = 0;
     b->count = count;
-    for (unsigned i=1; i<count; ++i) {
-        unsigned d=(i+1)/2;
-        layer[d] |= 1u << i;
-        parents[d] |= 1u << parent_of(i);
-    }
     b->plan[next++] = (Round){HELLO,HELLO_ACK,all,{0},"HELLO"};
     b->plan[next++] = (Round){QUIESCE,QUIESCED,all,{0},"QUIESCE"};
     b->plan[next++] = (Round){PREPARE,PREPARED,all,{0},"PREPARE"};
-    // Finish receiving from children before an intermediate board transmits.
-    for (int d=depth; d>0; --d) {
+    if (slaves) {
         Round *arm=&b->plan[next++], *tx=&b->plan[next++], *verify=&b->plan[next++];
-        *arm=(Round){PHASE,PHASE_ACK,parents[d],{0},"ARM_UP"};
-        *tx=(Round){PHASE,PHASE_ACK,layer[d],{0},"TX_UP"};
-        *verify=(Round){PHASE,PHASE_ACK,parents[d]|layer[d],{0},"VERIFY_UP_ARM_DOWN"};
+        *arm=(Round){PHASE,PHASE_ACK,all,{0},"ARM_UP"};
+        *tx=(Round){PHASE,PHASE_ACK,slaves,{0},"TX_UP"};
+        *verify=(Round){PHASE,PHASE_ACK,all,{0},"VERIFY_UP"};
         for (unsigned i=0;i<count;++i) {
-            if (parents[d] & (1u<<i)) { arm->actions[i]=ARM_UP; verify->actions[i]=VERIFY_UP; }
-            if (layer[d] & (1u<<i)) { tx->actions[i]=TX_UP; verify->actions[i]=ARM_DOWN; }
+            arm->actions[i]=ARM_UP;
+            if (i) tx->actions[i]=TX_UP;
+            verify->actions[i]=VERIFY_UP;
         }
     }
     b->plan[next++]=(Round){RUN,RESULT,1,{0},"RUN_A"};
-    for (int d=1; d<=depth; ++d) {
-        Round *tx=&b->plan[next++], *verify=&b->plan[next++];
-        *tx=(Round){PHASE,PHASE_ACK,parents[d],{0},"TX_DOWN"};
-        *verify=(Round){PHASE,PHASE_ACK,layer[d],{0},count==3?"VERIFY_DOWN_BC":"VERIFY_DOWN"};
-        for (unsigned i=0;i<count;++i) {
-            if (parents[d] & (1u<<i)) tx->actions[i]=TX_DOWN;
-            if (layer[d] & (1u<<i)) verify->actions[i]=VERIFY_DOWN;
+    if (slaves) {
+        Round *arm=&b->plan[next++], *tx=&b->plan[next++], *verify=&b->plan[next++];
+        *arm=(Round){PHASE,PHASE_ACK,slaves,{0},"ARM_DOWN"};
+        *tx=(Round){PHASE,PHASE_ACK,1,{TX_DOWN},"TX_DOWN"};
+        *verify=(Round){PHASE,PHASE_ACK,slaves,{0},"VERIFY_DOWN"};
+        for (unsigned i=1;i<count;++i) {
+            arm->actions[i]=ARM_DOWN;
+            verify->actions[i]=VERIFY_DOWN;
         }
+        b->plan[next++]=(Round){RUN,RESULT,slaves,{0},"RUN_SLAVES"};
     }
-    if (depth) b->plan[next++]=(Round){RUN,RESULT,all-1,{0},count==3?"RUN_BC":"RUN_SLAVES"};
     b->plan[next++]=(Round){COMMIT,COMMITTED,all,{0},"COMMIT"};
     b->rounds=next-FIRST_ROUND;
     b->abort_phase=next;
@@ -254,7 +248,7 @@ static unsigned frame_size(const Bench *b, uint8_t type) {
 
 /* 中文导读：封装单帧协议报文并附加 CRC-16。PREPARE 节点 A 携带 8 路实时遥控指令及虚拟 PWM 许可标志。 */
 static unsigned seal(const Bench *b, uint8_t *buf, uint8_t type, unsigned node, uint32_t step,
-                     uint8_t action, uint8_t mask, const uint32_t hashes[2], double *crc_ms) {
+                     uint8_t action, uint8_t mask, const uint32_t hashes[6], double *crc_ms) {
     size_t n = build_body(buf, type, (uint8_t)(node + 1), b->session, step, action, mask, hashes, b->count);
     if (type==TUNE) memcpy(buf+17,b->live.record,64);
     if (type==COMMIT && usb_exchange(b)) {
@@ -339,7 +333,7 @@ static void prepare_round(Bench *b) {
     for (unsigned node = 0; node < b->count; node++) {
         if (!(r->nodes & (1u << node))) continue;
         uint8_t mask = 0;
-        uint32_t hashes[2] = {0, 0};
+        uint32_t hashes[6] = {0, 0};
         if (r->actions[node] == VERIFY_UP) {
             mask = b->up_mask[node];
             memcpy(hashes, b->up_hash[node], sizeof(hashes));
@@ -453,24 +447,13 @@ static void plant_commands(const Bench *b, double *out, const uint16_t *raw) {
     }
 }
 
-static int tx_ok(const uint8_t *p, uint8_t allowed, uint16_t bytes) {
-    if (p[1] != allowed || (p[2] & ~allowed)) return 0;
-    for (unsigned side = 0; side < 2; side++) {
-        int sent = (p[2] & (1u << side)) != 0;
-        if (read16(p + 24 + 2 * side) != (sent ? bytes : 0) || (!sent && read32(p + 8 + 4 * side))) return 0;
-    }
-    return 1;
-}
-
-static int rx_ok(const uint8_t *p, uint8_t mask, const uint32_t h[2], uint16_t bytes) {
-    if (p[3] != mask) return 0;
-    for (unsigned i = 0; i < 2; i++) {
-        int wanted = (mask & (1u << i)) != 0;
-        if (read32(p + 16 + 4 * i) != (wanted ? h[i] : 0) ||
-            read16(p + 28 + 2 * i) != (wanted ? bytes : 0) ||
-            read16(p + 32 + 2 * i) != (wanted ? bytes : 0)) {
-            return 0;
-        }
+static int evidence_ok(const uint8_t *p, uint8_t mask, const uint32_t *expected) {
+    const unsigned length = (p[0]==TX_UP || p[0]==VERIFY_UP) ? 24 : 32;
+    if (read16(p+6) != (mask ? length : 0) || read32(p+32)) return 0;
+    for (unsigned i=0;i<6;++i) {
+        uint32_t value = read32(p+8+4*i);
+        if (!(mask & (1u<<i)) && value) return 0;
+        if (expected && expected[i]!=value) return 0;
     }
     return 1;
 }
@@ -496,32 +479,34 @@ static int content_ok(Bench *b, const Round *r) {
                 if (read32(p) != (node == 0 ? b->prepare_hash : fnv(b->tx[node] + 17, 64))) return 0;
                 break;
             case PHASE:
-                if (read16(p + 4) || read16(p + 6)) return 0;
+                if (p[0]!=r->actions[node] || read16(p+4)) return 0;
                 switch (r->actions[node]) {
                     case TX_UP: {
-                        unsigned parent=parent_of(node), side=side_of(node);
-                        if (!tx_ok(p, 1u<<side, 42)) return 0;
-                        b->up_mask[parent] |= p[2];
-                        b->up_hash[parent][side] = read32(p+8+4*side);
-                        break;
-                    }
-                    case VERIFY_UP:
-                        if (!rx_ok(p,b->up_mask[node],b->up_hash[node],42)) return 0;
-                        break;
-                    case TX_DOWN: {
-                        uint8_t allowed=node ? (1u<<side_of(node)) : 3;
-                        if (!tx_ok(p,allowed,48)) return 0;
-                        for(unsigned child=1;child<b->count;++child) {
-                            if(parent_of(child)!=node) continue;
-                            unsigned side=side_of(child);
-                            b->down_mask[child]=p[2] & (1u<<side);
-                            b->down_hash[child][side]=read32(p+8+4*side);
+                        unsigned slot=node-1;
+                        if (p[1]!=(1u<<slot) || p[2]!=p[1] || p[3] || !evidence_ok(p,p[2],NULL)) return 0;
+                        for (unsigned dst=0;dst<b->count;++dst) if (dst!=node) {
+                            b->up_mask[dst] |= p[2];
+                            b->up_hash[dst][slot] = read32(p+8+4*slot);
                         }
                         break;
                     }
-                    case VERIFY_DOWN:
-                        if (!rx_ok(p,b->down_mask[node],b->down_hash[node],48)) return 0;
+                    case TX_DOWN: {
+                        uint8_t all=(1u<<(b->count-1))-1;
+                        if (p[1]!=all || (p[2] && p[2]!=all) || p[3] || !evidence_ok(p,p[2],NULL)) return 0;
+                        for (unsigned i=1;i<b->count;++i) {
+                            b->down_mask[i]=p[2] & (1u<<(i-1));
+                            b->down_hash[i][i-1]=read32(p+8+4*(i-1));
+                        }
                         break;
+                    }
+                    case VERIFY_UP:
+                        if (p[1] || p[2] || p[3]!=b->up_mask[node] || !evidence_ok(p,p[3],b->up_hash[node])) return 0;
+                        break;
+                    case VERIFY_DOWN:
+                        if (p[1] || p[2] || p[3]!=b->down_mask[node] || !evidence_ok(p,p[3],b->down_hash[node])) return 0;
+                        break;
+                    default:
+                        if (p[1] || p[2] || p[3] || !evidence_ok(p,0,NULL)) return 0;
                 }
                 break;
             case COMMIT: {
@@ -581,7 +566,7 @@ static void finish_round(Bench *b, double final_rx, double final_crc) {
 
     Stamp start = clock_now();
     if (!content_ok(b, r)) {
-        failed(b, "Reply content, UART evidence or virtual PWM contract failed.");
+        failed(b, "Reply content, CAN evidence or virtual PWM contract failed.");
         return;
     }
     if (timed && b->record_raw) {
@@ -614,7 +599,7 @@ static void finish_round(Bench *b, double final_rx, double final_crc) {
             b->log_rows++;
         }
         b->mask_log[(size_t)tick * 2 + 0] = b->up_mask[0];
-        b->mask_log[(size_t)tick * 2 + 1] = b->down_mask[1] | b->down_mask[2];
+        for (unsigned i=1;i<b->count;++i) b->mask_log[(size_t)tick * 2 + 1] |= b->down_mask[i];
         b->step++;
         b->phase = (b->continuous || b->step < b->target) ? FIRST_ROUND : b->abort_phase;
     } else {
@@ -1052,7 +1037,7 @@ static mxArray *make_log(const Bench *b) {
         "Session", "Completed", "TargetSteps", "PlantSteps", "RecordRawPackets",
         "Aborted", "Rejected", "Duplicates", "Failure", "FailingStep", "FailingPhase",
         "SetupAbortMs", "PhaseNames", "TickMs", "TickAt", "PhaseMs", "PhaseAttempts",
-        "UartMasks", "PwmUs", "RadioCmd", "PlantMs", "ClosedLoopMs",
+        "CanMasks", "PwmUs", "RadioCmd", "PlantMs", "ClosedLoopMs",
         "ReceiverUs", "FlightLogPackets", "FlightLog", "FlightLogColumns", "FlightLogInteger",
         "Timing", "TxRaw", "RxRaw", "RxLengths", "LastPreparedWire", "VirtualParamMask", "FirstRecordedStep", "StreamError"
     };
@@ -1126,7 +1111,7 @@ static mxArray *make_log(const Bench *b) {
     }
     mxSetField(log, 0, "PhaseMs", phase);
     mxSetField(log, 0, "PhaseAttempts", tries);
-    mxSetField(log, 0, "UartMasks", masks);
+    mxSetField(log, 0, "CanMasks", masks);
 
     mxArray *labels = mxCreateCellMatrix(1, b->rounds);
     for (int p = 0; p < b->rounds; p++) {

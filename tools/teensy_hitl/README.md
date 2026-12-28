@@ -1,5 +1,7 @@
 # CoFly HITL
 
+机间链路统一为 [CAN FD](../../src/links/README.md)。HIL 使用实板 CAN3，SIL 使用内存 CAN 邮箱。切换到此版本时，主机锁步 MEX、SIL DLL 和参与 HIL 的固件须同步更新。多机每步核验各从机的广播，A 计算后逐机发送指令，从机在核验后执行本机控制。每个掩码位依次对应 B～G。
+
 [buildHIL](buildHIL.m) 编译主机代码并按机数生成模型。[initHIL](initHIL.m) 设置仿真参数并打开模型。运行 [本机 SIL 闭环](#本机-sil-闭环) 时选择 `TargetEndpoint='sil'`、`Plant='flexible'`，并导入[三机空速闭环参数副本](plants/flexible/params/)。机数由主代码的 `COFLY_AIRCRAFT_COUNT` 决定，改变机数时请同步检查 [虚拟参数导入](#虚拟参数导入)。
 
 | 用途 | 章节 |
@@ -37,9 +39,9 @@ initHIL
 
 ## 板上 HIL 和本机 SIL 的控制任务
 
-实飞与 HIL 使用同一个 [FreeRTOS 入口](../../src/tasks/freertos.cpp)。HIL 在板上创建实际控制线程，由会话任务在协议允许的阶段唤醒，PC 暂停时控制器不继续积分。SIL 在本机同步调用同一组任务处理函数。两者使用相同的串口帧校验、虚拟锁定与 PWM 返回协议。HIL 不初始化舵机或驱动 FlexPWM。各模式的时钟、输入与任务差异见[运行架构](../../docs/architecture.md#实飞hil-与-sil-的共用范围)。
+实飞与 HIL 使用同一个 [FreeRTOS 入口](../../src/tasks/freertos.cpp)。HIL 在板上创建实际控制线程，由会话任务在协议允许的阶段唤醒，PC 暂停时控制器不继续积分。SIL 在本机同步调用同一组任务处理函数。两者使用相同的 CAN FD 帧校验、虚拟锁定与 PWM 返回协议。HIL 不初始化舵机或驱动 FlexPWM。各模式的时钟、输入与任务差异见[运行架构](../../docs/architecture.md#实飞hil-与-sil-的共用范围)。
 
-完成本机 SIL 构建后，可在仓库根目录执行 `python tools/testing/rtos_replay/sil_lockstep.py`。该测试加载当前机数的 DLL，建立内存串口并运行两轮会话，检查上行 34 字节状态帧、下行 40 字节命令帧、重复请求、虚拟锁定和逐步 PWM 一致性。它不依赖实板或 Simulink 模型。
+完成本机 SIL 构建后，可在仓库根目录执行 `python tools/testing/rtos_replay/sil_lockstep.py`。该测试加载当前机数的 DLL，建立虚拟 CAN 总线并运行两轮会话，检查24 字节状态帧、32 字节指令帧、重复请求、虚拟锁定和逐步 PWM 一致性。它不依赖实板或 Simulink 模型。
 
 ## 本机 SIL 闭环
 
@@ -53,9 +55,9 @@ initHIL
 
 [本机编译脚本](host/sil/build.py) 直接编译 [姿态控制](../../src/control)、[空速控制](../../src/airspeed)、[混控](../../src/mixer)、[机间通信](../../src/links) 及 [HIL 会话](../../src/hil) 等源码。更新控制律、默认参数或机数后重新运行 `buildHIL`。主机编译使用 64 位 Python 和 MATLAB 的 C++17 编译器，不生成 Teensy 固件。
 
-每次 Run，[Python 服务](host/sil/sil_boards.py) 按机号加载独立的 [C++ 实例](host/sil/node.cpp)，连接左右相邻的内存串口。各机独立保存参数、积分器和滤波历史。每拍由 [hil_runtime.cpp](../../src/hil/hil_runtime.cpp) 按 2 ms 逻辑步长调用实飞的快照发布、控制和混控函数。状态帧按新 IMU 发布，命令帧按混控结果或新收到的上级命令发送。停止后进程退出。READY 行所示目录的 `sil.json` 记录每机实际计算次数 `cycles`、提交应答数、参数应答数及错误。
+每次 Run，[Python 服务](host/sil/sil_boards.py) 按机号加载独立的 [C++ 实例](host/sil/node.cpp)，接入同一条虚拟 CAN 总线。各机独立保存参数、积分器和滤波历史。每拍由 [hil_runtime.cpp](../../src/hil/hil_runtime.cpp) 按 2 ms 逻辑步长调用实飞的快照发布、控制和混控函数。状态帧按新 IMU 发布，A 按混控结果逐机发送指令。停止后进程退出。READY 行所示目录的 `sil.json` 记录每机实际计算次数 `cycles`、提交应答数、参数应答数及错误。
 
-SIL 不接触实板、SD 卡、EEPROM 或真实舵机，不能验证 Teensy 执行时间、串口电气特性或网线丢包。PC 和 Teensy 的浮点结果也可能有差异。判断跟踪效果请查看各机滚转、指令和 PWM。完成拍数只说明会话正常推进。
+SIL 不接触实板、SD 卡、EEPROM 或真实舵机，不能验证 Teensy 执行时间、CAN 电气特性或网线丢包。PC 和 Teensy 的浮点结果也可能有差异。判断跟踪效果请查看各机滚转、指令和 PWM。完成拍数只说明会话正常推进。
 
 ### 常见问题
 
@@ -249,8 +251,8 @@ sequenceDiagram
 ### 从初始化到动力学推进
 
 1. host/initialization/coflyRtInitWorkspace.m 配平并设置端点，host/interfaces/coflyRtConfig.m 保留 bench 配置。点击 Run，模型回调按所选本机模式启动 SIL 或 mock。独立 mock 回归由 scripts/run.py 管理。
-2. scripts/buildHILModels.m 连接模型。host/protocol/runtime/cofly_rt_lockstep_sfun.c 处理 V2 握手和锁步。主机与板端均检查 Schema `0x43460003`。台架的每块板都要更新到同一版本的 HIL 固件。HELLO_ACK 载荷仍为 64 字节，按零基偏移计，16..19 为保留位，20..23 为固件版本号。主机不比较这两个字段的值，整帧 CRC 仍覆盖它们。机数、机号、步长、就绪状态、PWM 范围、PREPARE 摘要和 UART 收发校验保持生效。
-3. [src/hil/hil_session.cpp](../../src/hil/hil_session.cpp) 管理 bench 和 SIL 会话。hil_adapter.cpp 注入状态，hil_output.cpp 调用共享控制周期和虚拟限幅。SIL 通过内存队列交换实际机间帧，mock 仅模拟收发证据。UART 角量以 rad 或 rad/s 乘 1000，控制量乘 4096。
+2. scripts/buildHILModels.m 连接模型。host/protocol/runtime/cofly_rt_lockstep_sfun.c 处理 V2 握手和锁步。主机与板端均检查 Schema `0x43460004`。台架的每块板都要更新到同一版本的 HIL 固件。HELLO_ACK 载荷仍为 64 字节，按零基偏移计，16..19 为保留位，20..23 为固件版本号。主机不比较这两个字段的值，整帧 CRC 仍覆盖它们。机数、机号、步长、就绪状态、PWM 范围、PREPARE 摘要和 CAN 收发校验保持生效。
+3. [src/hil/hil_session.cpp](../../src/hil/hil_session.cpp) 管理 bench 和 SIL 会话。hil_adapter.cpp 注入状态，hil_output.cpp 调用共享控制周期和虚拟限幅。SIL 通过内存队列交换实际机间帧，mock 仅模拟收发证据。CAN 直接传输 float32，角量使用 rad 或 rad/s。
 4. [Surface_angles](#舵面角度与-pwm) 按归一化指令生成舵角和油门。plants/multibody/plant/trim/aircraft3HilState.m 生成每机 7 个量。plants/multibody/cpp 是原 8DOF、16 状态的 ode4 动力学源码。aircraft3HilNominalPwm.m 仅用于三机 mock 默认行程离线回放。
 5. flexible 分支读 `build/models/n3/CoFly_flexible_3_RT.slx`、[Actuator.h](plants/flexible/Actuator.h) 和 [GeneralizedAlphaIterator.cpp](plants/flexible/Iterator/GeneralizedAlphaIterator.cpp)。三板中立值按柔性对象配平解释。切换对象时修改 `initHIL.m` 的 `hilCfg.Plant`。常规回环不依赖原 Tony 目录或旧交付包。
 

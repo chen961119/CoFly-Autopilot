@@ -19,4 +19,4 @@ void resetControlPipeline();
 // Radio and parameter changes only update the intent. Both modes run on an IMU snapshot.
 void updateFlightModeManager(bool newValidFrame = true);
 uint32_t publishImuWork(uint32_t readCycles, uint32_t sampleUs);
-void publishPeerSamples(uint8_t sides, const AircraftPeerState &peers);
+void publishPeerSamples(uint8_t sides, const AircraftPeerState &peers, uint8_t ready = LinkSide::Both);

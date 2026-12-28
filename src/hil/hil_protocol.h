@@ -19,7 +19,7 @@ constexpr uint32_t UsbTuning=1u<<26;
 constexpr size_t ParamChunkBytes=124, MaxParamBytes=16384;
 enum class Action:uint8_t { ArmUp=1, TxUp=2, VerifyUp=3, ArmDown=4, TxDown=5, VerifyDown=6 };
 enum class Error:uint16_t { None=0, Header=1, Contract=2, Session=3, Order=4,
-  Conflict=5, Input=6, Serial=7, Control=8, Timeout=9, Busy=10, CacheFull=11, Profile=12 };
+  Conflict=5, Input=6, Link=7, Control=8, Timeout=9, Busy=10, CacheFull=11, Profile=12 };
 struct Frame { uint8_t bytes[MaxFrame]{}; uint16_t length=0; };
 struct Decoded { Message type{}; uint8_t source=0,destination=0;
   uint32_t session=0,step=0; const uint8_t *payload=nullptr; uint16_t length=0; };

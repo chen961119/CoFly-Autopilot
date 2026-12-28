@@ -14,14 +14,14 @@ enum { USB_TUNING=1u<<26, USB_RECORD=64, USB_CONTROL=4 };
 enum { ARM_UP=1, TX_UP, VERIFY_UP, ARM_DOWN, TX_DOWN, VERIFY_DOWN };
 enum { MAX_FRAME=147, RX_CAPACITY=1025, MAX_WIRE=83, VERSION=2 };
 #define NO_STEP UINT32_MAX
-#define SCHEMA UINT32_C(0x43460003)
+#define SCHEMA UINT32_C(0x43460004)
 
-static const uint8_t payload_sizes[]={0,16,64,64,4,16,36,0,12,8,0,0,0,4,0,0,128,64,64,68};
+static const uint8_t payload_sizes[]={0,16,64,64,4,28,36,0,12,8,0,0,0,4,0,0,128,64,64,68};
 /* 中文导读：按协议小端顺序从两个字节拼出 16 位值，避免对网络地址做未对齐的指针转换。 */
 static uint16_t read16(const uint8_t *p) {
     return (uint16_t)(p[0] | (uint16_t)p[1] << 8);
 }
-/* 中文导读：按协议小端顺序从四个字节拼出 32 位值，会话号、拍号和 UART 哈希均使用此函数。 */
+/* 中文导读：按协议小端顺序从四个字节拼出 32 位值，会话号、拍号和 CAN 帧摘要均使用此函数。 */
 static uint32_t read32(const uint8_t *p) {
     return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
@@ -55,7 +55,7 @@ static uint32_t fnv(const uint8_t *p,size_t n) {
 }
 /* 中文导读：构造固定帧头和类型相关载荷，并预留 CRC 字段。局部源 NodeId 为 0，目标用 A/B/C 的 NodeId 1/2/3。返回实际发送长度，发送缓冲区可能比帧更长。 */
 static size_t build_body(uint8_t *p,uint8_t type,uint8_t dst,uint32_t sid,uint32_t step,
-                         uint8_t action,uint8_t mask,const uint32_t hashes[2], unsigned count) {
+                         uint8_t action,uint8_t mask,const uint32_t hashes[6], unsigned count) {
     size_t n=payload_sizes[type];
     memset(p,0,n+19);
     p[0]=0xa5; p[1]=0x5a; p[2]=VERSION; p[3]=type; p[6]=dst;
@@ -69,7 +69,7 @@ static size_t build_body(uint8_t *p,uint8_t type,uint8_t dst,uint32_t sid,uint32
         write32(p+17+24,UINT32_C(0x41200000));
     } else if(type==PHASE) {
         p[17]=action; p[18]=mask;
-        write32(p+21,hashes[0]); write32(p+25,hashes[1]);
+        for(unsigned i=0;i<6;++i) write32(p+21+4*i,hashes[i]);
     }
     return n+19;
 }

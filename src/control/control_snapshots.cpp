@@ -181,7 +181,7 @@ uint32_t publishImuWork(uint32_t readCycles, uint32_t sampleUs) {
   return pendingWork;
 }
 
-void publishPeerSamples(uint8_t sides, const AircraftPeerState &peers) {
+void publishPeerSamples(uint8_t sides, const AircraftPeerState &peers, uint8_t ready) {
   if (aircraftIsSingle() || !(sides & LinkSide::Both)) return;
   SharedStateGuard guard;
   for (unsigned i = 0; i < CONTROL_AIRCRAFT_SLOTS; ++i) {
@@ -189,6 +189,8 @@ void publishPeerSamples(uint8_t sides, const AircraftPeerState &peers) {
     if (!(sides & side)) continue;
     std::memcpy(latest.sample.peers.attitude[i], peers.attitude[i], sizeof(peers.attitude[i]));
     latest.sample.peers.rollRate[i] = peers.rollRate[i];
+    latest.sample.peers.pitchRate[i] = peers.pitchRate[i];
+    latest.sample.peers.yawRate[i] = peers.yawRate[i];
   }
-  latest.sides |= sides & LinkSide::Both;
+  latest.sides |= sides & ready & LinkSide::Both;
 }

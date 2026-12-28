@@ -53,52 +53,6 @@ struct Sbus {
   }
 } sbus;
 
-struct Packet {
-  uint8_t bytes[CommandSize]{};
-};
-struct Link {
-  Protocol protocol = Protocol::Disabled;
-  Packet partial;
-  unsigned used = 0;
-  Packet latest;
-  uint32_t receivedMs = 0, receivedUs = 0, sequence = 0;
-  bool pending = false;
-  std::atomic<uint32_t> overwritten{0};
-
-  bool feed(uint8_t b, uint32_t ms, uint32_t us) {
-    if (protocol == Protocol::Disabled) return false;
-    const bool command = protocol == Protocol::Command;
-    const unsigned length = command ? CommandSize : StateSize;
-    const uint8_t tag = command ? 0x60 : 0x71;
-    auto *p = partial.bytes;
-    if (!used && b != 0x55) return false;
-    if (used == 1 && b != tag) {
-      used = b == 0x55 ? 1 : 0;
-      return false;
-    }
-    p[used++] = b;
-    if (used != length) return false;
-    uint8_t sum = 0;
-    for (unsigned i = 0; i < length-1; ++i) sum += p[i];
-    if (sum == b && (command ? p[2] <= 1 : p[2] == uint8_t(protocol == Protocol::LeftState))) {
-      used = 0;
-      receivedMs = ms;
-      receivedUs = us; // DMA event containing the frame tail.
-      if (pending) overwritten.fetch_add(1, std::memory_order_relaxed);
-      latest = partial;
-      ++sequence;
-      pending = true;
-      return true;
-    }
-    // A damaged frame can consume the start of the following valid one.
-    unsigned skip = 1;
-    while (skip < used && (p[skip] != 0x55 || (skip+1 < used && p[skip+1] != tag))) ++skip;
-    used -= skip;
-    std::memmove(p, p + skip, used);
-    return false;
-  }
-} links[2];
-
 struct Line {
   char text[ParameterChannel::capacity];
   uint32_t epoch;
@@ -175,11 +129,6 @@ uint32_t usbSerial = 0, usbConsumed = 0;
 FramedPort text[2] = {{lineStorage[0], true}, {lineStorage[1], false}};
 } // namespace
 
-void configureLinks(Protocol left, Protocol right) {
-  SharedStateGuard guard;
-  links[0].protocol = left;
-  links[1].protocol = right;
-}
 void enableNotifications() { enabled.store(true, std::memory_order_release); }
 
 ControlWindow::ControlWindow() {
@@ -195,9 +144,7 @@ ControlWindow::~ControlWindow() {
     deferred = 0;
   }
   if (ready & (1u << unsigned(Source::Radio))) notifyAfterControl(Source::Radio);
-  // One Links wake drains both sides.
-  if (ready & ((1u << unsigned(Source::Left)) | (1u << unsigned(Source::Right))))
-    notifyAfterControl(Source::Left);
+  if (ready & (1u << unsigned(Source::Can))) notifyAfterControl(Source::Can);
   if (ready & (1u << unsigned(Source::X6))) notifyAfterControl(Source::X6);
 }
 
@@ -211,7 +158,7 @@ void receivedFromISR(Source source) {
 }
 
 // Called only by the consumer. An IDLE event delimits a UART burst, not a
-// telemetry command. DMA progress alone must not cut a link frame in half.
+// telemetry command. DMA progress alone must not cut a line in half.
 unsigned consume(Source source, const uint8_t *bytes, unsigned size, uint32_t us, uint32_t ms,
                  bool idle, bool damaged) {
   if (source == Source::Radio) {
@@ -230,10 +177,6 @@ unsigned consume(Source source, const uint8_t *bytes, unsigned size, uint32_t us
     }
     return port.feedBytes(bytes, size, us, 0);
   }
-  auto &link = links[source == Source::Right];
-  if (!damaged)
-    for (unsigned i = 0; i < size; ++i) link.feed(bytes[i], ms, us);
-  if (idle || damaged) link.used = 0;
   return size;
 }
 
@@ -278,18 +221,6 @@ bool takeRadio(uint8_t *frame, uint32_t &receivedUs) {
 }
 uint32_t radioFrames() { return sbus.frames.load(std::memory_order_relaxed); }
 uint32_t lostFrames() { return sbus.lost.load(); }
-bool takeLink(bool left, uint8_t *frame, unsigned size, uint32_t &receivedMs, uint32_t &sequence, uint32_t *receivedUs) {
-  UartRx::drain(left ? Source::Left : Source::Right);
-  auto &link = links[left ? 0 : 1];
-  if (!link.pending || size != (link.protocol == Protocol::Command ? CommandSize : StateSize))
-    return false;
-  std::memcpy(frame, link.latest.bytes, size);
-  receivedMs = link.receivedMs;
-  if (receivedUs) *receivedUs = link.receivedUs;
-  sequence = link.sequence;
-  link.pending = false;
-  return true;
-}
 bool hasLine(bool usb) { return text[usb].lines.available(); }
 bool takeLine(bool usb, char *dest, size_t &length, bool &overflow, uint32_t &epoch) {
   auto &queue = text[usb].lines;
@@ -303,11 +234,12 @@ bool takeLine(bool usb, char *dest, size_t &length, bool &overflow, uint32_t &ep
   return true;
 }
 uint32_t drops(Source source) {
+  if (source == Source::Can) return 0; // No UART ring.
   if (source == Source::Usb) return text[1].lines.overruns.load() + usbDrops.load();
   const auto errors = UartRx::errors(source);
   if (source == Source::Radio) return errors;
   if (source == Source::X6) return text[0].lines.overruns.load() + errors;
-  return links[source == Source::Right].overwritten.load() + errors;
+  return errors;
 }
 
 extern "C" void coflyUsbSession(int connected) { usbSession(connected != 0); }

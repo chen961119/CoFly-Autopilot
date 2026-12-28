@@ -20,10 +20,10 @@ class Node:
         sock.bind((f'127.0.0.{board + 1}', 24551))
         self.lib = lib = ct.CDLL(str(ROOT / 'build/sil' / f'n{count}' / f'node_{board}.dll'))
         lib.sil_init.argtypes = [ct.c_int, ct.c_int]
-        lib.sil_port.argtypes = [ct.c_int]
-        lib.sil_port.restype = ct.c_void_p
-        lib.sil_link.argtypes = [ct.c_int, ct.c_void_p]
-        lib.sil_link.restype = None
+        lib.sil_can_endpoint.argtypes = []
+        lib.sil_can_endpoint.restype = ct.c_void_p
+        lib.sil_can_attach.argtypes = [ct.c_int, ct.c_void_p]
+        lib.sil_can_attach.restype = None
         lib.sil_exchange_v3.argtypes = [ct.c_char_p, ct.c_uint, ct.c_uint32, ct.c_void_p, ct.c_uint]
         lib.sil_cycles.argtypes = []
         lib.sil_cycles.restype = ct.c_uint32
@@ -61,12 +61,10 @@ def serve(count, ready_file, output):
             sock = resources.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
             node = nodes[board] = Node(board, count, sock)
             sel.register(sock, selectors.EVENT_READ, node)
-            if board > 1:
-                # A-B-D-F on the left, A-C-E-G on the right.
-                parent = nodes[max(1, board - 2)].lib
-                side = board % 2
-                parent.sil_link(side, node.lib.sil_port(1 - side))
-                node.lib.sil_link(1 - side, parent.sil_port(side))
+        for node in nodes.values():
+            for board, peer in nodes.items():
+                if peer is not node:
+                    node.lib.sil_can_attach(board, peer.lib.sil_can_endpoint())
         ready_file.write_text('READY', encoding='ascii')
         pending = set()
         last_rx = time.monotonic()

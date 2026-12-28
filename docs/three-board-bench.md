@@ -7,14 +7,14 @@
 ## 1. 台架接法与能力边界
 
 ```text
-B (ID 2) Serial5  <-->  Serial3 A (ID 1) Serial5  <-->  Serial3 C (ID 3)
+B (ID 2) CAN FD  <-->  A (ID 1) CAN FD  <-->  C (ID 3) CAN FD
 SBUS OUT           -->  5GTR1 / Serial1 RX (D0) A
 PC <--> X6 ground  ...  X6 air  <-->  Serial8 A
 PC <--> USB A  /  USB B  /  USB C
 ```
 
 - 三块板使用同一份 `teensy41` 发布版 HEX，`COFLY_AIRCRAFT_COUNT=3`。先单独辨认并贴 A/B/C 标签，核对 EEPROM 的 `aircraft_id` 分别为 1/2/3。0 表示未配置。改身份需锁定、确认保存、重启并核对活动身份。单板测试也保留三机构型。`teensy41_debug` 会等待调试器，不用于本轮基线。
-- 上图两条机间线均为 921600、8N1，连接时按插座针序核对 TX 对 RX、RX 对 TX、GND 对 GND。不要接 Serial6。见[机间接口](../src/links/README.md)和[硬件映射](../src/config/serial_config.h)。接收机只接 A，参见 [5GTR1 针序及供电](firmware-guide.md#usb-供电时接入-sbus)。数传按项目 X6 透明串口预设 115200、8N1、无流控，USB 按项目预设 921600。若模块不同，先核实其实际串口和供电规格。见[X6 接入](x6-radio.md)。
+- 机间使用 U17/U18 共总线。按[机间接口](../src/links/README.md)核对接线、各板供电和总线两端终端。
 - **动力隔离**。本轮只接飞控和必要外设。拆桨，断开电调、电机及舵机动力，三板各自确认 `locked=1`。锁定输出可能是 1500 µs，不能当作停转保证。接线、换线、插拔卡先断电。检查线束是否还连了 5 V，未核清底板供电及隔离前不并接多路电源。Teensy 4.1 默认 VIN 和 VUSB 相连，数字口不耐 5 V。参见 [PJRC 供电及 I/O 规格](https://www.pjrc.com/store/teensy41.html)与 [PX4 台架拆桨提示](https://docs.px4.io/v1.17/en/config/actuators)。
 - 只有一张卡时先备份并给 A 使用，B/C 通过 USB 采集。若各机要分别测日志，关机后使用各自备份的测试卡内容轮换，防止把 A 的 SD 参数带到 B/C。每次都核对加载状态。没有独立供电或多根 USB 数据线时，先逐板测，三机同时供电且接线已核实后可只记录 A。此时只能直接证明 A 端情况，B/C 实收和跨板比对留待补测。
 - 每个 COM 口同一时间只由地面站或一个记录器打开。建议地面站做人工配置，关闭其自动扫描并释放串口后由脚本记录。也可 A 的 USB 给记录器、数传给地面站。不要同时让两端改参数。

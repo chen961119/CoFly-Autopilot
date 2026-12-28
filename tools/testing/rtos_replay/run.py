@@ -1,4 +1,4 @@
-"""Build and replay the production controllers and UART parsers without hardware."""
+"""Build and replay the production controllers and CAN FD links without hardware."""
 import os
 from pathlib import Path
 import re
@@ -85,19 +85,19 @@ files = [here / "replay.cpp", *rx_sources, src / "config/aircraft_config.cpp",
          src / "radio/radio_comm.cpp", root / "lib/SBUS/SBUS.cpp",
          src / "imu/filters.cpp", src / "parameters/control_parameters.cpp"]
 files.extend(sorted((src / "control").rglob("*.cpp")))
-files.extend([src / "tasks/control_task.cpp", src / "tasks/airspeed_task.cpp",
+files.extend([src / "tasks/links_task.cpp", src / "tasks/control_task.cpp", src / "tasks/airspeed_task.cpp",
               src / "flight_mode_manager/control_modes.cpp"])
 for folder in ("airspeed", "mixer", "links"):
     files.extend(sorted((src / folder).glob("*.cpp")))
 for count in (map(int, sys.argv[1:]) if sys.argv[1:] else (1, 3, 5, 7)):
     exe = work / f"replay-{count}.exe"
-    subprocess.run([compiler, "-std=c++17", "-O3", "-ffast-math",
-                    f"-DCOFLY_AIRCRAFT_COUNT={count}", "-I", here / "stubs",
-                    "-DARDUINO=10819", "-D__IMXRT1062__", "-I", root / "lib/SBUS",
-                    "-I", src, *files, "-o", exe], check=True)
+    command = [compiler, "-std=c++17", "-O3", "-ffast-math",
+               f"-DCOFLY_AIRCRAFT_COUNT={count}", "-I", here / "stubs",
+               "-DARDUINO=10819", "-D__IMXRT1062__", "-I", root / "lib/SBUS",
+               "-I", src, *files]
+    subprocess.run([*command, here / "can_fd.cpp", "-o", exe], check=True)
+    subprocess.run([exe], check=True)
     subprocess.run([exe, "master"], check=True)
     if count > 1:
         for role in ("left", "right"):
             subprocess.run([exe, role], check=True)
-            if count == 7:
-                subprocess.run([exe, role, "startup"], check=True)

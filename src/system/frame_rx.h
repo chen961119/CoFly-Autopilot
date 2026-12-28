@@ -5,11 +5,9 @@
 
 #if !COFLY_BUILD_HIL
 namespace FrameRx {
-enum class Source : uint8_t { Radio, Left, Right, X6, Usb };
-enum class Protocol : uint8_t { Disabled, Command, LeftState, RightState };
-constexpr unsigned CommandSize = 48, StateSize = 42, SbusSize = 25;
+enum class Source : uint8_t { Radio, X6, Usb, Can };
+constexpr unsigned SbusSize = 25;
 
-void configureLinks(Protocol left, Protocol right);
 void enableNotifications();
 void notifyFromISR(Source source);
 void notifyAfterControl(Source source);
@@ -33,7 +31,6 @@ uint32_t usbGeneration();
 bool takeRadio(uint8_t *frame, uint32_t &receivedUs);
 uint32_t radioFrames();
 uint32_t lostFrames();
-bool takeLink(bool left, uint8_t *frame, unsigned size, uint32_t &receivedMs, uint32_t &sequence, uint32_t *receivedUs = nullptr);
 // USB 的完整行保留接收时的会话号，用于隔离回复。半行不会跨会话拼接。
 bool takeLine(bool usb, char *dest, size_t &length, bool &overflow, uint32_t &epoch);
 bool hasLine(bool usb);

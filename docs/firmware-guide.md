@@ -92,15 +92,14 @@ SW1（BTN4）用于 IMU 标定。HAPS50-CAN 接 U20 第 16 脚 D41，D31 留给 
 
 在 [serial_config.h](../src/config/serial_config.h) 开头按注释分别选择底板按键和 SBUS 接口。两组各启用一行，修改后重新编译并烧录。默认选用 HAPS50-CAN 和 5GTR1。
 
-| 宏 | 硬件串口 | 用途 |
+| 配置 | 硬件接口 | 用途 |
 | --- | --- | --- |
 | `USBSerial` | `Serial` | 地面站、参数与调试 |
-| `LeftLinkSerial` | `Serial3` | 左侧邻机，921600 baud；A/左翼为下级，右翼为上级 |
-| `RightLinkSerial` | `Serial5` | 右侧邻机，921600 baud；A/右翼为下级，左翼为上级 |
+| 机间通信 | CAN3（D31 TX、D30 RX） | HAPS50-CAN 底板 U17、U18，共用 CAN FD 总线 |
 | `SbusSerial` | `Serial1`（默认）或 `Serial2` | 主机 SBUS，5GTR1 / D0 或原 H1 第 6 路 / D7 |
 | `TelemetrySerial` | `Serial8` | 3DR X6 双向地面站，115200 / 8N1，无流控（TX=35、RX=34） |
 
-机间通信只初始化 Serial3、Serial5，Serial6 已释放。各相邻节点的右接口 Serial5 接另一节点的左接口 Serial3，TX/RX 交叉、GND 共地；旧接在从机 Serial6 的上级线需迁移。翼尖仍配置未接线的下级端口，沿用现有收发判断。6号口现用于空速计 Wire2，不得同时启用 Serial6。
+同一编队按[机间接口](../src/links/README.md)连接 CAN 总线，单机不启动 CAN。6 号口现用于空速计 Wire2，不得同时启用 Serial6。
 
 ### USB 供电时接入 SBUS
 
@@ -182,15 +181,15 @@ OLED 右上角显示日志状态。`CHK` 表示等待首个有效控制周期或
 
 SD 日志末尾记录 `commands.local.aileron1`、`commands.local.aileron2`、`commands.local.elevator`、`commands.local.throttle`、`commands.local.rudder` 五路本机逻辑指令。这些是本周期混控/融合后、PWM 映射前的归一化量，按原值保留六位小数；混控贡献可能超出标准范围。实际锁定/限幅后的 PWM 仍由 `ActuatorOutput[0..4]` 记录。
 
-| 协议 | 帧头 | 当前内容 |
+| 协议 | ID 或帧头 | 当前内容 |
 | --- | --- | --- |
-| 级联命令 | `55 60` | 48 字节，模式、五路定点逻辑输出、俯仰目标及收发时间 |
-| 状态汇总 | `55 71` | 42 字节，左右标志、相对角、滚转角速度、三轴姿态及收发时间 |
+| 逐机指令 | 0x102～0x107 | 32 B，模式、五个控制量、俯仰目标、7 B 填充 |
+| 状态广播 | 0x182～0x187 | 24 B，三轴姿态角和三轴角速度 |
 | 地面站 | `GCS` / `PARAM` | USB / Serial8 ASCII 行协议 |
 
 Serial8 旧 `AA 55` 气动读取和 `55 71` 二进制遥测已停用，避免吞掉地面站命令或混入文本回复；外部气动数据需另行分配串口。
 
-级联协议没有版本字段。改变布局、长度、缩放或方向语义须同步更新所有节点；当前命令/状态帧与旧 50/33 字节版本不兼容。对象、缓存与路由详见 [机间通讯模块](../src/links/README.md)。
+实飞 SYNC（0x200）单独携带协议版本和同步序号。各机需要同步更新固件。详见[机间通讯模块](../src/links/README.md)。
 
 各实飞节点的 `Logger` 以 50 Hz 采集状态，`Storage` 将快照写入 CSV。新版在 `airspeed` 之后直接记录 `relativeAngle_raw`，此处比旧版少五列。跨版本读取请按表头匹配列名。`wingAttitude[i][0]`、`wingAttitude[i][1]` 和 `wingRollRate[i]` 分别为滚转角、俯仰角（rad）和滚转角速度（rad/s）。索引 0～5 对应 B～G。先写六组姿态，再写六个角速度，最后记录左右链路时间。未接收的槽位初始为 0，停帧后保持最近的测量。浮点保留六位小数，枚举和布尔按整数记录。HIL 专有字段接在公共字段之后。
 

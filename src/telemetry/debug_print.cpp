@@ -282,9 +282,7 @@ void printLoopRate(int enabled) {
 #if !COFLY_BUILD_HIL
   output.print(F(" sbus_rx:")); output.print(FrameRx::radioFrames());
   output.print(F(" sbus_rx_err:")); output.print(FrameRx::drops(FrameRx::Source::Radio));
-  output.print(F(" rx_drop(L/R/X6/USB):"));
-  output.print(FrameRx::drops(FrameRx::Source::Left)); output.print('/');
-  output.print(FrameRx::drops(FrameRx::Source::Right)); output.print('/');
+  output.print(F(" rx_drop(X6/USB):"));
   output.print(FrameRx::drops(FrameRx::Source::X6)); output.print('/');
   output.print(FrameRx::drops(FrameRx::Source::Usb));
 #endif

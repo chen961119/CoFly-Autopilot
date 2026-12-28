@@ -223,6 +223,8 @@ namespace
 #define LOG_NAMED(name, value, kind) writer.field(name, sample.value);
 #define LOG_ARRAY(value, length) static_assert(sizeof(sample.value)/sizeof(float)==length, "Log array width"); writer.array(#value, sample.value);
 #include "logger/flight_log_fields.inc"
+    LOG_U32(linkTimes.canSync.id)
+    LOG_U32(linkTimes.canSync.localUs)
 #undef LOG_NAMED
 #undef LOG_INT
 #undef LOG_U32

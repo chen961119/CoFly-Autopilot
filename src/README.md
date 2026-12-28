@@ -36,7 +36,7 @@ AirSensor → Airspeed → 更新 Mixer 可用的基础油门
 | --- | --- | --- | --- | --- |
 | [Radio](tasks/radio_task.cpp#L6) | `FlightTasks::radio()` | 主机接收事件或输入到期 | 解析遥控帧，更新通道 | [radio_comm.cpp](radio/radio_comm.cpp) |
 | [Flight Mode Manager](tasks/flight_mode_manager_task.cpp#L11) | `FlightTasks::flightModeManager()` | 通道或相关参数更新 | 更新模式、杆量与控制目标 | [control_modes.cpp](flight_mode_manager/control_modes.cpp) |
-| [Links](tasks/links_task.cpp#L7) | `FlightTasks::links()` | 左右任一侧接收、待发送或重试 | 收发机间状态和指令 | [interaircraft_comm.cpp](links/interaircraft_comm.cpp) |
+| [Links](tasks/links_task.cpp#L7) | `FlightTasks::links()` | CAN FD 邮箱中断、待发送或重试 | 收发机间状态和指令 | [机间链路与对时](links/README.md) |
 | [IMU](tasks/imu_task.cpp#L13) | `FlightTasks::imu()` | 每 2 ms | 采集、滤波、估计姿态并发布控制输入 | [imu_filter.cpp](imu/imu_filter.cpp) |
 | [Control](tasks/control_task.cpp#L6) | `FlightTasks::control()` | 新 IMU 输入 | 计算手动或增稳结果 | [control_pipeline.cpp](control/control_pipeline.cpp) |
 | [AirSensor](tasks/air_sensor_task.cpp#L8) | `FlightTasks::airSensor()` | 每 5 ms | 读取压力，主机滤波并以 50 Hz 发布 | [airspeed_sampling.cpp](air_sensor/airspeed_sampling.cpp) |
@@ -63,9 +63,9 @@ AirSensor → Airspeed → 更新 Mixer 可用的基础油门
 
 `sensors/sensor_processing.h` 提供 `ang_vel[3]`（采集角速度）和 `ang_vel_filtered[3]`（所有控制器共用的角速度反馈），单位均为 rad/s。默认配置下，BMI088 在 2000 Hz 原始采样率下对每轴做 40 Hz 二阶低通滤波，每批处理完后发布结果。`ang_acc[3]` 由相邻的 `ang_vel_filtered` 样本差分，再经角加速度低通得到，单位为 rad/s²。`acc[3]` 单位为 m/s²。数组按 X/Y/Z 排列。`imu/filters.h` 提供 `att[3]`（rad，滚转/俯仰/偏航）和 `quat[4]`，按 W/X/Y/Z 排列，沿用现有姿态算法约定。所选 IMU 的安装轴映射在传感器层完成，控制与日志共用同一套轴向约定。
 
-默认配置下，`IMU` 每 2 ms 通过 SPI 读取 BMI088 两路 FIFO 当时已有的全部样本，完成滤波、姿态和角加速度估计，再发布快照。由本机 IMU 触发 `Control`。增稳时先计算所有角度外环，再计算角速度内环。从机每次有效 IMU 发布都触发状态上行，左右各 500 Hz。编队滚转首次等左右侧都有有效状态，此后每批都用两侧最新快照。详见[任务与数据流](../docs/architecture.md#freertos-任务与数据流)。
+默认配置下，`IMU` 每 2 ms 通过 SPI 读取 BMI088 两路 FIFO 当时已有的全部样本，完成滤波、姿态和角加速度估计，再发布快照。由本机 IMU 触发 `Control`。增稳时先计算所有角度外环，再计算角速度内环。从机每次有效 IMU 发布都触发状态上行，每机目标 500 Hz。编队滚转首次等左右侧都有有效状态，此后每批都用两侧最新快照。详见[任务与数据流](../docs/architecture.md#freertos-任务与数据流)。
 
-各机发送本机的 `ang_vel_filtered[0]`。接收机解码后直接将它作为对应飞机的滚转角速度反馈，机间数组 `ang_vel_B[3]` 至 `ang_vel_G[3]` 中仅 `[0]` 有测量。SD 日志使用 `ang_vel[i]` 和 `ang_vel_filtered[i]` 记录本机滤波前后的角速度，并记录 `ang_acc[i]`、`acc[i]` 和 `quat[i]`。
+从机广播滤波后的三个机体系角速度，机间数组 `ang_vel_B[3]` 至 `ang_vel_G[3]` 均保存 p、q、r，现有滚转控制器仍读取第 0 轴。SD 日志使用 `ang_vel[i]` 和 `ang_vel_filtered[i]` 记录本机滤波前后的角速度，并记录 `ang_acc[i]`、`acc[i]` 和 `quat[i]`。
 
 SD 日志中的姿态列使用 `att[i]`。跨版本解析日志时按列名读取。
 

@@ -27,6 +27,8 @@ constexpr unsigned CONTROL_AIRCRAFT_SLOTS = 6;
 struct AircraftPeerState {
   float attitude[CONTROL_AIRCRAFT_SLOTS][3]{};
   float rollRate[CONTROL_AIRCRAFT_SLOTS]{};
+  float pitchRate[CONTROL_AIRCRAFT_SLOTS]{};
+  float yawRate[CONTROL_AIRCRAFT_SLOTS]{};
 };
 
 struct IndiPitchControlOutput {

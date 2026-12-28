@@ -5,7 +5,7 @@
 #include "hil/hil_output.h"
 #include "sensors/sensor_processing.h"
 #include "hil/hil_firmware_backend.h"
-#include "hil/hil_serial_phase.h"
+#include "hil/hil_can_phase.h"
 #include "config/aircraft_config.h"
 #include "parameters/parameter_registry.h"
 #include "storage/parameter_sd.h"
@@ -53,12 +53,54 @@ SIL_API int sil_init(int id,int count){
     if(session || count!=aircraftCount() || id<1 || id>count)return 0;
     hilLoadReadOnlyProfile();
     if(!hilSetExplicitRamIdentity(id))return 0;
-    hilBeginPhysicalSerial();
+    hilBeginPhysicalCan();
     session.emplace(backend,uint8_t(id));
     return aircraftId();
 }
-SIL_API Stream *sil_port(int side){return side==0?&Serial3:&Serial5;}
-SIL_API void sil_link(int side,Stream *peer){sil_port(side)->peer=peer;}
+// All DLL instances share the same virtual CAN bus. Each node owns its
+// receive filters and latest-frame mailboxes, as on FlexCAN3.
+namespace CanFdDriver {
+struct Endpoint {
+    uint16_t filters[rxCount]{};
+    Frame inbox[rxCount]{};
+};
+static Endpoint local;
+static Endpoint *peers[7]{};
+bool begin(const uint16_t (&ids)[rxCount], bool) {
+    std::memcpy(local.filters, ids, sizeof(ids));
+    return true;
+}
+bool pendingRx() {
+    for (const auto &f : local.inbox) if (f.id) return true;
+    return false;
+}
+bool idle() { return !pendingRx(); }
+void resume() {}
+bool take(unsigned mb, Frame &f) {
+    if (!local.inbox[mb].id) return false;
+    f = local.inbox[mb];
+    local.inbox[mb] = {};
+    return true;
+}
+bool submit(unsigned channel, const Frame &f) {
+    if (channel >= txCount || (f.length != 24 && f.length != 32)) return false;
+    bool delivered = false;
+    for (auto *peer : peers) {
+        if (!peer) continue;
+        for (unsigned mb = 0; mb < rxCount; ++mb) {
+            if (peer->filters[mb] != f.id) continue;
+            if (peer->inbox[mb].id) return false;
+            peer->inbox[mb] = f;
+            delivered = true;
+        }
+    }
+    return delivered;
+}
+}
+SIL_API void *sil_can_endpoint() { return &CanFdDriver::local; }
+SIL_API void sil_can_attach(int id, CanFdDriver::Endpoint *peer) {
+    if (id >= 1 && id <= aircraftCount() && id != aircraftId()) CanFdDriver::peers[id-1] = peer;
+}
 SIL_API uint32_t sil_mixer_time_us(){return uint32_t(current_time);}
 SIL_API uint32_t sil_cycles(){return session->computationCount();}
 

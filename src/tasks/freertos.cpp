@@ -487,7 +487,7 @@ void notifyControllers(uint32_t work) { dispatchControl(work); }
 static TaskHandle_t receiveTask(FrameRx::Source source) {
   using FrameRx::Source;
   return source == Source::Radio ? radioHandle :
-      (source == Source::Left || source == Source::Right) ? linksHandle : telemetryHandle;
+      source == Source::Can ? linksHandle : telemetryHandle;
 }
 
 void FrameRx::notifyAfterControl(Source source) {

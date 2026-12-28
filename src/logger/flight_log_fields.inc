@@ -107,7 +107,7 @@ LOG_ARRAY(wingAttitude[4], 2)
 LOG_ARRAY(wingAttitude[5], 2)
 LOG_ARRAY(wingRollRate, 6)
 
-// Each side is a physical UART. Peer times use the adjacent board's clock.
+// Local CAN diagnostics. Legacy peer time columns stay zero for CSV compatibility.
 LOG_U32(linkTimes.left.localSendUs)
 LOG_U32(linkTimes.left.localReceiveUs)
 LOG_U32(linkTimes.left.peerSendUs)

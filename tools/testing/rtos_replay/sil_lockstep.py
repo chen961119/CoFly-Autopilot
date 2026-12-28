@@ -21,9 +21,9 @@ class Board:
     def __init__(self, directory, node, count):
         self.id, self.stamp = node, 0
         self.dll = lib = ct.CDLL(str(directory / f'node_{node}.dll'))
-        lib.sil_port.restype = ct.c_void_p
-        lib.sil_link.argtypes = [ct.c_int, ct.c_void_p]
-        lib.sil_link.restype = None
+        lib.sil_can_endpoint.restype = ct.c_void_p
+        lib.sil_can_attach.argtypes = [ct.c_int, ct.c_void_p]
+        lib.sil_can_attach.restype = None
         lib.sil_exchange_v3.argtypes = [ct.c_char_p, ct.c_uint, ct.c_uint32, ct.c_void_p, ct.c_uint]
         assert lib.sil_init(node, count) == node
 
@@ -43,34 +43,25 @@ class Board:
         assert crc_hqx(reply[2:-2], 0xffff) == int.from_bytes(reply[-2:], 'little')
         return reply[17:-2]
 
-    def phase(self, action, step, mask=0, hashes=(0, 0)):
-        payload = struct.pack('<BB2xII4x', action, mask, *hashes)
+    def phase(self, action, step, mask=0, hashes=(0,) * 6):
+        payload = struct.pack('<BB2x6I', action, mask, *hashes)
         reply = self.send(PHASE, payload, step)
-        assert reply[0] == action and not any(reply[4:8])
+        assert reply[0] == action and not any(reply[4:6])
         if action in (TX_UP, TX_DOWN):
             assert self.send(PHASE, payload, step) == reply
-            assert reply[1] == reply[2] != 0  # no per-link time throttling
-            frame_bytes = 42 if action == TX_UP else 48
-            for side, n in enumerate(struct.unpack_from('<HH', reply, 24)):
-                assert n == (frame_bytes if reply[2] & (1 << side) else 0)
+            assert reply[1] == reply[2] != 0
+            assert struct.unpack_from('<H', reply, 6)[0] == (24 if action in (TX_UP, VERIFY_UP) else 32)
         if action in (VERIFY_UP, VERIFY_DOWN):
-            frame_bytes = 42 if action == VERIFY_UP else 48
-            for side, n in enumerate(struct.unpack_from('<HH', reply, 28)):
-                assert n == (frame_bytes if mask & (1 << side) else 0)
-            assert reply[28:32] == reply[32:36]
-            assert reply[3] == mask and struct.unpack_from('<II', reply, 16) == hashes
-        return struct.unpack_from('<II', reply, 8)
+            assert struct.unpack_from('<H', reply, 6)[0] == (24 if action in (TX_UP, VERIFY_UP) else 32)
+            assert reply[3] == mask and struct.unpack_from('<6I', reply, 8) == hashes
+        return struct.unpack_from('<6I', reply, 8)
 
 
 def replay(nodes, session, steps, profiles=None):
     count = len(nodes)
-    levels = [nodes[i:i+2] for i in range(1, count, 2)]
-    def parents(level):
-        return [nodes[0]] if level == 0 else levels[level - 1]
-
     for b in nodes:
         b.session = session
-        info = b.send(HELLO, struct.pack('<4I', 2000, 0x43460003, 10000, count))
+        info = b.send(HELLO, struct.pack('<4I', 2000, 0x43460004, 10000, count))
         if profiles:
             profile = profiles[b.id - 1]
             for offset in range(0, len(profile), 124):
@@ -85,14 +76,19 @@ def replay(nodes, session, steps, profiles=None):
             state = struct.pack('<15fI', b.id, 2, 3, k * .1, .1, .2, 14, 1600, 1350, 1700, 1550,
                                 1500, 1500, 1500, 1500, int(k != 0) | (2 if b.id == 1 else 0))
             assert b.send(PREPARE, state, k) == b.send(PREPARE, state, k)
-        # One real 42-byte status frame per side and per step, tip to root.
-        for d in reversed(range(len(levels))):
-            for p in parents(d):
-                p.phase(ARM_UP, k)
-            hashes = [b.phase(TX_UP, k)[i] for i, b in enumerate(levels[d])]
-            for i, p in enumerate(parents(d)):
-                h = tuple(hashes) if d == 0 else (hashes[0], 0) if i == 0 else (0, hashes[1])
-                p.phase(VERIFY_UP, k, 3 if d == 0 else 1 << i, h)
+        if count > 1:
+            for b in nodes:
+                b.phase(ARM_UP, k)
+            hashes = [0] * 6
+            for i, b in enumerate(nodes[1:]):
+                hashes[i] = b.phase(TX_UP, k)[i]
+            for b in nodes:
+                expected = hashes.copy()
+                mask = (1 << (count-1)) - 1
+                if b.id > 1:
+                    expected[b.id-2] = 0
+                    mask ^= 1 << (b.id-2)
+                b.phase(VERIFY_UP, k, mask, tuple(expected))
 
         def run(b):
             result = b.send(RUN, step=k)
@@ -105,14 +101,14 @@ def replay(nodes, session, steps, profiles=None):
             trace.append(result)
 
         run(nodes[0])
-        # The master publishes new commands. Relays forward them before RUN.
-        for d, level in enumerate(levels):
-            for b in level:
+        if count > 1:
+            for b in nodes[1:]:
                 b.phase(ARM_DOWN, k)
-            hashes = [p.phase(TX_DOWN, k) for p in parents(d)]
-            for i, b in enumerate(level):
-                value = hashes[0 if d == 0 else i][i]
-                b.phase(VERIFY_DOWN, k, 1 << i, (value, 0) if i == 0 else (0, value))
+            hashes = nodes[0].phase(TX_DOWN, k)
+            for i, b in enumerate(nodes[1:]):
+                expected = [0] * 6
+                expected[i] = hashes[i]
+                b.phase(VERIFY_DOWN, k, 1 << i, tuple(expected))
         for b in nodes[1:]:
             run(b)
         for b in nodes:
@@ -169,11 +165,10 @@ def check_integral_migration(nodes, steps):
 
 def check(directory, count, steps=100):
     nodes = [Board(directory, i, count) for i in range(1, count + 1)]
-    for b in nodes[1:]:
-        parent = nodes[max(0, b.id - 3)]
-        side = b.id % 2
-        parent.dll.sil_link(side, b.dll.sil_port(1 - side))
-        b.dll.sil_link(1 - side, parent.dll.sil_port(side))
+    for b in nodes:
+        for peer in nodes:
+            if b is not peer:
+                b.dll.sil_can_attach(peer.id, peer.dll.sil_can_endpoint())
     first = replay(nodes, 123, steps)
     assert first == replay(nodes, 124, steps)
     if count == 3:

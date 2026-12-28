@@ -8,7 +8,8 @@
 using FrameRx::Source;
 using UartRx::inject;
 
-unsigned irq[5]{}, resumed[5]{};
+constexpr unsigned sourceCount = unsigned(Source::Can) + 1;
+unsigned irq[sourceCount]{}, resumed[sourceCount]{};
 void FrameRx::notifyFromISR(Source source) { ++irq[unsigned(source)]; }
 void FrameRx::notifyAfterControl(Source source) {
   assert(criticalDepth == 0);
@@ -16,15 +17,6 @@ void FrameRx::notifyAfterControl(Source source) {
 }
 extern "C" void coflyUsbPacket(const uint8_t *, unsigned);
 
-static std::vector<uint8_t> packet(bool command, unsigned value) {
-  std::vector<uint8_t> data(command ? FrameRx::CommandSize : FrameRx::StateSize);
-  data[0] = 0x55;
-  data[1] = command ? 0x60 : 0x71;
-  data[2] = 1;
-  data[3] = value;
-  for (unsigned i = 0; i + 1 < data.size(); ++i) data.back() += data[i];
-  return data;
-}
 static void text(bool usb, const std::string &data, bool error = false) {
   auto *bytes = reinterpret_cast<const uint8_t *>(data.data());
   if (usb) coflyUsbPacket(bytes, data.size());
@@ -46,18 +38,26 @@ static void expectLine(bool usb, const std::string &expected) {
 
 int main() {
   using namespace FrameRx;
-  configureLinks(Protocol::LeftState, Protocol::Command);
   enableNotifications();
-  uint8_t buffer[FrameRx::CommandSize]{}, radio[25]{};
+  {
+    ControlWindow active;
+    receivedFromISR(Source::Can);
+    receivedFromISR(Source::Can);
+    assert(!irq[unsigned(Source::Can)] && !resumed[unsigned(Source::Can)]);
+  }
+  assert(resumed[unsigned(Source::Can)] == 1);
+  resumed[unsigned(Source::Can)] = 0;
+  receivedFromISR(Source::Can);
+  assert(irq[unsigned(Source::Can)] == 1);
+  irq[unsigned(Source::Can)] = 0;
+  uint8_t buffer[FrameRx::SbusSize]{}, radio[25]{};
   radio[0] = 0x0f;
   radio[23] = 4;
-  const auto left = packet(false, 114), right = packet(true, 8);
-  uint32_t stamp, seq, receivedUs;
+  uint32_t stamp;
   nowUs = 90000;
   {
     ControlWindow outer;
-    inject(Source::Left, left.data(), left.size());
-    inject(Source::Right, right.data(), right.size());
+    receivedFromISR(Source::Can);
     {
       ControlWindow inner;
       inject(Source::Radio, radio, 3);
@@ -69,20 +69,13 @@ int main() {
     for (auto v : resumed) assert(!v);
     assert(!radioFrames() && !lostFrames() && !hasLine(false));
   }
-  assert(resumed[0] == 1 && resumed[1] + resumed[2] == 1 && resumed[3] == 1);
+  assert(resumed[unsigned(Source::Radio)] == 1 && resumed[unsigned(Source::Can)] == 1 && resumed[unsigned(Source::X6)] == 1);
   nowUs += 10000;
   assert(takeRadio(buffer, stamp) && stamp == 90000 && !memcmp(buffer, radio, 25));
   assert(lostFrames() == 1 && radioFrames() == 1);
-  assert(takeLink(true, buffer, FrameRx::StateSize, stamp, seq, &receivedUs) && stamp == 90 && receivedUs == 90000 && seq == 1);
-  assert(takeLink(false, buffer, FrameRx::CommandSize, stamp, seq, &receivedUs) && stamp == 90 && receivedUs == 90000 && seq == 1);
   serviceTelemetry();
   expectLine(false, "GCS PING 1 0");
 
-  // The first three bytes of a truncated burst cannot consume the next packet.
-  inject(Source::Left, left.data(), 3);
-  inject(Source::Left, left.data(), FrameRx::StateSize);
-  assert(takeLink(true, buffer, FrameRx::StateSize, stamp, seq) && !memcmp(buffer, left.data(), FrameRx::StateSize));
-  assert(seq == 2 && !takeLink(true, buffer, FrameRx::StateSize, stamp, seq));
   inject(Source::Radio, radio, 25, true, true);
   assert(!takeRadio(buffer, stamp) && lostFrames() == 1);
   inject(Source::Radio, radio, 24);
@@ -90,26 +83,13 @@ int main() {
   inject(Source::Radio, radio, 25);
   assert(takeRadio(buffer, stamp) && lostFrames() == 2);
 
-  // No IDLE for hundreds of packets. Split across DMA progress IRQs and wraps.
-  for (unsigned i = 0; i < 700; ++i) {
-    const auto data = packet(true, i);
-    inject(Source::Right, data.data(), data.size(), false);
-    if (i % 9 == 8) takeLink(false, buffer, FrameRx::CommandSize, stamp, seq);
+  // Exercise DMA wrap and overflow on the remaining radio port.
+  for (unsigned i = 0; i < 170; ++i) {
+    inject(Source::Radio, radio, 25);
+    assert(takeRadio(buffer, stamp));
   }
-  inject(Source::Right, right.data(), 0);
-  assert(takeLink(false, buffer, FrameRx::CommandSize, stamp, seq) && seq == 701 && buffer[3] == uint8_t(699));
-  assert(!UartRx::errors(Source::Right));
-  // Delayed task loses both events and DMA bytes. No overwritten frame leaks.
-  for (unsigned i = 0; i < 120; ++i) {
-    const auto data = packet(false, i);
-    inject(Source::Left, data.data(), data.size());
-  }
-  assert(takeLink(true, buffer, FrameRx::StateSize, stamp, seq) && buffer[3] == 119);
-  assert(UartRx::errors(Source::Left) && !takeLink(true, buffer, FrameRx::StateSize, stamp, seq));
-  inject(Source::Left, left.data(), FrameRx::StateSize, true, true);
-  assert(!takeLink(true, buffer, FrameRx::StateSize, stamp, seq));
-  inject(Source::Left, left.data(), FrameRx::StateSize);
-  assert(takeLink(true, buffer, FrameRx::StateSize, stamp, seq) && buffer[3] == 114);
+  for (unsigned i = 0; i < 120; ++i) inject(Source::Radio, radio, 25);
+  assert(takeRadio(buffer, stamp) && UartRx::errors(Source::Radio));
 
   // A damaged command must never join the next bytes into a valid write.
   text(false, "PARAM SET 8 trim ");

@@ -1,6 +1,5 @@
 #include "system/uart_rx.h"
 #if !COFLY_BUILD_HIL
-#include "config/flight_config.h"
 #include "config/serial_config.h"
 #include "tasks/shared_state.h"
 #include <atomic>
@@ -51,7 +50,7 @@ struct Receiver {
       damaged = true;
       faults.fetch_add(1, std::memory_order_relaxed);
     }
-    // Keep normal SBUS and link frames intact across a DMA watermark.
+    // Keep normal SBUS frames intact across a DMA watermark.
     if (!idle && n < 64) return;
     if (!n && !damaged && !open) return;
     open = !idle;
@@ -125,12 +124,8 @@ bool start(IMXRT_LPUART_t &uart, IRQ_NUMBER_t irq, uint8_t request) {
 
 #ifndef COFLY_RX_REPLAY
 bool begin(bool master) {
-  // Teensy 4.1 mappings from the pinned core's HardwareSerial{1,2,3,5,8}.cpp.
-  static_assert(&LeftLinkSerial == &Serial3 && &RightLinkSerial == &Serial5 &&
-                &TelemetrySerial == &Serial8);
-  if (!start<Source::Left>(IMXRT_LPUART2, IRQ_LPUART2, DMAMUX_SOURCE_LPUART2_RX) ||
-      !start<Source::Right>(IMXRT_LPUART8, IRQ_LPUART8, DMAMUX_SOURCE_LPUART8_RX) ||
-      !start<Source::X6>(IMXRT_LPUART5, IRQ_LPUART5, DMAMUX_SOURCE_LPUART5_RX)) return false;
+  static_assert(&TelemetrySerial == &Serial8);
+  if (!start<Source::X6>(IMXRT_LPUART5, IRQ_LPUART5, DMAMUX_SOURCE_LPUART5_RX)) return false;
 #if defined(USE_SBUS_RX)
   static_assert(&SbusSerial == &Serial1 || &SbusSerial == &Serial2,
                 "Select Serial1 (5GTR1) or Serial2 (H1) for SBUS in serial_config.h");
@@ -151,9 +146,7 @@ void pendUsbWake() {
 
 extern "C" void coflyUartDmaIrq(void *serial) {
   Source source;
-  if (serial == &LeftLinkSerial) source = Source::Left;
-  else if (serial == &RightLinkSerial) source = Source::Right;
-  else if (serial == &TelemetrySerial) source = Source::X6;
+  if (serial == &TelemetrySerial) source = Source::X6;
   else if (serial == &SbusSerial) source = Source::Radio;
   else return;
   auto &rx = receivers[unsigned(source)];

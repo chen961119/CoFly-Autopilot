@@ -43,6 +43,59 @@ class FlightLog:
                     warnings=list(self.warnings))
 
 
+CAN_SYNC_FIELDS = ("linkTimes.canSync.id", "linkTimes.canSync.localUs")
+
+
+def _can_events(log: FlightLog) -> dict[int, float]:
+    """Map each SYNC sequence number to its hardware capture on this log's time axis."""
+    if log.time_source != "current_time" or log.time_unit != "us" or not all(
+            field in log.columns for field in CAN_SYNC_FIELDS):
+        raise LogError(f"{log.path.name} 需要 current_time 微秒时间轴和 CAN 对时列。")
+    ids, stamps = (log.column(field) for field in CAN_SYNC_FIELDS)
+    # 50 Hz rows repeat the last confirmed SYNC. Unwrap each capture near its own row.
+    changed = np.r_[True, (ids[1:] != ids[:-1]) | (stamps[1:] != stamps[:-1])]
+    valid = changed & (ids >= 1) & (ids < 2**32) & (ids == np.floor(ids))
+    rows = np.flatnonzero(valid & (stamps >= 0) & (stamps < 2**32) & (stamps == np.floor(stamps)))
+    delta = stamps[rows] - log.column("current_time")[rows]
+    delta = (delta + 2**31) % 2**32 - 2**31
+    events = {}
+    previous = 0
+    for row, age in zip(rows, delta):
+        if not -1_500_000 <= age <= 20_000:
+            continue
+        key = int(ids[row])
+        if key <= previous:
+            raise LogError(f"{log.path.name} 中 CAN 同步编号重复或倒退，请分段或手动对时。")
+        events[key] = float(log.time[row] + age * 1e-6)
+        previous = key
+    return events
+
+
+def can_clock_corrections(logs, reference):
+    """Fit t_A = t_local * (1 + ppm / 1e6) + offset using common CAN FD frames."""
+    master = _can_events(logs[reference])
+    corrections = {reference: (0.0, 0.0)}
+    for path, log in logs.items():
+        if path == reference:
+            continue
+        events = _can_events(log)
+        shared = sorted(master.keys() & events.keys())
+        if len(shared) < 3:
+            raise LogError(f"{log.path.name} 与 A 机的共同 CAN 同步帧少于 3 个，请检查接线和日志时段。")
+        local = np.array([events[key] for key in shared])
+        shifts = np.array([master[key] for key in shared]) - local
+        if np.any(np.diff(local) <= 0):
+            raise LogError(f"{log.path.name} 同步帧时间倒退，请检查日志。")
+        # Fit the drift against centered local times, never against the frame number.
+        x = local - local.mean()
+        drift = float(x @ (shifts - shifts.mean()) / (x @ x))
+        residuals = shifts - drift * local
+        if abs(drift) > 200e-6 or np.ptp(residuals) > 0.005:
+            raise LogError(f"{log.path.name} 的 CAN 时间差不一致，请分段或手动对时。")
+        corrections[path] = (float(np.median(residuals)), drift * 1e6)
+    return corrections
+
+
 def _headers(raw: list[str]) -> tuple[str, ...]:
     names, used = [], set()
     for i, name in enumerate(raw):
