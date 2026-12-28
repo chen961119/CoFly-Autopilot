@@ -46,9 +46,11 @@ ThrottleControlOutput ThrottleController::update(float throttleTarget, bool auto
                                                  const AirspeedSample &sample) {
   using namespace ControlParameters;
   const float stick = stickValue(throttleTarget);
-  const bool restart = !active || epoch != lastEpoch || !sample.intervalUs;
+  const bool sameLoop = active && epoch == lastEpoch;
+  const bool restart = !sameLoop || (!sample.held && !sample.intervalUs);
   lastEpoch = epoch;
-  active = automatic && !idle(stick) && sample.valid && validParameters();
+  // 旧值只允许维持已启用的控速，不能在切模式或回低后重新接管油门。
+  active = automatic && !idle(stick) && sample.valid && (!sample.held || sameLoop) && validParameters();
   if (!active || restart || Ki_airspeed == 0) integral = 0;
   if (!active) return direct(stick, automatic, sample.valid ? sample.value : 0.0f);
 
@@ -58,7 +60,7 @@ ThrottleControlOutput ThrottleController::update(float throttleTarget, bool auto
   out.airspeedTarget = targetSpeed(stick);
   out.airspeedError = out.airspeedTarget - sample.value;
   const float base = throttle_cruise + Kp_airspeed * out.airspeedError;
-  if (!restart && Ki_airspeed != 0) {
+  if (!restart && !sample.held && Ki_airspeed != 0) {
     const float dt = sample.intervalUs * 1.e-6f;
     const float candidate = clamp(integral + Ki_airspeed * out.airspeedError * dt, -0.3f, 0.3f);
     // 饱和时只允许积分往退出饱和的方向变化。

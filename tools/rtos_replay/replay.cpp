@@ -13,6 +13,7 @@
 #include "flight_mode_manager/control_modes.h"
 #include "control/controller_instances.h"
 #include "control/control_pipeline.h"
+#include "control/control_snapshots.h"
 #include "mixer/mix_controls.h"
 #include "control/control_output.h"
 #include "links/interaircraft_comm.h"
@@ -298,7 +299,7 @@ static void master() {
   // The first fresh sample after a long outage restores feedback immediately.
   finishLocal(frame);
   assert(mixLatestControls(frame) && throttleControlOutput.speedControlActive);
-  assert(throttleControlOutput.filteredAirspeed == 15.f && throttleControlOutput.integralTerm == 0.f);
+  assert(std::fabs(throttleControlOutput.filteredAirspeed - 15.f) < 1.e-5f && throttleControlOutput.integralTerm == 0.f);
   nowUs += 20000;
   assert(publishStep(605, nowUs) == ControlWork::Stabilize);
   assert(FlightTasks::airspeed(filterAndPublish(sensor, {nowUs, 14.f, true}, nowUs, 2.f)));
@@ -1172,7 +1173,8 @@ static void checkAirspeedCadence() {
     AirspeedSchedule schedule;
     AirspeedFilter filter;
     unsigned reads = 0, publications = 0;
-    float expected = 0;
+    float expected = 0, sum = 0;
+    unsigned count = 0;
     uint32_t previous = 0;
     for (uint32_t t = 0; t < 10000000u; t += step) {
       const auto action = schedule.poll(t);
@@ -1181,7 +1183,10 @@ static void checkAirspeedCadence() {
       // Non-constant measurements ensure all four low-pass updates are used.
       const float value = 10.f + float(reads % 4);
       const float dt = (t - previous) * 1.e-6f;
-      expected = reads ? expected + dt / (1.f / (4.f * PI) + dt) * (value - expected) : value;
+      const float pa = 0.6125f * value * value;
+      expected = reads ? expected + dt / (1.f / (4.f * PI) + dt) * (pa - expected) : pa;
+      sum += expected;
+      ++count;
       previous = t;
       ++reads;
       const uint32_t stamp = 0xffff9000u + t;
@@ -1191,7 +1196,9 @@ static void checkAirspeedCadence() {
       const auto sample = filter.publish();
       assert(sample.timeUs == stamp && sample.valid);
       assert(sample.intervalUs == (publications ? 20000u : 0u));
-      assert(std::fabs(sample.value - expected) < 1.e-5f);
+      assert(std::fabs(sample.value - std::sqrt(sum / count / .6125f)) < 1.e-5f);
+      sum = 0;
+      count = 0;
       ++publications;
     }
     assert(reads == 2000 && publications == 500);
@@ -1213,17 +1220,34 @@ static void checkAirspeedCadence() {
   filter.update({10000, 0, false}, 10000, 2.f);
   filter.update({15000, 21, true}, 15000, 2.f);
   auto sample = filterAndPublish(filter, {20000, 21, true}, 20000, 2.f);
-  assert(sample.valid && sample.value == 21 && !sample.intervalUs);
+  assert(sample.valid && std::fabs(sample.value - 21.f) < 1.e-5f && !sample.intervalUs);
   sample = filterAndPublish(filter, {40200, 21, true}, 40200, 2.f);
   assert(sample.intervalUs == 20200);
   sample = filterAndPublish(filter, {60000, 0, false}, 60000, 2.f);
   assert(!sample.valid && !sample.intervalUs);
   sample = filterAndPublish(filter, {80000, 9, true}, 80000, 2.f);
-  assert(sample.valid && sample.value == 9 && !sample.intervalUs);
+  assert(sample.valid && std::fabs(sample.value - 9.f) < 1.e-5f && !sample.intervalUs);
 }
 
 static void checkAirspeedFilter() {
   static_assert(AirspeedPublishPeriodUs == 20000u);
+  AirspeedFilter pressure;
+  pressure.updatePressure({0, -6.f, true}, 0, 2.f);
+  pressure.updatePressure({5000, 6.f, true}, 5000, 2.f);
+  auto negative = pressure.publish();
+  assert(negative.valid && negative.value == 0.f); // No rectification before filtering.
+  assert(!pressure.publish().valid);
+  pressure.updatePressure({10000, 25.f, true}, 10000, 2.f);
+  pressure.updatePressure({15000, NAN, true}, 15000, 2.f);
+  assert(!pressure.publish().valid);
+  pressure.updatePressure({20000, 61.25f, true}, 20000, 2.f);
+  auto first = pressure.publish();
+  assert(first.valid && first.intervalUs == 0 && std::fabs(first.value - 10.f) < 1.e-5f);
+  pressure.updatePressure({25000, 61.25f, true}, 25000, 2.f);
+  pressure.updatePressure({30000, -3.f, true}, 30000, 0.f);
+  assert(pressure.publish().value == 0.f); // Bypass uses only the latest sample.
+  pressure.updatePressure({35000, -7000.f, true}, 35000, 2.f);
+  assert(!pressure.publish().valid);
   AirspeedFilter filter;
   uint32_t t = 0xfffff000u;
   auto read = [&](float value, bool valid = true, uint32_t age = 0, float hz = 2.f) {
@@ -1233,31 +1257,98 @@ static void checkAirspeedFilter() {
     return result;
   };
   auto sample = read(5.f);
-  assert(sample.valid && sample.value == 5 && !sample.intervalUs);
+  assert(sample.valid && std::fabs(sample.value - 5.f) < 1.e-5f && !sample.intervalUs);
   sample = read(15.f); // Includes micros() wrap.
   const float alpha = .02f / (.02f + 1.f / (4.f * PI));
   assert(sample.valid && sample.intervalUs == 20000);
-  assert(std::fabs(sample.value - (5 + 10 * alpha)) < 1.e-5f);
+  assert(std::fabs(sample.value - std::sqrt(25 + 200 * alpha)) < 1.e-5f);
   assert(read(0, true, 100000).valid);
   assert(!read(12, true, 100001).valid);
-  assert(read(22).value == 22);
-  assert(!read(18, false).valid); // short read, status fault or calibration
+  assert(std::fabs(read(22).value - 22.f) < 1.e-5f);
+  assert(!read(18, false).valid); // Explicit invalid feedback (e.g. calibration).
   assert(!read(-1).valid && !read(101).valid);
   assert(!read(NAN).valid && !read(INFINITY).valid);
   assert(!read(7, true, 0, NAN).valid);
   assert(!read(7, true, 0, 21).valid);
   sample = read(0);
   assert(sample.valid && sample.value == 0 && !sample.intervalUs);
-  assert(read(25, true, 0, 0).value == 25);
+  assert(std::fabs(read(25, true, 0, 0).value - 25.f) < 1.e-5f);
   t += 1000000;
   sample = read(7);
-  assert(sample.valid && sample.value == 7 && !sample.intervalUs);
+  assert(sample.valid && std::fabs(sample.value - 7.f) < 1.e-5f && !sample.intervalUs);
   assert(!filterAndPublish(filter, {sample.timeUs, 5, true}, sample.timeUs, 2.f).valid);
+}
+
+static void checkMissingPressure() {
+  using namespace ControlParameters;
+  airspeed_min = 8;
+  airspeed_max = 22;
+  Kp_airspeed = .04f;
+  Ki_airspeed = .01f;
+  throttle_cruise = .5f;
+  for (unsigned missing = 1; missing <= 4; ++missing) {
+    AirspeedFilter sensor;
+    ThrottleController controller;
+    uint32_t t = 0xffb20000u;
+    auto window = [&](unsigned skip) {
+      for (unsigned i = 1; i <= 4; ++i) {
+        t += AirspeedSamplePeriodUs;
+        const bool miss = !skip || i == skip;
+        sensor.updatePressure({t, miss ? NAN : 88.2f, !miss, miss}, t, 2.f);
+      }
+      return sensor.publish();
+    };
+    auto control = [&](const AirspeedSample &a) { return controller.update(.5f, true, 1, a); };
+    auto out = control(window(5));
+    assert(out.speedControlActive && !out.integralTerm);
+    for (unsigned i = 1; i <= 250; ++i) {
+      const auto a = window(5);
+      assert(a.flat2s == (i > 100));
+      out = control(a);
+    }
+    const auto partial = window(missing);
+    assert(partial.valid && !partial.held && partial.intervalUs == 20000);
+    assert(partial.timeUs == t - (missing == 4 ? 5000 : 0));
+    assert(control(partial).integralTerm > out.integralTerm);
+    const auto normal = window(5);
+    out = control(normal);
+    assert(out.integralTerm > .14f);
+    for (unsigned i = 0; i < 50; ++i) {
+      const auto held = window(0);
+      assert(held.valid && held.held && !held.intervalUs && held.timeUs == normal.timeUs);
+      const auto steady = control(held);
+      assert(steady.speedControlActive && steady.throttleCommand == out.throttleCommand);
+      assert(steady.integralTerm == out.integralTerm);
+    }
+    const auto expired = window(0);
+    assert(!expired.valid && !expired.held);
+    out = control(expired);
+    assert(!out.speedControlActive && out.throttleCommand == .5f && !out.integralTerm);
+    const auto fresh = window(5);
+    assert(fresh.valid && !fresh.flat2s && !fresh.intervalUs);
+    out = control(fresh);
+    assert(out.speedControlActive && !out.integralTerm);
+    const auto held = window(0);
+    assert(control(held).speedControlActive);
+    assert(!controller.update(.5f, true, 2, held).speedControlActive);
+    assert(!controller.update(.5f, true, 2, held).speedControlActive);
+    assert(controller.update(.5f, true, 2, window(5)).speedControlActive);
+    assert(controller.update(0.f, true, 2, window(0)).throttleCommand == 0.f);
+    assert(!controller.update(.5f, true, 2, window(0)).speedControlActive);
+    assert(controller.update(.5f, true, 2, window(5)).speedControlActive);
+    sensor.updatePressure({t + 5000, 0.f, false}, t + 5000, 2.f);
+    assert(!sensor.publish().valid); // Zero calibration is not a missed I2C read.
+  }
 }
 
 static void checkThrottleHandover() {
   using namespace ControlParameters;
+  AirspeedSample received{};
+  ControlSnapshots::publishAirspeed({1, 1.f, true, 0});
+  assert(ControlSnapshots::latestAirspeed().valid);
   resetControlPipeline();
+  assert(!ControlSnapshots::latestAirspeed().valid);
+  assert(!ControlSnapshots::takeAirspeed(received));
   flight_mode = airspeed_control_enabled = 1;
   airspeed_min = 8;
   airspeed_max = 22;
@@ -1276,7 +1367,14 @@ static void checkThrottleHandover() {
   auto air = [&](float v, bool valid = true, uint32_t age = 0u) {
     const auto revision = frame.revision;
     const auto sample = filterAndPublish(sensor, {nowUs - age, v, valid}, nowUs, airspeed_lpf_hz);
-    assert(FlightTasks::airspeed(sample));
+    // A newer result, including an invalid one, replaces any unconsumed sample.
+    ControlSnapshots::publishAirspeed({nowUs - 1, 42.f, true, 0});
+    ControlSnapshots::publishAirspeed(sample);
+    assert(ControlSnapshots::takeAirspeed(received));
+    assert(received.timeUs == sample.timeUs && received.valid == sample.valid);
+    assert(received.value == sample.value && received.intervalUs == sample.intervalUs);
+    assert(FlightTasks::airspeed(received));
+    assert(!ControlSnapshots::takeAirspeed(received));
     assert(!processStabilize() && !processManual() && !mixLatestControls(frame, &revision));
   };
   auto check = [&](float command, bool active) {
@@ -1353,7 +1451,7 @@ static void checkThrottleHandover() {
   check(.5f, false);
   air(21.f);
   check(.26f, true);
-  assert(throttleControlOutput.filteredAirspeed == 21.f);
+  assert(std::fabs(throttleControlOutput.filteredAirspeed - 21.f) < 1.e-5f);
   step(2240, .5f);
   air(21.f);
   assert(mixLatestControls(frame));
@@ -1473,6 +1571,7 @@ int main(int argc, char **argv) {
     checkAlgorithmSwitches();
     checkAirspeedCadence();
     checkAirspeedFilter();
+    checkMissingPressure();
     checkThrottleHandover();
   }
   assert(!criticalDepth);

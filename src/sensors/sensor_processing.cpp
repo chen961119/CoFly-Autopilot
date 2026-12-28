@@ -82,8 +82,10 @@ AirspeedDiagnostics airspeedDiagnostics() { return active.diagnostic; }
 static AirspeedDiagnostics readAirspeedDiagnostics() {
   const auto &sample = airspeedSensor.MS4525_param;
   return {airspeedSensor.lastReadBytes, airspeedSensor.lastStatus,
-          airspeedSensor.lastPressureCounts, airspeedSensor.lastReadOk,
+          airspeedSensor.lastPressureCounts, airspeedSensor.lastReadOk, airspeedSensor.receivedAny,
           airspeedSensor.successfulReads, airspeedSensor.failedReads,
+          airspeedSensor.staleReads, airspeedSensor.statusErrors,
+          airspeedSensor.railErrors, airspeedSensor.pairErrors, airspeedSensor.lateReads,
           sample.pressure * PSI_to_Pa, sample.pressure_drift * PSI_to_Pa,
           (sample.pressure - sample.pressure_drift) * PSI_to_Pa, sample.temperature};
 }
@@ -91,8 +93,8 @@ static AirspeedDiagnostics readAirspeedDiagnostics() {
 // AirSensor owns Wire2. Publish from existing reads, including calibration reads.
 static void publishPressure(const AirspeedDiagnostics &diagnostic) {
   published.diagnostic = diagnostic;
-  if (diagnostic.receivedBytes) published.lastValid.airspeedRxMs = millis();
-  if (diagnostic.readOk && diagnostic.status == 0)
+  if (diagnostic.receivedAny) published.lastValid.airspeedRxMs = millis();
+  if (diagnostic.readOk)
     published.lastValid.pressureMs = published.lastValid.airspeedRxMs;
 }
 
@@ -115,7 +117,6 @@ bool readAirspeedCalibrationSample(float &pressure) {
 
 void applyAirspeedCalibration(float pressure) {
   airspeedSensor.MS4525_param.pressure_drift = pressure;
-  airspeedSensor.MS4525_param.airspeed = 0;
   const auto diagnostic = readAirspeedDiagnostics();
   SharedStateGuard guard;
   airspeedZeroReady = true;
@@ -143,16 +144,21 @@ bool validImuOffsets(const CalibrationAccGyroData &data) {
 bool imuCalibrationValid() { SharedStateGuard guard; return imuCalibrationReady; }
 
 // 由 AirSensor 唯一调度。周期内不再二次按 micros() 限频。
-AirspeedReading readAirspeedSensor() {
-  const float value = airspeedSensor.getAirspeed();
-  const bool valid = airspeedZeroReady && airspeedSensor.lastReadOk && airspeedSensor.lastStatus == 0 &&
-      finiteReading(value) && value >= 0 && value <= 100;
-  const AirspeedReading sample{micros(), value, valid};
+DifferentialPressureReading readAirspeedSensor() {
+  const bool fresh = airspeedSensor.readMS4525();
   const auto diagnostic = readAirspeedDiagnostics();
+  const float pa = diagnostic.differentialPa;
+  const bool valid = airspeedZeroReady && fresh && finiteReading(pa) &&
+                     pa >= -MaxAirspeedPressurePa && pa <= MaxAirspeedPressurePa;
+  // 校零未完成时明确禁用反馈。已校零后，驱动拒收的帧只算一次缺样。
+  const DifferentialPressureReading sample{micros(), pa, valid, airspeedZeroReady && !fresh};
+  const float speed = valid ? airspeedFromPressure(pa) : 0.f;
   SharedStateGuard guard;
-  published.airspeed = value;
   publishPressure(diagnostic);
-  if (valid) published.lastValid.airspeedMs = millis();
+  if (valid) {
+    published.airspeed = speed; // 日志保留未滤波值，控制使用带符号差压。
+    published.lastValid.airspeedMs = millis();
+  }
   return sample;
 }
 
@@ -184,7 +190,7 @@ void initializeAuxiliarySensors() {
   // sensor, but only fresh pressure may enter the subsequent zero calibration.
   for (unsigned attempt = 0; attempt < 3; ++attempt) {
     if (attempt) delay(5);
-    if (!detected.airspeed && airspeedSensor.readMS4525()) {
+    if (!detected.airspeed && airspeedSensor.probe()) {
       detected.airspeed = true;
       publishPressure(readAirspeedDiagnostics());
     }

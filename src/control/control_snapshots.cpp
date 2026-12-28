@@ -3,6 +3,7 @@
 #include "control/control_output.h"
 #include "mixer/command_generation.h"
 #include "flight_mode_manager/control_modes.h"
+#include "air_sensor/airspeed_filter.h"
 #include "airspeed/throttle_controller.h"
 #include "config/aircraft_config.h"
 #include "links/interaircraft_comm.h"
@@ -39,6 +40,8 @@ Inputs latest, pendingImu;
 Outputs completed;
 bool haveInput, haveRadio, haveResult;
 uint32_t pendingWork;
+AirspeedSample pendingAirspeed;
+bool airspeedPending;
 // Airspeed 发布完整油门结果，Flight Mode Manager 在直通时跟随杆量。
 ThrottleControlOutput throttleSnapshot;
 
@@ -78,6 +81,8 @@ void reset() {
   completed = {};
   haveInput = haveRadio = haveResult = false;
   pendingWork = 0;
+  pendingAirspeed = {};
+  airspeedPending = false;
   throttleSnapshot = {};
   publishControllerOutputs(completed);
   throttleControlOutput = {};
@@ -99,6 +104,26 @@ bool publish(Outputs &out) {
   out.sample.revision = completed.sample.revision + 1;
   completed = out;
   haveResult = true;
+  return true;
+}
+
+// 只保留最新一份。通知与取数之间若再次发布，后续通知不能重复消费同一份样本。
+void publishAirspeed(const AirspeedSample &sample) {
+  SharedStateGuard guard;
+  pendingAirspeed = sample;
+  airspeedPending = true;
+}
+
+AirspeedSample latestAirspeed() {
+  SharedStateGuard guard;
+  return pendingAirspeed;
+}
+
+bool takeAirspeed(AirspeedSample &sample) {
+  SharedStateGuard guard;
+  if (!airspeedPending) return false;
+  sample = pendingAirspeed;
+  airspeedPending = false;
   return true;
 }
 

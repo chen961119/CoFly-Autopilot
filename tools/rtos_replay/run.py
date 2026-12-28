@@ -16,6 +16,13 @@ if Path(compiler).is_absolute():
     os.environ["PATH"] = str(Path(compiler).parent) + os.pathsep + os.environ.get("PATH", "")
 src = root / "src"
 
+ms4525 = work / "ms4525.exe"
+subprocess.run([compiler, "-std=c++17", "-O2", "-ffast-math", "-I", here / "stubs/ms4525",
+                "-I", here / "stubs", "-I", src, "-I", root / "lib/MS4525",
+                here / "ms4525.cpp", root / "lib/MS4525/MS4525.cpp",
+                src / "air_sensor/airspeed_sensor.cpp", "-o", ms4525], check=True)
+subprocess.run([ms4525], check=True)
+
 # Override only the active IMU in a private include tree. Keep the firmware's
 # single-IMU check and all other settings intact, even if the default changes.
 imus = ("USE_BMI088_SPI", "USE_MPU6050_I2C", "USE_ICM42688P_I2C")

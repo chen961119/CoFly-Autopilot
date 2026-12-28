@@ -24,8 +24,9 @@ extern float airspeed; // 空速管换算值，m/s；保持未低通的数据用
 struct AirspeedDiagnostics {
   uint8_t receivedBytes, status;
   uint16_t pressureCounts;
-  bool readOk;
+  bool readOk, receivedAny;
   uint32_t successfulReads, failedReads;
+  uint32_t staleReads, statusErrors, railErrors, pairErrors, lateReads;
   float pressurePa, zeroPa, differentialPa, temperatureC;
 };
 AirspeedDiagnostics airspeedDiagnostics();
@@ -54,7 +55,7 @@ void loadImuCalibration();
 bool imuCalibrationValid();
 void initializeInitialAttitude();
 // 校零期间只读取标定压力，向空速滤波器提交无效值。
-AirspeedReading readAirspeedSensor();
+DifferentialPressureReading readAirspeedSensor();
 // 角加速度估计器的专用滤波初始化；由 initializeControlFilters() 调用。
 void initializeAngularAccelerationFilters(float hz);
 void getAngularACC();

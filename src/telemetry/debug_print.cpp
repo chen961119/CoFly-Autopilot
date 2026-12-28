@@ -4,6 +4,8 @@
 #include "diagnostics/rtos_trace.h"
 #include "radio/radio_comm.h"
 #include "control/control_output.h"
+#include "control/control_snapshots.h"
+#include "air_sensor/airspeed_filter.h"
 #include "flight_mode_manager/control_modes.h"
 #include "parameters/control_parameters.h"
 #include "telemetry/diagnostic_frame.h"
@@ -77,16 +79,27 @@ void printAirspeed(int enabled) {
   FlightServiceSample sample;
   copyFlightServiceSample(sample);
   const AirspeedDiagnostics diagnostic = sample.airspeedStatus;
-  char text[256];
+  const auto feedback = ControlSnapshots::latestAirspeed();
+  char text[384];
   const int length = snprintf(text, sizeof(text),
       "[AIRSPEED] airspeed=%.3f (m/s) rx=%u read_ok=%u status=%u raw=%u "
-      "pressure=%.2f zero=%.2f dp=%.2f (Pa) temp=%.2f (C) reads=%lu failed=%lu\n",
+      "pressure=%.2f zero=%.2f dp=%.2f (Pa) temp=%.2f (C) reads=%lu failed=%lu "
+      "stale=%lu fault=%lu rail=%lu mismatch=%lu filtered=%.3f "
+      "late=%lu feedback_ok=%u held=%u flat2s=%u\n",
       sample.airspeed, static_cast<unsigned>(diagnostic.receivedBytes),
       static_cast<unsigned>(diagnostic.readOk), static_cast<unsigned>(diagnostic.status),
       static_cast<unsigned>(diagnostic.pressureCounts), diagnostic.pressurePa,
       diagnostic.zeroPa, diagnostic.differentialPa, diagnostic.temperatureC,
       static_cast<unsigned long>(diagnostic.successfulReads),
-      static_cast<unsigned long>(diagnostic.failedReads));
+      static_cast<unsigned long>(diagnostic.failedReads),
+      static_cast<unsigned long>(diagnostic.staleReads),
+      static_cast<unsigned long>(diagnostic.statusErrors),
+      static_cast<unsigned long>(diagnostic.railErrors),
+      static_cast<unsigned long>(diagnostic.pairErrors),
+      sample.throttleControlOutput.filteredAirspeed,
+      static_cast<unsigned long>(diagnostic.lateReads),
+      static_cast<unsigned>(feedback.valid), static_cast<unsigned>(feedback.held),
+      static_cast<unsigned>(feedback.flat2s));
   if (length <= 0 || static_cast<size_t>(length) >= sizeof(text)) return;
   queueUsbDiagnosticOutput(text, length);
 }

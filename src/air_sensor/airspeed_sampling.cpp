@@ -8,7 +8,7 @@
 #include <Arduino.h>
 
 bool AirSensorState::sample(bool publish, AirspeedSample &out, uint32_t &readCount) {
-  AirspeedReading raw{};
+  DifferentialPressureReading raw{};
   if (airspeedCalibrationActive()) {
     if (publish) pollAirspeedCalibration(); // 校零仍按 50 Hz 读取压力。
     raw.timeUs = micros();
@@ -17,7 +17,7 @@ bool AirSensorState::sample(bool publish, AirspeedSample &out, uint32_t &readCou
     ++readCount;
   }
   if (aircraftId() != 1) return false;
-  filter.update(raw, micros(), ControlParameters::airspeed_lpf_hz);
+  filter.updatePressure(raw, micros(), ControlParameters::airspeed_lpf_hz);
   if (!publish) return false;
   out = filter.publish();
   return true;

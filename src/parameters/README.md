@@ -58,7 +58,10 @@ EEPROM 参数 `sd_param_save_enabled` 默认 1。设为 0 时照常加载 SD 参
 
 空速调试：整数 SD 参数 `usb_airspeed_debug` 默认 0，仅接受 0/1。设为 1 后立即启用 `printAirspeed(int enabled)`，在空速采样之后打印 `[AIRSPEED] airspeed=... (m/s)`；锁定或飞机身份未配置时也可查看。仅通过 USB 发送，忙时跳过，不等待发送空间，不额外读取传感器。参数通过现有延迟保存机制持久化，旧参数文件缺少该项时默认关闭。
 
-空速输出同时包含 `rx`（最近一次接收字节数）、`read_ok`（是否收到完整4字节）、`status`（首字节高2位，未读到完整帧时为255）、`raw`（14位压力计数）、`pressure/zero/dp`（压力、校零值、未截断差压，Pa）、`temp`（℃）、`reads/failed`（完整帧/不完整帧累计次数，包含上电校零）。这些字段为已有采样结果的快照，不增加 I²C 请求；`read_ok=1` 只说明帧完整，不代表传感器状态正常或数据新鲜。读取失败时压力和温度仍可能是旧值，需结合 `read_ok` 判断。空速为0不能单独证明传感器通信正常；无风、负差压截零和读失败都可能表现为0。
+空速诊断的 `airspeed` 为未滤波换算值，`filtered` 为控制器反馈值，单位 m/s。`rx` 表示最后一次总线事务的可读字节数，`read_ok` 表示本次取得通过复读检查的新压力。成功时 `status` 为首帧状态，失败时为被拒绝帧的状态，短读为 255。`raw`（14 位压力计数）、`pressure/zero/dp`（压力、零点、带符号差压，Pa）和 `temp`（℃）保留上次通过检查的数据。
+
+- `reads` 统计接纳的样本，`failed` 统计短读，`stale` 统计第一帧为旧数据，`fault` 统计状态 1 或 3，`rail` 统计压力或温度全零或满码，`mismatch` 统计双读压力差过大或温度码不一致，`late` 统计双读达到 20 ms 被拒收。计数包含启动阶段。
+- `feedback_ok` 表示最近的 50 Hz 反馈可用，`held` 表示该窗口沿用旧反馈，`flat2s` 表示空速超过 2 秒没有变化，仅作观察。诊断只读快照，不增加 I²C 请求。空速为 0 不能单独证明校零成功或传感器在线。
 
 控制模式调试：整数 SD 参数 `usb_control_mode_debug` 默认 0，设为 1 后立即启用 `printControlMode(int enabled)`，打印 `initializeInitialControlMode()` 涉及变量的当前值：currentFlightMode、previousFlightMode、activePitchController、previousPitchController、mixerStrategyCommand、configurationControlScale、configurationAngle（rad）、brakeEnabled、controlModeChanged。FlightMode 数值 0/1 分别表示手动/增稳；PitchController 数值 0/1 分别表示 PID/INDI。仅通过 USB 发送，忙时跳过，参数沿用 SD 延迟保存。
 

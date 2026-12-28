@@ -5,6 +5,7 @@
 #include "config/aircraft_config.h"
 #include "flight_mode_manager/control_modes.h"
 #include "control/control_pipeline.h"
+#include "control/control_snapshots.h"
 #include "hmi/human_interface.h"
 #include "links/interaircraft_comm.h"
 #include "tasks/storage_queue.h"
@@ -87,9 +88,6 @@ SemaphoreHandle_t wire1Mutex;
 ControlSample mixedInput;
 #endif
 
-StaticQueue_t airControl;
-DMAMEM uint8_t airStorage[sizeof(AirspeedSample)];
-QueueHandle_t airQueue;
 ImuPipelineStats stats{};
 
 // 从实际数组推导栈深度，避免注册任务时重复填写字数。
@@ -100,6 +98,8 @@ TaskHandle_t startTask(TaskFunction_t run, const char *name, UBaseType_t priorit
 }
 
 void dispatchControl(uint32_t work) {
+  if (work & ControlWork::Airspeed)
+    xTaskNotify(airspeedHandle, ControlWork::Airspeed, eSetValueWithOverwrite);
   const uint32_t mode = work & (ControlWork::Manual | ControlWork::Stabilize);
   if (mode) xTaskNotify(controlHandle, mode, eSetValueWithOverwrite);
 }
@@ -216,7 +216,7 @@ void flightModeManagerTask(void *) {
 }
 
 void airSensorTask(void *startup) {
-  // 告知 Startup 已完成校零，等空速队列及控制线程全部创建后才开始采样。
+  // 告知 Startup 已完成校零，等控制线程创建后才开始采样。
   calibrateAirspeedSensor();
   xTaskNotifyGive(static_cast<TaskHandle_t>(startup));
   ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -225,9 +225,7 @@ void airSensorTask(void *startup) {
   const TickType_t start = xTaskGetTickCount();
   TickType_t release = start;
   for (;;) {
-    AirspeedSample sample;
-    if (FlightTasks::airSensor(sensor, (release - start) * 1000u, sample, stats))
-      xQueueOverwrite(airQueue, &sample);
+    FlightTasks::airSensor(sensor, (release - start) * 1000u, stats);
     waitForPeriod(release, airSensorPeriod);
   }
 }
@@ -297,7 +295,8 @@ void controllerTask(void *) {
 void airspeedTask(void *) {
   AirspeedSample sample;
   for (;;) {
-    if (xQueueReceive(airQueue, &sample, portMAX_DELAY) != pdPASS) continue;
+    if (xTaskNotifyWait(0, UINT32_MAX, nullptr, portMAX_DELAY) != pdTRUE) continue;
+    if (!ControlSnapshots::takeAirspeed(sample)) continue;
 #if !COFLY_BUILD_HIL
     if (!controlEnabled()) continue;
     FrameRx::ControlWindow rxWindow;
@@ -375,8 +374,7 @@ void startupTask(void *) {
   FlightTasks::initializeFlight(mixedInput);
 #endif
 
-  // 准备服务线程和空速结果队列。
-  airQueue = xQueueCreateStatic(1, sizeof(AirspeedSample), airStorage, &airControl);
+  // 准备服务线程。
   hmiHandle = startTask(hmiTask, "HMI", 2, hmiStack, hmiTcb);
 #if COFLY_BUILD_HIL
   done = xEventGroupCreateStatic(&doneStorage);
@@ -409,8 +407,7 @@ void startupTask(void *) {
   mixerHandle = startTask(mixerTask, "Mixer", flightPriority, mixerStack, mixerTcb);
 
   if (!servicesReady || !hmiHandle || (needsRadio && (!radioHandle || !flightModeManagerHandle)) ||
-      !linksHandle || !airQueue ||
-      !imuHandle || !controlHandle ||
+      !linksHandle || !imuHandle || !controlHandle ||
       !airspeedHandle || !mixerHandle) {
     configASSERT(false);
     for (;;) {} // Keep the locked outputs and never release a partial set of workers.
@@ -473,7 +470,7 @@ bool Hil::dispatch(Hil::Job job) {
 }
 
 bool Hil::dispatchControllers(uint32_t work, const AirspeedSample *air) {
-  if (air && xQueueOverwrite(airQueue, air) != pdPASS) return false;
+  if (air) ControlSnapshots::publishAirspeed(*air);
   dispatchControl(work);
   return waitForWork(work);
 }

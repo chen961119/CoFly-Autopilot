@@ -27,7 +27,7 @@ void storage();
 
 // 按周期运行。
 void imu(Imu::RawBatch &batch, ImuPipelineStats &stats);
-bool airSensor(AirSensorState &sensor, uint32_t elapsedUs, AirspeedSample &out, ImuPipelineStats &stats);
+void airSensor(AirSensorState &sensor, uint32_t elapsedUs, ImuPipelineStats &stats);
 void rotate();
 void hmi(const ControlSample &mixedInput);
 void logger(const ControlSample &mixed);
