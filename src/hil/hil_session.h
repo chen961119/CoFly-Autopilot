@@ -10,6 +10,8 @@ public:
   virtual ~Backend()=default;
   virtual void describe(uint8_t helloAck[64])=0;
   virtual uint16_t importChunk(const Decoded&){return 1;}
+  virtual uint16_t tune(const Decoded&){return 1;}
+  virtual const uint8_t *usbRequest(bool, bool, uint8_t, bool){return nullptr;}
   virtual bool importPending()const{return false;}
   virtual bool canStartSession()const{return true;} // 配置保存屏障；主机纯协议后端默认不受硬件配置影响。
   virtual void beginQuiescence()=0; virtual bool quiescent(uint32_t nowMs)=0;
@@ -43,6 +45,7 @@ private:
   uint32_t retired[8]{};uint8_t retiredIndex=0;
   // A relay executes PREPARE, six link actions, RUN and COMMIT.
   static constexpr unsigned StepCacheSize=9;
+  Cache tuning{};
   Cache setup[2]{},now[StepCacheSize]{},previous[StepCacheSize]{};Cache*pending=nullptr;
   Action pendingAction{};uint8_t pendingMask=0;uint32_t pendingHashes[2]{},pendingStarted=0;
   bool pendingQuiet=false,pendingRun=false;

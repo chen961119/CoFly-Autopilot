@@ -1,4 +1,4 @@
-// [HIL CFG 2026-10-28 v2.0] 配置阶段显式参数读写/EEPROM机号保存；会话期冻结配置和OLED。Firmware=0x26102802；2ms/10ms与控制核心不变。
+// 持久配置只在空闲期修改。运行中的参数由仿真会话管理。
 // [CoFly HIL 2026-10-27 v1.0] 新飞行基线：528c840b04296e903bf9f42cbf5d01fbae19a33c
 // 职责与边界：挂载 SD 只读加载新参数表/按名称索引及原迁移读取策略，禁止 EEPROM/SD 回写和原保存命令轮询。HIL NODE 仅在网络启动前覆盖 RAM 身份，不持久化。
 // CoFly HIL NEW | 2026-10-21 v1.0
@@ -6,6 +6,7 @@
 #include "config/hil_config.h"
 #if COFLY_BUILD_HIL
 #include "hil/hil_profile.h"
+#include "storage/parameter_sd.h"
 #include "hil/hil_output.h"
 #include "parameters/control_parameters.h"
 #include "hil/hil_protocol.h"
@@ -40,7 +41,10 @@ void hilDescribeProfile(uint8_t p[64]){
     if(rev[i]<0)flags|=1u<<(8+i);
     if(mode[i])flags|=1u<<(16+i);
   }
-  Hil::put32(p+24,flags|Hil::VirtualSupported|(Hil::parametersActive()?Hil::VirtualActive:0u));
+#if !defined(COFLY_BUILD_SIL)
+  flags |= Hil::UsbTuning;
+#endif
+  Hil::put32(p+24,flags|Hil::VirtualSupported|Hil::VirtualTuning|(ParameterSD::saveEnabled ? (1u<<25) : 0u)|(Hil::parametersActive()?Hil::VirtualActive:0u));
   Hil::put32(p+28,uint32_t(aircraftId()));uint16_t low[5]{},high[5]{},locked[5]{};hilPwmContract(low,high,locked);
   for(unsigned i=0;i<5;++i){Hil::put16(p+32+2*i,low[i]);Hil::put16(p+42+2*i,high[i]);Hil::put16(p+52+2*i,locked[i]);}
 }

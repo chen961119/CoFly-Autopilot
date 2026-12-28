@@ -70,14 +70,14 @@ PARAM SET 5 usb_loop_rate_debug 1
 
 ## 实板调度追踪
 
-把 [flight_config.h](../src/config/flight_config.h) 中的 `COFLY_RTOS_TRACE` 设为 1，使用 `pio run -e teensy41` 构建。默认值为 0，HIL 始终关闭。按[实板追踪说明](../tools/rtos_trace/README.md)记录和下载文件，在[离线时间轴](../tools/rtos_trace/index.html)中检查 `Startup` 删除、任务就绪到切入的等待，以及被切出的任务如何恢复。记录期间先不要浏览 SD 卡，首次打开文件会话将结束本次追踪。对照普通版和追踪版的 `missed`、`imu_missed`、`log_drops`，检查记录本身的影响。
+把 [flight_config.h](../src/config/flight_config.h) 中的 `COFLY_RTOS_TRACE` 设为 1，使用 `pio run -e teensy41` 构建。默认值为 0，HIL 始终关闭。按[实板追踪说明](../tools/testing/rtos_trace/README.md)记录和下载文件，在[离线时间轴](../tools/testing/rtos_trace/index.html)中检查 `Startup` 删除、任务就绪到切入的等待，以及被切出的任务如何恢复。记录期间先不要浏览 SD 卡，首次打开文件会话将结束本次追踪。对照普通版和追踪版的 `missed`、`imu_missed`、`log_drops`，检查记录本身的影响。
 
 ## 电脑端回放
 
-在仓库根目录执行 `python tools/rtos_replay/run.py`。工具使用 `CXX` 指定的 C++17 编译器，默认 `g++`。可附加编队规模，例如 `python tools/rtos_replay/run.py 1 3`。默认覆盖单机、3、5、7 机配置及编队左右分支。
+在仓库根目录执行 `python tools/testing/rtos_replay/run.py`。工具使用 `CXX` 指定的 C++17 编译器，默认 `g++`。可附加编队规模，例如 `python tools/testing/rtos_replay/run.py 1 3`。默认覆盖单机、3、5、7 机配置及编队左右分支。
 
 数传回放由 USB 包、X6 接收事件、回复及发送期限驱动，使用合成的 122 项参数表，按 115200 / 8N1 模拟 X6，与 USB 同时处理命令。测试在传输期间暂停参数任务、限制串口可写空间、注入拥塞和不完整命令。检查四类上报的序号、频率、参数回复和恢复过程。另检查参数任务空闲时不被周期唤醒、写入期间再次改参、写入失败重试，以及文件会话期间暂停 SD 保存且 EEPROM 仍可保存。
 
-完成上面的回放后，在已安装 pySerial、Tk 的地面站环境运行 `python tools/rtos_replay/telemetry_check.py --ui`，确保编译器的运行库在 PATH 中。界面测试只连接模拟串口，检查丢失 CONFIG、心跳超时、串口断开、写入确认丢失及旧固件轮询。
+完成上面的回放后，在已安装 pySerial、Tk 的地面站环境运行 `python tools/testing/rtos_replay/telemetry_check.py --ui`，确保编译器的运行库在 PATH 中。界面测试只连接模拟串口，检查丢失 CONFIG、心跳超时、串口断开、写入确认丢失及旧固件轮询。
 
 回放使用固件中的控制器、混控器和机间串口解析器，模拟输入时钟、串口和外设。用例覆盖外环先于内环执行、两种模式均由 IMU 触发、机间近同时到帧、INDI 时间戳零阶保持、重复通知、快照覆盖、三方到达次序、单侧中断与恢复、模式切换、忙串口重试和损坏帧。回放按顺序调用各任务的处理函数。实际的 FreeRTOS 抢占、任务栈余量、串口延迟、执行周期和输出波形仍需按上文上板验证。

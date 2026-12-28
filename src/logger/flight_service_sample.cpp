@@ -12,6 +12,7 @@
 #include "system/flight_lock.h"
 
 #if COFLY_BUILD_HIL
+#include "hil/hil_clock.h"
 #include "hil/hil_output.h"
 #endif
 
@@ -103,6 +104,7 @@ const FlightServiceSample &captureHilLogSample(bool header) {
   if (!header) {
     latchInteraircraftInputs();
     captureFlightServices(latestSample, &hilMixedInput());
+    latestSample.sampledMs = uint32_t(Hil::simulationUs()/1000u);
   }
   return latestSample;
 }

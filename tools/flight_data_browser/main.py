@@ -12,6 +12,8 @@ import tempfile
 
 import numpy as np
 
+from layout_tools import LayoutTools
+from layouts import aligned
 from data import LogError, compute_spectrum, display_series, load_log
 
 
@@ -90,7 +92,7 @@ def export_csv(log, destination, columns, bounds):
             temporary.unlink(missing_ok=True)
 
 
-class Browser:
+class Browser(LayoutTools):
     def __init__(self, root, files=(), options=None):
         import tkinter as tk
         from tkinter import ttk
@@ -267,12 +269,13 @@ class Browser:
         chart_header = ttk.Frame(right, style="Surface.TFrame")
         chart_header.pack(fill="x", padx=6, pady=(2, 6))
         ttk.Label(chart_header, text="数据视图", style="Section.TLabel").pack(side="left")
+        self.setup_layout_tools()
         self.view_summary = tk.StringVar(value="未选择变量")
         ttk.Label(chart_header, textvariable=self.view_summary, style="Muted.TLabel").pack(side="right")
         self.figure = Figure(figsize=(10, 8), dpi=100, facecolor=COLORS["surface"])
         self.canvas = ChartCanvas(self.figure, master=right)
         self.toolbar = ChartToolbar(self.canvas, right, self.report_action, self.export_current_csv,
-                                    self.restore_current_view, self.autoscale_current_y)
+                                    self.restore_current_view, self.autoscale_current_y, self)
         self.toolbar.configure(background=COLORS["surface"])
         for widget in self.toolbar.winfo_children():
             if isinstance(widget, (tk.Button, tk.Checkbutton)):
@@ -295,7 +298,10 @@ class Browser:
         root.update_idletasks()
         sidebar_min = left.winfo_reqwidth()
         pane.paneconfigure(left, minsize=sidebar_min, width=sidebar_min)
-        root.minsize(max(1040, sidebar_min + 360 + 36), 700)
+        tools_width = sum(w.winfo_reqwidth() + 4 for w in self.toolbar.winfo_children()
+                          if isinstance(w, (tk.Button, tk.Checkbutton, tk.Frame)))
+        pane.paneconfigure(right, minsize=tools_width + 24)
+        root.minsize(max(1040, sidebar_min + tools_width + 64), 700)
         root.drop_target_register(DND_FILES)
         root.dnd_bind("<<Drop>>", self.drop_paths)
         self.poll_job = root.after(100, self.poll)
@@ -549,6 +555,9 @@ class Browser:
                 future.cancel()
             self.requests.pop(path, None)
             self.logs.pop(path, None)
+            self.time_offsets.pop(path, None)
+            self.assigned_roles.pop(path, None)
+            self.layout_labels = {e: v for e, v in self.layout_labels.items() if e[0] != path}
             self.signatures.pop(path, None)
         self.file_order = [path for path in self.file_order if path not in selected]
         self.transforms = {entry: value for entry, value in self.transforms.items() if entry[0] not in selected}
@@ -604,7 +613,7 @@ class Browser:
 
     def update_groups(self, active=None):
         active = self.group_box.current() if active is None else active
-        self.group_box["values"] = [f"子图 {i + 1}" for i in range(len(self.groups))]
+        self.group_box["values"] = [self.panel_title(i) for i in range(len(self.groups))]
         if self.groups:
             self.group_box.current(min(max(0, active), len(self.groups) - 1))
         else:
@@ -632,7 +641,8 @@ class Browser:
         if len(paths) != 1:
             self.status.set("导出 CSV 时，请在当前子图中选择同一个文件的变量。")
             return
-        log = self.logs[selected[0][0]]
+        path = selected[0][0]
+        log = aligned(self.logs[path], self.time_offsets.get(path, 0))
         destination = filedialog.asksaveasfilename(
             parent=self.root, title="导出 CSV", initialdir=str(log.path.parent),
             initialfile=log.path.stem + "_selected.csv", defaultextension=".csv",
@@ -673,6 +683,8 @@ class Browser:
             else:
                 self.append_group()
         self.layout_rows, self.layout_columns = rows, columns
+        self.row_count.set(str(rows))
+        self.column_count.set(str(columns))
         self.update_groups(active)
         self.select_group()
         self.plot()
@@ -710,6 +722,7 @@ class Browser:
         self.update_groups(index)
         self.select_group()
         self.plot()
+        self.panel_names.pop(removed_id, None)
         self.group_views.pop(removed_id, None)
         self.transform_exclusions.pop(removed_id, None)
         self.report_action(f"删除子图 · 原子图 {index + 1}；后续子图已前移，剩余 {len(self.groups)} 个")
@@ -828,6 +841,7 @@ class Browser:
             return "break"
         for entry in entries:
             self.transforms[entry] = (scale, offset)
+            self.layout_labels.pop(entry, None)
         self.plot()
         self.report_action(f"应用显示变换 · 缩放 ×{scale:g}，偏移 {offset:+g} · {len(entries)} 个变量")
         return "break"
@@ -839,6 +853,7 @@ class Browser:
             return
         for entry in entries:
             self.transforms.pop(entry, None)
+            self.layout_labels.pop(entry, None)
         self.scale.set("1")
         self.offset.set("0")
         self.plot()
@@ -846,7 +861,7 @@ class Browser:
 
     def series(self, entry):
         path, column = entry
-        log = self.logs[path]
+        log = aligned(self.logs[path], self.time_offsets.get(path, 0))
         scale, offset = self.transforms.get(entry, (1, 0))
         values = log.data[:, column]
         if scale != 1 or offset != 0:
@@ -857,6 +872,9 @@ class Browser:
         path, column = entry
         log = self.logs[path]
         scale, offset = self.transforms.get(entry, (1, 0))
+        if entry in self.layout_labels:
+            role = self.assigned_roles.get(path) or self.file_label(path)
+            return f"{role} · {self.layout_labels[entry]}"
         label = f"{self.file_label(path)} | {log.columns[column]}"
         changes = []
         if scale != 1:
@@ -888,7 +906,7 @@ class Browser:
                     if text.get_gid() == "panel-title":
                         text.set_color(color)
             else:
-                ax.set_title(f"子图 {index + 1}", loc="left", fontsize=10, fontweight="bold", color=color, pad=10)
+                ax.set_title(self.panel_title(index), loc="left", fontsize=10, fontweight="bold", color=color, pad=10)
         self.canvas.draw_idle()
 
     def plot(self):
@@ -930,10 +948,13 @@ class Browser:
             # Stable IDs preserve vertical views across layout changes.
             self.plotted_groups.append((group_id, signature))
             previous = self.group_views.get(group_id)
-            style_axes(ax, f"子图 {group_index + 1}", active=group_index == max(0, self.group_box.current()), dense=dense)
-            ax.set_ylabel("显示值", color=COLORS["muted"])
-            ax.tick_params(labelbottom=True)
-            ax.set_xlabel("相对时间 (s)", color=COLORS["muted"])
+            style_axes(ax, self.panel_title(group_index), active=group_index == max(0, self.group_box.current()), dense=dense)
+            if not dense:
+                ax.set_ylabel("显示值", color=COLORS["muted"])
+            if not dense or group_index + 1 == len(self.groups) or row == self.layout_rows - 1:
+                ax.set_xlabel("相对时间 (s)", color=COLORS["muted"])
+            else:
+                ax.tick_params(labelbottom=False)
             for entry in self.ordered_entries(group):
                 if entry[0] not in self.logs or entry[1] >= len(self.logs[entry[0]].columns):
                     continue
@@ -980,8 +1001,8 @@ class Browser:
                  if path in self.logs and column < len(self.logs[path].columns)}
         if not paths:
             return None
-        lower = min(float(self.logs[path].time[0]) for path in paths)
-        upper = max(float(self.logs[path].time[-1]) for path in paths)
+        lower = min(float(self.logs[path].time[0])+self.time_offsets.get(path,0) for path in paths)
+        upper = max(float(self.logs[path].time[-1])+self.time_offsets.get(path,0) for path in paths)
         return (lower, upper) if upper > lower else None
 
     def restore_current_view(self):

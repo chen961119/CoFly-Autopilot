@@ -5,7 +5,7 @@ function [vars, modelName, scenarioSpec] = coflyRtInitWorkspace(cfg, prepareOnly
 %   完成以下工作（全程不主动发 UDP 报文，随后可在 Simulink 直接点绿色 Run）：
 %     1. 校验 MATLAB、Windows x64 平台与本包 build/ 下的相关 MEX；
 %     2. 添加本包搜索路径并检查是否有旧版同名模型处于打开状态；
-%     3. 按对象准备多体配平变量或 Flexible 对应构型和配平点附近的油门增益；
+%     3. 按对象准备多体配平变量或 Flexible 的构型和动力数据；
 %     4. 配置目标网络端点（'bench' 实物、'sil' 本机飞控或 'loopback' 通信测试）；
 %     5. 生成基础工作区控制变量 CL_RT_* 与遥控校准变量 CL_RC_*；
 %     6. 将变量写入模型工作区与基础工作区，并可选自动打开对应 Simulink 模型。
@@ -25,10 +25,12 @@ n=rtCfg.Count;
 
 defaults = struct( ...
     'Plant',                       'multibody', ...
-    'FlexibleThrustSlope',         .01, ...
     'ControlSource',               'script', ...
     'TargetEndpoint',              'loopback', ...
     'StopTime_s',                  10.0, ...
+    'TriggerMode',                 'auto', ...
+    'TriggerTime_s',               [], ...
+    'RadioRate_Hz',                100, ...
     'ScenarioMode',                'roll_step', ...
     'TrimMode',                    'flat_cooperative', ...
     'InitialRollPerturbation_deg', 2.0, ...
@@ -77,9 +79,14 @@ assert(ismember(endpointMode, {'bench', 'sil', 'loopback'}), ...
     'CoFlyRT:InvalidEndpoint', ...
     'TargetEndpoint 仅支持 ''bench''、''sil'' 或 ''loopback''。');
 
-validateattributes(cfg.StopTime_s, {'double'}, {'real', 'finite', 'scalar', 'positive'});
+validateattributes(cfg.StopTime_s, {'double'}, {'real','scalar','positive','nonnan'});
+continuous=isinf(cfg.StopTime_s);
+if continuous
+    assert(~cfg.RecordRawPackets && cfg.TickCount==0,'CoFlyRT:Continuous','Inf 要求 RecordRawPackets=false 且 TickCount=0。')
+end
+manual=strcmp(validatestring(cfg.TriggerMode,{'auto','manual'}),'manual');
 dt = rtCfg.HilStep_s;
-assert(abs(cfg.StopTime_s / dt - round(cfg.StopTime_s / dt)) < 1e-9, ...
+assert(continuous || abs(cfg.StopTime_s / dt - round(cfg.StopTime_s / dt)) < 1e-9, ...
     'CoFlyRT:InvalidStopTime', 'StopTime_s 必须是 0.002 s 的整数倍。');
 
 recordRaw = logical(cfg.RecordRawPackets);
@@ -87,7 +94,7 @@ maxAllowedS = rtCfg.MaxStepsCompact * dt;
 if recordRaw
     maxAllowedS = rtCfg.MaxStepsRaw * dt;
 end
-assert(cfg.StopTime_s <= maxAllowedS + 1e-9, ...
+assert(continuous || cfg.StopTime_s <= maxAllowedS + 1e-9, ...
     'CoFlyRT:StopTimeExceedsLimit', ...
     '当前 RecordRawPackets=%d 允许最长仿真 %.1f s；若需最长 %.1f s 请设 RecordRawPackets=false。', ...
     double(recordRaw), maxAllowedS, rtCfg.MaxStepsCompact * dt);
@@ -141,7 +148,6 @@ if strcmp(controlSource,'rc_test')
     requiredMex={};
 elseif flexible
     assert(cfg.GuidanceMode==0,'CoFlyRT:FlexibleGuidance','flexible 仅支持脚本或遥控直通，请设置 GuidanceMode=0');
-    validateattributes(cfg.FlexibleThrustSlope,{'double'},{'scalar','real','finite','positive'});
     requiredMex={'cofly_rt_lockstep_sfun','flexible_sfun','flexible_mex'};
 else
     if n==3
@@ -171,10 +177,10 @@ if ~prepareOnly
     assert(isfile(stamp) && isfile(modelPath),'CoFlyRT:BuildRequired',...
         '缺少 %d 机 %s 的构建产物，请先运行 buildHIL。',n,plant)
     data=load(stamp,'info');
-    assert(isfield(data.info,'surfaceInput') && data.info.surfaceInput==3 && ...
-        (~flexible || (isfield(data.info,'flexibleElevator') && data.info.flexibleElevator==1)) && ...
+    assert(isfield(data.info,'liveStation') && isfield(data.info,'surfaceInput') && data.info.surfaceInput==3 && ...
+        (~flexible || (isfield(data.info,'flexibleActuators') && data.info.flexibleActuators==1)) && ...
         data.info.count==n && strcmp(data.info.release,version('-release')) && ...
-        ismember(modelName,data.info.models),'CoFlyRT:BuildRequired','舵面接口、机数或 MATLAB 版本不匹配，请重新运行 buildHIL。')
+        ismember(modelName,data.info.models),'CoFlyRT:BuildRequired','执行机构接口、机数或 MATLAB 版本不匹配，请重新运行 buildHIL。')
     if bdIsLoaded(modelName)
         assert(strcmpi(get_param(modelName,'FileName'),modelPath),'CoFlyRT:ModelConflict',...
             '已有另一份同名模型，请先保存并关闭 %s。',modelName)
@@ -188,7 +194,6 @@ vars.CL_RT_Count = n;
 if flexible
     vars.CL_Flexible_Case=fullfile(pkgRoot,'plants','flexible','data',sprintf('case%d.bin',n));
     assert(isfile(vars.CL_Flexible_Case),'CoFlyRT:FlexibleCase','缺少对应构型 %s',vars.CL_Flexible_Case);
-    vars.CL_Flexible_Slope=cfg.FlexibleThrustSlope;
 end
 vars.CL_ControlSource      = controlSource;
 vars.CL_RT_Step_s          = dt;
@@ -202,12 +207,13 @@ vars.CL_RT_PkgRoot         = pkgRoot;
 vars.CL_RT_EndpointMode    = endpointMode;
 vars.CL_RT_FlightParams    = struct();
 vars.CL_RT_VirtualFiles    = uint8([]);
+vars.CL_RT_ParamDir        = '';
 validateattributes(cfg.VirtualParamImport,{'logical'},{'scalar'})
 if cfg.VirtualParamImport && ~strcmp(controlSource,'rc_test')
     assert(~strcmp(endpointMode,'loopback'),'CoFlyRT:VirtualEndpoint',...
         '虚拟参数导入需要 sil 或 bench。loopback 仅返回预设 PWM。')
-    paramsDir=fullfile(pkgRoot,'plants',plant,'params');
-    [vars.CL_RT_FlightParams,vars.CL_RT_VirtualFiles]=coflyReadFlightParams(paramsDir,n);
+    vars.CL_RT_ParamDir=fullfile(pkgRoot,'plants',plant,'params');
+    [vars.CL_RT_FlightParams,vars.CL_RT_VirtualFiles]=coflyReadFlightParams(vars.CL_RT_ParamDir,n);
 end
 
 % 与 Test_RC_Joystick.slx 完全兼容的遥控器校准变量
@@ -220,13 +226,31 @@ vars.CL_RC_Deadzone    = double(cfg.RC.Deadzone);
 vars.CL_RC_DefaultNorm = reshape(double(cfg.RC.DefaultNorm), 8, 1);
 vars.CL_RC_PwmRangeUs  = reshape(double(cfg.RC.PwmRange_us), 3, 1);
 
-if strcmp(controlSource, 'script')
-    [vars.CL_RT_RadioScenario, scenarioSpec] = coflyRtBuildRadioScenario( ...
-        cfg.ScenarioMode, cfg.StopTime_s, cfg.CustomScenario);
-else
-    [vars.CL_RT_RadioScenario, scenarioSpec] = coflyRtBuildRadioScenario( ...
-        'hold', cfg.StopTime_s, []);
+mode=cfg.ScenarioMode;
+if ~strcmp(controlSource,'script'),mode='hold';end
+% 工况相对时间与仿真停止时间相互独立。只有 Run 的首个时刻使用自动触发绝对时间。
+duration=26;
+if strcmpi(mode,'custom') && ~isempty(cfg.CustomScenario)
+    duration=max(duration,ceil(cfg.CustomScenario(end,1)));
+elseif strcmpi(mode,'roll_step') && cfg.StopTime_s<=5 && ~manual
+    duration=5;
 end
+[vars.CL_RT_RadioScenario,scenarioSpec]=coflyRtBuildRadioScenario(mode,duration,cfg.CustomScenario,vars.CL_RT_FlightParams);
+radio=vars.CL_RT_RadioScenario;
+vars.CL_RT_Sequence=[radio.time radio.signals.values];
+vars.CL_RT_Receiver=coflyReceiverConfig(vars.CL_RT_FlightParams,cfg.RadioRate_Hz);
+trigger=cfg.TriggerTime_s;
+if isempty(trigger),trigger=radio.time(2);end
+validateattributes(trigger,{'double'},{'scalar','finite','real','nonnegative'})
+if manual, trigger=-1;end
+vars.CL_RT_Trigger=trigger;
+definitions=uint8([]);
+if ~isempty(vars.CL_RT_ParamDir)
+    descriptors=fullfile(buildDir,'sil',sprintf('n%d',n),'parameters.tsv');
+    assert(isfile(descriptors),'CoFlyRT:BuildRequired','缺少仿真参数定义，请先运行 buildHIL。')
+    definitions=uint8(fileread(descriptors));
+end
+vars.CL_RT_Live={double(strcmp(endpointMode,'sil')),'',definitions};
 
 %% 5. 若非纯遥控器标定模式，执行三机配平并配置模型与 UDP 端点
 plantVars=struct;
@@ -273,24 +297,34 @@ if ~strcmp(controlSource, 'rc_test')
     % 每次初始化显式设置，避免上次临时参数在关闭开关后继续生效。
     codec=[modelName '/UDP_transaction_at_2ms/CoFly V2 encode and decode MEX'];
     args='CL_RT_SessionId, CL_RT_TickCount, CL_RT_Step_s, CL_RT_RecordRawPackets';
-    if cfg.VirtualParamImport
-        args=sprintf('%s, %d, CL_RT_Count, CL_RT_VirtualFiles',args,flexible || n~=3);
-    elseif n~=3
-        args=sprintf('%s, 1, %d',args,n);
-    elseif flexible
-        args=[args ', 1'];
+    args=sprintf('%s, %d, CL_RT_Count, CL_RT_VirtualFiles, CL_RT_Receiver, CL_RT_Live',args,flexible || n~=3);
+    setIfDifferent(modelName,'InitFcn','coflyBeginRun;')
+    if strcmp(controlSource,'script')
+        if manual, label='手动 ON / OFF'; else, label=sprintf('自动  %g s',trigger);end
+        setIfDifferent([modelName '/Trigger'],'AttributesFormatString',label)
+        setIfDifferent([modelName '/Trigger'],'sw','0')
+    end
+    limit='inf';if continuous,limit='15000';end
+    sinks=find_system(modelName,'BlockType','ToWorkspace');
+    for k=1:numel(sinks),setIfDifferent(sinks{k},'MaxDataPoints',limit);end
+    scopes=find_system(modelName,'BlockType','Scope');
+    for k=1:numel(scopes)
+        displayConfig=get_param(scopes{k},'ScopeConfiguration');
+        displayConfig.DataLoggingLimitDataPoints=continuous;
+        if continuous,displayConfig.DataLoggingMaxPoints='15000';end
     end
     setIfDifferent(codec,'Parameters',args)
     if strcmp(endpointMode,'sil') || (cfg.AutoStartMock && strcmp(endpointMode,'loopback'))
         setIfDifferent(modelName,'StartFcn','coflyLoopback(''start'',bdroot);')
-        setIfDifferent(modelName,'StopFcn','coflyLoopback(''stop'',bdroot);coflyRtHilStopSummary(bdroot);')
+        setIfDifferent(modelName,'StopFcn','coflyEndRun;coflyLoopback(''stop'',bdroot);coflyRtHilStopSummary(bdroot);')
     else
         setIfDifferent(modelName,'StartFcn','')
-        setIfDifferent(modelName,'StopFcn','coflyRtHilStopSummary(bdroot);')
+        setIfDifferent(modelName,'StopFcn','coflyEndRun;coflyRtHilStopSummary(bdroot);')
     end
 
     % 设置实时限速模式（EnablePacing）：手飞自动开启 1.0x 限速，脚本测试默认全速
     pacingMode = resolvePacingSetting(cfg.EnableRealTimePacing, controlSource);
+    if (continuous || manual) && strcmpi(string(cfg.EnableRealTimePacing),"auto"),pacingMode='on';end
     setIfDifferent(modelName, 'EnablePacing', pacingMode);
     if strcmp(pacingMode, 'on')
         setIfDifferent(modelName, 'PacingRate', '1');
@@ -324,9 +358,9 @@ if cfg.Verbose
         fprintf('下一步操作   : 在 Test_RC_Joystick 窗口点绿色 Run，拨动遥控器观察右侧 Display！\n');
     else
         if flexible
-            fprintf('flexible      : %.3f s，2 ms 广义 α，油门增益 %.6g N/μs（仿真）\n',vars.CL_RT_StopTime,vars.CL_Flexible_Slope);
+            fprintf('flexible      : %.3f s，2 ms 广义 α，油门延迟 10 ms，时间常数 15 ms\n',vars.CL_RT_StopTime);
         else
-            fprintf('仿真时长     : %.3f s（2 ms 步长 / RK4；最长支持 600 s 精简日志或 60 s 原始抓包）\n', ...
+            fprintf('仿真时长     : %.3f s（2 ms 步长 / RK4）\n', ...
             vars.CL_RT_StopTime);
             fprintf('外环制导     : CL_RT_GuidanceMode = %d（0=直通控制 | 1=L1+TECS外环占位接口）\n', ...
             vars.CL_RT_GuidanceMode);
@@ -344,7 +378,7 @@ if cfg.Verbose
         fprintf('网络端点 (%s): PC=%s:%d <-> Boards=%s:%d\n', ...
             endpointMode, net.PC, net.PwmPort, strjoin(net.Boards,'/'), net.BoardPort);
         if ~isempty(fieldnames(vars.CL_RT_FlightParams))
-            fprintf('虚拟参数导入 : 开，Run 时向 %d 块飞控分发，仅本次 RAM 有效。%s\n',n,paramsDir)
+            fprintf('虚拟参数导入 : 初始化加载 %d 份参数，运行中由地面站调参。%s\n',n,vars.CL_RT_ParamDir)
             fprintf('HIL 固件始终关闭 usb_commandlink_debug 和 usb_sensorlink_debug。\n')
         elseif strcmp(endpointMode,'bench')
             fprintf('虚拟参数导入 : 关，使用各板自身的参数。\n')

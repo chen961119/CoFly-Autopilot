@@ -15,17 +15,24 @@ class ChartToolbar(NavigationToolbar2Tk):
         ("Subplots", "设置图表布局", "subplots", "configure_subplots"),
         ("Save", "保存图片", "filesave", "save_figure"),
         ("CSV", "导出当前子图所选变量为 CSV", None, "export_csv"),
+        (None, None, None, None),
+        ("读取布局", "读取已保存的绘图布局", None, "choose_layout"),
+        ("保存布局", "保存当前绘图布局", None, "write_layout"),
+        ("机号与对时", "设置各日志的机号和时间偏移", None, "align_logs"),
     )
 
-    def __init__(self, canvas, window, on_action, on_export, on_home, on_autoscale_y):
+    def __init__(self, canvas, window, on_action, on_export, on_home, on_autoscale_y, layouts):
         self.on_action = on_action
         self.on_export = on_export
         self.on_home = on_home
         self.on_autoscale_y = on_autoscale_y
+        self.choose_layout = layouts.choose_layout
+        self.write_layout = layouts.write_layout
+        self.align_logs = layouts.align_logs
         super().__init__(canvas, window)
 
     def _Button(self, text, image_file, toggle, command):
-        if text not in ("CSV", "纵轴自适应"):
+        if text not in ("CSV", "纵轴自适应", "读取布局", "保存布局", "机号与对时"):
             return super()._Button(text, image_file, toggle, command)
         button = tk.Button(self, text=text, font="TkDefaultFont", command=command, width=3 if text == "CSV" else 0,
                            padx=5, pady=3, relief="flat", overrelief="groove", borderwidth=1)

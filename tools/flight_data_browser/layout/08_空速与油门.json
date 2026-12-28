@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "空速与油门",
+  "rows": 3,
+  "columns": 2,
+  "plots": [
+    {"title": "空速 (m/s)", "series": [
+      {"board":"A","field":"throttleControlOutput.airspeedTarget","label":"目标"},
+      {"board":"A","field":"throttleControlOutput.filteredAirspeed","label":"反馈"},
+      {"board":"A","field":"airspeed","label":"传感器"}
+    ]},
+    {"title": "空速误差 (m/s)", "series": [
+      {"board":"A","field":"throttleControlOutput.airspeedError","label":"误差"}
+    ]},
+    {"title": "闭环状态", "series": [
+      {"board":"A","field":"throttleControlOutput.speedControlActive","label":"启用"}
+    ]},
+    {"title": "油门指令", "series": [
+      {"board":"A","field":"targets.throttle","label":"目标"},
+      {"board":"A","field":"throttleControlOutput.throttleCommand","label":"基础油门"}
+    ]},
+    {"title": "积分贡献", "series": [
+      {"board":"A","field":"throttleControlOutput.integralTerm","label":"I"}
+    ]},
+    {"title": "三机油门", "series": [
+      {"board":"A","field":"commands.local.throttle","label":"混控后"},
+      {"board":"B","field":"commands.local.throttle","label":"混控后"},
+      {"board":"C","field":"commands.local.throttle","label":"混控后"}
+    ]}
+  ]
+}

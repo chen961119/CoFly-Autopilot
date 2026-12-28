@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "等效滚转",
+  "rows": 2,
+  "columns": 2,
+  "plots": [
+    {"title": "等效滚转角 (°)", "series": [
+      {"board":"A","field":"targets.roll","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"equivalentRollControlOutput.equivalentRollAngle","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "等效角速度 (°/s)", "series": [
+      {"board":"A","field":"equivalentRollControlOutput.rateTarget","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"equivalentRollControlOutput.equivalentRollRate","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "滚转控制量", "series": [
+      {"board":"A","field":"equivalentRollControlOutput.pidOutput","label":"PID"},
+      {"board":"A","field":"equivalentRollControlOutput.filteredPidOutput","label":"滤波后"}
+    ]},
+    {"title": "控制量变化率 (1/s)", "series": [
+      {"board":"A","field":"equivalentRollControlOutput.filteredPidOutputDerivative","label":"滤波后"}
+    ]}
+  ]
+}

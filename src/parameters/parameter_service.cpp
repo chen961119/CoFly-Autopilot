@@ -6,6 +6,7 @@
 #endif
 #if COFLY_BUILD_HIL
 #include "links/interaircraft_comm.h"
+#include "hil/hil_virtual_params.h"
 #endif
 #include "telemetry/ground_station_service.h"
 #include "storage/sd_file_service.h"
@@ -51,6 +52,16 @@ bool storageReady;
 // 配置快照保留真正参数值；控制RAM里的两个调试抑制覆盖和临时机号不会被误持久化。
 double hilConfiguredValues[MAX_PARAMETERS];
 bool hilConfiguration = true;
+uint32_t hilSessionId = 0;
+bool hilTuning = false, hilSaveFailed = false;
+struct UsbEdit {
+  bool pending = false, offered = false;
+  uint32_t id = 0, started = 0;
+  size_t index = 0;
+  char record[64]{};
+  char value[VALUE_SIZE]{};
+};
+UsbEdit edit;
 #endif
 std::atomic<bool> rebootRequired{false};
 std::atomic<bool> maintenanceBusy{false};
@@ -68,6 +79,7 @@ enum class StorageNotice { None, Saved, Failed };
 struct ParameterSession {
 #if COFLY_BUILD_HIL
   char rxLine[LINE_SIZE] = {};
+  bool listSimulation = false, listEditable = false;
 #endif
   uint32_t epoch = 0;
   char txLine[1536] = {};
@@ -309,21 +321,43 @@ void ParameterSession::handleCommand(char *line) {
     return;
   }
 #if COFLY_BUILD_HIL
-  // 保留请求ID，PC才能把拒绝与当前事务对应；Ready（两拍之间）也禁止PARAM。
-  if (!hilConfiguration) { error(id, "HIL_CONFIG_LOCKED", "End group session before PARAM operations"); return; }
+  // A SET from the station is tied to the table it read. A delayed edit after
+  // Stop must never fall through to the idle board's persistent configuration.
+  if (!strcmp(tokens[1], "SET") && tokenCount == 6) {
+    uint32_t target;
+    if (!parseUnsigned(tokens[5], target) || target != hilSessionId) {
+      error(id, "SESSION_CHANGED", "Refresh the current parameter table");
+      return;
+    }
+    --tokenCount;
+  }
 #endif
   if (!strcmp(tokens[1], "HELP") && tokenCount <= 3) {
     queueReply(id, "HELP\tPARAM READ [id]; PARAM SET id name value; PARAM RESET_SD id CONFIRM; PARAM HELP [id]");
   } else if (!strcmp(tokens[1], "READ") && tokenCount <= 3) {
+#if COFLY_BUILD_HIL
+    listSimulation = !hilConfiguration;
+    listEditable = hilUsbTuningAvailable();
+#endif
     for (size_t i = 0; i < count; ++i)
 #if COFLY_BUILD_HIL
-      snapshot[i] = hilConfiguredValues[i];
+      snapshot[i] = listSimulation ? table[i].read() : hilConfiguredValues[i];
 #else
       snapshot[i] = table[i].read();
 #endif
     listId = id;
     listIndex = 0;
     listing = true;
+#if COFLY_BUILD_HIL
+    if (listSimulation) {
+      const bool linked = Hil::parametersActive();
+      queueReply(id, "BEGIN\t%s\t%u\t%s\t%s\t%lu", ParameterText::VERSION,
+                 unsigned(count), linked ? "PC" : "SIM_RAM",
+                 hilSaveFailed ? "PC_FAILED" : linked && ParameterSD::saveEnabled ? "LIVE" : "RAM_ONLY",
+                 static_cast<unsigned long>(hilSessionId));
+      return;
+    }
+#endif
     queueReply(id, "BEGIN\t%s\t%u\t%s\t%s\t%u\t%u\t%u\t%u", ParameterText::VERSION,
                static_cast<unsigned>(count), storageReady ? "SD_READY" : "NO_SD",
                !ParameterSD::saveEnabled ? "RAM_ONLY" : parameterWritesPending() ? "PENDING" : loadState,
@@ -402,6 +436,27 @@ void ParameterSession::handleCommand(char *line) {
       error(id, "READ_ONLY", "Read-only parameter managed by firmware");
       return;
     }
+#if COFLY_BUILD_HIL
+    if (!hilConfiguration) {
+      const auto &p = table[index];
+      if (!hilUsbTuningAvailable() || !Hil::editableInSession(p)) {
+        error(id, "READ_ONLY", "Not editable in this simulation");
+        return;
+      }
+      edit = {};
+      formatValue(index, value, edit.value, sizeof(edit.value));
+      const int n = snprintf(edit.record, sizeof(edit.record), "%s:%s=%s", p.name, p.type(), edit.value);
+      if (n < 0 || size_t(n) >= sizeof(edit.record)) {
+        error(id, "RANGE", "Value too long");
+        return;
+      }
+      edit.id = id;
+      edit.index = index;
+      edit.started = millis();
+      edit.pending = true;
+      return;
+    }
+#endif
     if (requiresFlightLock(table[index]) && !isFlightLocked()) {
       error(id, "LOCK_REQUIRED", "Lock aircraft before changing EEPROM parameters");
       return;
@@ -777,11 +832,15 @@ void ParameterSession::prepareNext() {
       formatValue(listIndex, snapshot[listIndex], value, sizeof(value));
       formatValue(listIndex, p.minimum, low, sizeof(low));
       formatValue(listIndex, p.maximum, high, sizeof(high));
+      bool readOnly = p.readOnly;
+#if COFLY_BUILD_HIL
+      if (listSimulation) readOnly = !listEditable || !Hil::editableInSession(p);
+#endif
       queueReply(listId, "VALUE\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s", p.name, p.type(), value,
                  low, high, p.group, p.description,
                  p.storage == ParameterStorage::EEPROM ? "EEPROM" : "SD",
                  p.effect == ParameterEffect::Reboot ? "REBOOT" : "IMMEDIATE",
-                 p.readOnly ? "READ_ONLY" : "EDITABLE");
+                 readOnly ? "READ_ONLY" : "EDITABLE");
       ++listIndex;
     } else {
       queueReply(listId, "END\t%u", static_cast<unsigned>(count));
@@ -1002,15 +1061,52 @@ LockedParameterMaintenance::~LockedParameterMaintenance() {
 }
 
 #if COFLY_BUILD_HIL
-// [HIL CFG 2026-10-28 v2.0] 只在Idle配置窗口保存，绝不在ARM/TX/VERIFY/RUN调用保存。
-void setHilParameterConfigurationAllowed(bool allowed) { hilConfiguration = allowed; }
+void setHilParameterSession(uint32_t session, bool healthy) {
+  if (hilSessionId != session || !healthy) {
+    if (edit.pending) {
+      usbSession.error(edit.id, "UNCONFIRMED", "Simulation ended before acknowledgement");
+      edit = {};
+    }
+    hilTuning = hilSaveFailed = false;
+    hilSessionId = session;
+  }
+  hilConfiguration = !session;
+}
+
+bool hilUsbTuningAvailable() { return hilTuning && !hilSaveFailed; }
+
+const uint8_t *hilUsbParameterExchange(bool poll, bool acknowledged, uint8_t result, bool saveFailed) {
+  hilTuning = true;
+  hilSaveFailed = saveFailed;
+  if (acknowledged && edit.offered) {
+    const auto &p = table[edit.index];
+    if (result == 0 || result == 9)
+      usbSession.queueReply(edit.id, "OK\t%s\t%s\t%s\t%s", p.name, p.type(), edit.value,
+                            result == 0 ? "SAVED" : "RAM_ONLY");
+    else
+      usbSession.error(edit.id, result == 4 ? "RANGE" : result == 6 ? "INVALID_GROUP" :
+                       result == 8 ? "PC_SAVE_FAILED" : "INVALID", p.name);
+    edit = {};
+  }
+  if (!poll || !edit.pending || edit.offered) return nullptr;
+  if (hilSaveFailed) {
+    usbSession.error(edit.id, "READ_ONLY", "PC file unavailable");
+    edit = {};
+    return nullptr;
+  }
+  Hil::beginRamTuning();
+  edit.offered = true;
+  return reinterpret_cast<const uint8_t *>(edit.record);
+}
+
 bool hilParameterConfigurationAllowed() { return hilConfiguration; }
 bool hilParameterServiceBusy() {
-  return usbSession.txLength || usbSession.listing ||
+  return edit.pending || usbSession.txLength || usbSession.listing ||
     usbSession.sdNotice != StorageNotice::None || usbSession.eeNotice != StorageNotice::None;
 }
 bool hilParameterStartReady() {
-  return hilConfiguration && table && count && !hilParameterServiceBusy() &&
+  // READ is already a frozen snapshot. Do not fail HELLO during an auto-read.
+  return hilConfiguration && table && count && !edit.pending &&
     !ParameterStore::dirty(ParameterStorage::SD) && !ParameterStore::dirty(ParameterStorage::EEPROM) && !rebootRequired;
 }
 bool submitHilParameterCommand(const char *line) {
@@ -1024,7 +1120,16 @@ bool submitHilParameterCommand(const char *line) {
 }
 void pollHilParameterService() {
   if (hilConfiguration) collectStorageResults();
-  if (!USBSerial) return;
+  if (edit.pending && uint32_t(millis() - edit.started) > 5000) {
+    usbSession.error(edit.id, "UNCONFIRMED", "No simulation acknowledgement");
+    edit = {};
+  }
+  if (!USBSerial) {
+    // Do not resume a half-sent table on a new connection.
+    usbSession.txOffset = usbSession.txLength = 0;
+    usbSession.listing = false;
+    return;
+  }
   if (!usbSession.txLength) {
     usbSession.prepareNext();
     return;

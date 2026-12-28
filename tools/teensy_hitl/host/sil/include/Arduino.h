@@ -12,6 +12,7 @@ using std::isfinite;
 template<class T,class L,class H>
 inline auto constrain(T x,L lo,H hi){return x<lo?lo:(x>hi?hi:x);}
 inline uint32_t micros(){return Hil::communicationUs();}
+inline uint32_t millis(){return Hil::communicationMs();}
 
 // Only the byte transport is simulated. The firmware owns framing and cadence.
 struct Stream {

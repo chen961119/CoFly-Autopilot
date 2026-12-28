@@ -57,7 +57,7 @@ AirSensor → Airspeed → 更新 Mixer 可用的基础油门
 - `tasks/freertos.cpp` 集中处理栈、优先级、周期等待、通知、中断唤醒、队列和互斥。业务代码通过[调度通知](tasks/scheduler.h)、[共享状态保护](tasks/shared_state.h)和[存储队列](tasks/storage_queue.h)与其他线程协作。[内核配置覆盖](tasks/freertos_config_override.h) 由 PlatformIO 同时提供给内核和应用。
 - [config](config) 管硬件配置和飞机身份。[system](system) 管时钟、锁定、重启及串口接收。[sensors](sensors) 提供多个任务共用的测量和标定接口。[diagnostics](diagnostics) 提供调试和时间轴记录。
 - [HIL](hil) 在板上复用 FreeRTOS 调度，通过仿真步进唤醒工作线程。SIL 直接同步调用共享计算函数。实飞和调试构建排除 `hil/`，配置见[构建说明](../tools/teensy_hitl/README.md#板端源码和专用库)。
-- 新的入口放在 `tasks/`，具体实现放入对应功能目录，头文件路径从 `src` 起算。变更实飞与仿真共用的源文件时，一并检查 [SIL 构建](../tools/teensy_hitl/host/sil/build.py) 和 [回放构建](../tools/rtos_replay/run.py)。
+- 新的入口放在 `tasks/`，具体实现放入对应功能目录，头文件路径从 `src` 起算。变更实飞与仿真共用的源文件时，一并检查 [SIL 构建](../tools/teensy_hitl/host/sil/build.py) 和 [回放构建](../tools/testing/rtos_replay/run.py)。
 
 ## 统一惯性测量接口
 

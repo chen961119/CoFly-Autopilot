@@ -7,7 +7,7 @@
 **生成可单独打开的 HTML**　在仓库根目录运行以下命令。需要 Node.js，无需安装 npm 包。将路径换成从测试卡复制到电脑的文件。建议保留原始 `.bin`，以后可以重新生成。
 
 ```powershell
-node tools/rtos_trace/generate.js trace018.bin
+node tools/testing/rtos_trace/generate.js trace018.bin
 ```
 
 得到与输入同目录的 `trace018.html`。也可以在命令末尾指定输出路径，例如 `build/A-run1.html`，请使用已存在的目录和新的文件名。生成器不会覆盖已有文件。单个 HTML 包含完整原始记录、查看器和解码器，接收者只需浏览器。**转发网页等于转发原始调度记录。**
@@ -66,12 +66,12 @@ node tools/rtos_trace/generate.js trace018.bin
 
 | 线程 | 创建优先级 | 来源与作用 |
 |---|---:|---|
-| Tmr Svc | 9 | [FreeRTOS 软件定时器服务](../../lib/freertos-teensy/src/timers.c#L237)在任务上下文处理定时器命令和回调。Teensy 的 [event_t](../../lib/freertos-teensy/src/portable/event_responder_support.cpp#L37) 每 1 ms 调用一次 MillisTimer::runFromTimer()。即使业务代码没创建定时器，仍会看到它 |
-| EVENT | 8 | [Teensy EventResponder](../../lib/freertos-teensy/src/portable/event_responder_support.cpp#L41) 等待通知后处理挂起回调。事件少时长期阻塞，和 Radio、Links、Telemetry 各自的串口接收通知分开 |
-| YIELD | 0 | [Teensy 兼容任务](../../lib/freertos-teensy/src/portable/teensy_4.cpp#L143) 每 10 ms 计划调用 yield()，根据启用标志检查串口事件和 EventResponder 回调。它和 FreeRTOS 让出 CPU 的 taskYIELD() 用途不同 |
-| IDLE | 0 | [内核空闲任务](../../lib/freertos-teensy/src/tasks.c#L5826) 在其他任务不需要 CPU 时运行，回收自删除任务资源，必要时让出 CPU 给同级就绪任务 |
+| Tmr Svc | 9 | [FreeRTOS 软件定时器服务](../../../lib/freertos-teensy/src/timers.c#L237)在任务上下文处理定时器命令和回调。Teensy 的 [event_t](../../../lib/freertos-teensy/src/portable/event_responder_support.cpp#L37) 每 1 ms 调用一次 MillisTimer::runFromTimer()。即使业务代码没创建定时器，仍会看到它 |
+| EVENT | 8 | [Teensy EventResponder](../../../lib/freertos-teensy/src/portable/event_responder_support.cpp#L41) 等待通知后处理挂起回调。事件少时长期阻塞，和 Radio、Links、Telemetry 各自的串口接收通知分开 |
+| YIELD | 0 | [Teensy 兼容任务](../../../lib/freertos-teensy/src/portable/teensy_4.cpp#L143) 每 10 ms 计划调用 yield()，根据启用标志检查串口事件和 EventResponder 回调。它和 FreeRTOS 让出 CPU 的 taskYIELD() 用途不同 |
+| IDLE | 0 | [内核空闲任务](../../../lib/freertos-teensy/src/tasks.c#L5826) 在其他任务不需要 CPU 时运行，回收自删除任务资源，必要时让出 CPU 给同级就绪任务 |
 
-[Startup](../../src/tasks/freertos.cpp#L358) 由项目创建，优先级 9，初始化服务、传感器和控制任务后自删除。[当前内核](../../lib/freertos-teensy/src/FreeRTOSConfig.h#L84) 开启抢占并关闭同级 Tick 时间片轮转。高优先级任务、主动让出和中断仍可能改变运行顺序。SysTick 是 1 kHz 的硬件中断，在追踪里没有独立任务行。CPU 频率用于换算周期计数，和调度 Tick、传感器采样率是三个量。
+[Startup](../../../src/tasks/freertos.cpp#L358) 由项目创建，优先级 9，初始化服务、传感器和控制任务后自删除。[当前内核](../../../lib/freertos-teensy/src/FreeRTOSConfig.h#L84) 开启抢占并关闭同级 Tick 时间片轮转。高优先级任务、主动让出和中断仍可能改变运行顺序。SysTick 是 1 kHz 的硬件中断，在追踪里没有独立任务行。CPU 频率用于换算周期计数，和调度 Tick、传感器采样率是三个量。
 
 ### 生成带工况书签的文件
 
@@ -92,8 +92,8 @@ node tools/rtos_trace/generate.js trace018.bin
 
 ## 记录一次实板运行
 
-1. 在 [flight_config.h](../../src/config/flight_config.h) 中将 `COFLY_RTOS_TRACE` 从 0 改为 1。在仓库根目录运行 `pio run -e teensy41`，固件和 FreeRTOS 内核会同时启用追踪。构建产物为 `.pio/build/teensy41/firmware.hex`。关闭时改回 0 并重新构建。HIL 始终关闭追踪。
-2. 按[台架准备](../../docs/teensy41-rtos-bench-test.md)断开动力，使用可写的测试 SD 卡，烧录后冷启动。追踪从任务创建开始，包含 `Startup`、实飞业务任务和内核后台任务。记录期间先不要打开地面站的 SD 文件浏览器。
+1. 在 [flight_config.h](../../../src/config/flight_config.h) 中将 `COFLY_RTOS_TRACE` 从 0 改为 1。在仓库根目录运行 `pio run -e teensy41`，固件和 FreeRTOS 内核会同时启用追踪。构建产物为 `.pio/build/teensy41/firmware.hex`。关闭时改回 0 并重新构建。HIL 始终关闭追踪。
+2. 按[台架准备](../../../docs/teensy41-rtos-bench-test.md)断开动力，使用可写的测试 SD 卡，烧录后冷启动。追踪从任务创建开始，包含 `Startup`、实飞业务任务和内核后台任务。记录期间先不要打开地面站的 SD 文件浏览器。
 3. 到达目标时长后保持飞控锁定，通过 USB 打开地面站的 SD 文件浏览器。首次有效的 LIST / OPEN 文件会话会停止本次追踪，写完缓冲并关闭文件。下载根目录的 `traceNNN.bin`，编号优先沿用当次日志编号，已存在时顺延。飞控重启也会结束当前记录，新一轮从重启后开始。直接断电可能丢失尾部数据。
 4. 浏览器打开 [index.html](index.html)，拖入文件。网页在本地读取，保留同目录的 `trace.js` 和 `viewer.js`。默认展示的是合成数据。滚轮缩放、拖动平移，点击切片查看此次激活，点击线程名查看创建和删除时间。进度条和倍速控制全程回放，两个切入按钮在全机各线程间逐次定位。缩小到同一像素覆盖多个事件时，浅绿色表示该像素有活动，放大后查看单次切片。
 5. “导出激活记录 CSV”按任务分组，每行对应一次激活。`ready_us`、`first_in_us`、`finish_us` 分别表示就绪、首次切入、阻塞或删除时刻。`wait_us` 是首次等待，`running_us` 是各段运行时长之和，`elapsed_us` 从就绪算到结束，`slices` 是已记录的完整运行片段数。`complete=0` 表示只看到了部分激活，避免把它当作完整样本计算延迟。
@@ -116,7 +116,7 @@ node tools/rtos_trace/generate.js trace018.bin
 在仓库根目录运行以下命令可用实际固件缓冲实现生成合成文件并校验浏览器解码器。需要 C++17 编译器和 Node.js。
 
 ```powershell
-g++ -std=c++17 -O2 -DCOFLY_RTOS_TRACE=1 -I src tools/rtos_trace/check_buffer.cpp -o build/check_trace.exe
+g++ -std=c++17 -O2 -DCOFLY_RTOS_TRACE=1 -I src tools/testing/rtos_trace/check_buffer.cpp -o build/check_trace.exe
 & ./build/check_trace.exe build/check_trace.bin
-node tools/rtos_trace/check_trace.js build/check_trace.bin
+node tools/testing/rtos_trace/check_trace.js build/check_trace.bin
 ```

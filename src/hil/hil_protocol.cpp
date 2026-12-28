@@ -24,7 +24,7 @@ bool decode(const Frame&f,Decoded&d){
   const uint8_t*p=f.bytes;const uint16_t n=u16(p+7);
   if(p[0]!=0xa5||p[1]!=0x5a||p[2]!=ProtocolVersion||p[4]!=0||n>MaxPayload||
      f.length!=HeaderBytes+n+2||crc16(p+2,HeaderBytes-2+n)!=u16(p+HeaderBytes+n))return false;
-  if(p[3]<uint8_t(Message::Hello)||p[3]>uint8_t(Message::ParamAck))return false;
+  if(p[3]<uint8_t(Message::Hello)||p[3]>uint8_t(Message::Tuned))return false;
   d.type=Message(p[3]);d.source=p[5];d.destination=p[6];d.length=n;
   d.session=u32(p+9);d.step=u32(p+13);d.payload=p+HeaderBytes;return true;
 }
@@ -42,12 +42,18 @@ bool decodeState(const uint8_t*p,uint16_t n,State&s){
     if((u32(p+4*i)&0x7f800000u)==0x7f800000u)return false;
     values[i]=f32(p+4*i);
   }
-  candidate.flags=u32(p+60);if(candidate.flags&~StateOutputPermit)return false;
+  candidate.flags=u32(p+60);if(candidate.flags&~(StateOutputPermit|StateRadioFrame))return false;
   // Numerical admissibility limits, not flight-envelope or calibration claims.
   for(unsigned i=0;i<3;++i){if(values[i]<-3600||values[i]>3600||values[i+3]<-10000||values[i+3]>10000)return false;
     candidate.attitudeDeg[i]=values[i];candidate.rateDeg[i]=values[i+3];}
   if(values[6]<0||values[6]>1000)return false;candidate.airspeed=values[6];
-  for(unsigned i=0;i<8;++i){if(values[i+7]<-1||values[i+7]>1)return false;candidate.radio[i]=values[i+7];}
+  for(unsigned i=0;i<8;++i){
+    const float us=values[i+7];
+    if(candidate.flags&StateRadioFrame){
+      if(us<800 || us>2200 || us!=int(us))return false;
+    }
+    candidate.radio[i]=us;
+  }
   s=candidate;return true;
 }
 }

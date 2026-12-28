@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "name": "三机俯仰 PID",
+  "rows": 3,
+  "columns": 3,
+  "plots": [
+    {"title": "A · 俯仰角 (°)", "series": [
+      {"board":"A","field":"targets.pitch","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"att[1]","label":"实测","scale":57.29577951308232}
+    ]},
+    {"title": "A · 俯仰角速度 (°/s)", "series": [
+      {"board":"A","field":"pitchPidControlOutput.rateTarget","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"ang_vel_filtered[1]","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "A · 归一化输出", "series": [
+      {"board":"A","field":"pitchPidControlOutput.pidOutput","label":"抬头为正"},
+      {"board":"A","field":"commands.local.elevator","label":"升降舵下偏为正"}
+    ]},
+    {"title": "B · 俯仰角 (°)", "series": [
+      {"board":"B","field":"targets.pitch","label":"目标","scale":57.29577951308232},
+      {"board":"B","field":"att[1]","label":"实测","scale":57.29577951308232}
+    ]},
+    {"title": "B · 俯仰角速度 (°/s)", "series": [
+      {"board":"B","field":"pitchPidControlOutput.rateTarget","label":"目标","scale":57.29577951308232},
+      {"board":"B","field":"ang_vel_filtered[1]","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "B · 归一化输出", "series": [
+      {"board":"B","field":"pitchPidControlOutput.pidOutput","label":"抬头为正"},
+      {"board":"B","field":"commands.local.elevator","label":"升降舵下偏为正"}
+    ]},
+    {"title": "C · 俯仰角 (°)", "series": [
+      {"board":"C","field":"targets.pitch","label":"目标","scale":57.29577951308232},
+      {"board":"C","field":"att[1]","label":"实测","scale":57.29577951308232}
+    ]},
+    {"title": "C · 俯仰角速度 (°/s)", "series": [
+      {"board":"C","field":"pitchPidControlOutput.rateTarget","label":"目标","scale":57.29577951308232},
+      {"board":"C","field":"ang_vel_filtered[1]","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "C · 归一化输出", "series": [
+      {"board":"C","field":"pitchPidControlOutput.pidOutput","label":"抬头为正"},
+      {"board":"C","field":"commands.local.elevator","label":"升降舵下偏为正"}
+    ]}
+  ]
+}

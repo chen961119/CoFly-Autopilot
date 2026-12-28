@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "遥控器八通道",
+  "rows": 4,
+  "columns": 2,
+  "plots": [
+    {"title": "CH1", "series": [
+      {"board":"A","field":"radio_channel1_normalized","label":"归一化"}
+    ]},
+    {"title": "CH2", "series": [
+      {"board":"A","field":"radio_channel2_normalized","label":"归一化"}
+    ]},
+    {"title": "CH3", "series": [
+      {"board":"A","field":"radio_channel3_normalized","label":"归一化"}
+    ]},
+    {"title": "CH4", "series": [
+      {"board":"A","field":"radio_channel4_normalized","label":"归一化"}
+    ]},
+    {"title": "CH5", "series": [
+      {"board":"A","field":"radio_channel5_normalized","label":"归一化"}
+    ]},
+    {"title": "CH6", "series": [
+      {"board":"A","field":"radio_channel6_normalized","label":"归一化"}
+    ]},
+    {"title": "CH7", "series": [
+      {"board":"A","field":"radio_channel7_normalized","label":"归一化"}
+    ]},
+    {"title": "CH8", "series": [
+      {"board":"A","field":"radio_channel8_normalized","label":"归一化"}
+    ]}
+  ]
+}

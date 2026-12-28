@@ -8,7 +8,7 @@ import sys
 if not __debug__:
     raise RuntimeError("Run without -O to enable the replay assertions")
 
-root = Path(__file__).resolve().parents[1] / 'teensy_hitl'
+root = Path(__file__).resolve().parents[2] / 'teensy_hitl'
 sys.path.insert(0, str(root / 'scripts'))
 from aircraft_count import aircraft_count
 
@@ -24,17 +24,17 @@ class Board:
         lib.sil_port.restype = ct.c_void_p
         lib.sil_link.argtypes = [ct.c_int, ct.c_void_p]
         lib.sil_link.restype = None
-        lib.sil_exchange.argtypes = [ct.c_char_p, ct.c_uint, ct.c_uint32, ct.c_void_p]
+        lib.sil_exchange_v3.argtypes = [ct.c_char_p, ct.c_uint, ct.c_uint32, ct.c_void_p, ct.c_uint]
         assert lib.sil_init(node, count) == node
 
     def send(self, kind, payload=b'', step=NO_STEP):
         header = struct.pack('<7BHII', 0xa5, 0x5a, 2, kind, 0, 0, self.id, len(payload), self.session, step)
         data = header + payload
         data += struct.pack('<H', crc_hqx(data[2:], 0xffff))
-        output = ct.create_string_buffer(147)
+        output = ct.create_string_buffer(1024)
         for _ in range(8):
             self.stamp += 1
-            n = self.dll.sil_exchange(data, len(data), self.stamp, output)
+            n = self.dll.sil_exchange_v3(data, len(data), self.stamp, output, len(output))
             if n:
                 break
             data = b''
@@ -70,7 +70,7 @@ def replay(nodes, session, steps, profiles=None):
 
     for b in nodes:
         b.session = session
-        info = b.send(HELLO, struct.pack('<4I', 2000, 0x43460002, 10000, count))
+        info = b.send(HELLO, struct.pack('<4I', 2000, 0x43460003, 10000, count))
         if profiles:
             profile = profiles[b.id - 1]
             for offset in range(0, len(profile), 124):
@@ -82,8 +82,8 @@ def replay(nodes, session, steps, profiles=None):
     trace = []
     for k in range(steps):
         for b in nodes:
-            state = struct.pack('<15fI', b.id, 2, 3, k * .1, .1, .2, 14, .2, -.3, .4, .1,
-                                0, 0, 0, 0, int(k != 0))
+            state = struct.pack('<15fI', b.id, 2, 3, k * .1, .1, .2, 14, 1600, 1350, 1700, 1550,
+                                1500, 1500, 1500, 1500, int(k != 0) | (2 if b.id == 1 else 0))
             assert b.send(PREPARE, state, k) == b.send(PREPARE, state, k)
         # One real 42-byte status frame per side and per step, tip to root.
         for d in reversed(range(len(levels))):
@@ -116,7 +116,12 @@ def replay(nodes, session, steps, profiles=None):
         for b in nodes[1:]:
             run(b)
         for b in nodes:
-            assert b.send(COMMIT, step=k) == b.send(COMMIT, step=k)
+            row = b.send(COMMIT, step=k)
+            assert row == b.send(COMMIT, step=k)
+            if k % 10 == 0:
+                assert len(row) > 512 and struct.unpack_from('<I', row)[0] == k * 2000
+            else:
+                assert not row
     for b in nodes:
         b.send(ABORT)
     assert any(result[:10] != nodes[0].locked for result in trace[count::count])
@@ -130,6 +135,13 @@ def check_integral_migration(nodes, steps):
              b'Ki_pitch_rate', b'Ki_FLAP_RATE', b'Ki_airspeed'}
     profiles = [(root / 'plants/flexible/params' / name / 'params.cfg').read_bytes()
                 for name in 'ABC']
+
+    # Match the Run callback: edited files may still carry the previous CRC.
+    def refresh(profile):
+        body = profile.replace(b'\r\n', b'\n').split(b'\nCRC32=')[0].rstrip(b'\n') + b'\n'
+        return body + b'CRC32=%08x\n' % crc32(body)
+
+    profiles = [refresh(p) for p in profiles]
 
     def convert(profile, switch):
         header, count, *rows, footer = profile.splitlines()

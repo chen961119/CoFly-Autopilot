@@ -15,6 +15,7 @@ try:
     from serial_worker import SerialWorker
 except ImportError as exc:
     raise SystemExit("缺少 pySerial。请运行：python -m pip install -r requirements.txt") from exc
+from simulation import LocalWorker, local_port, ports as simulation_ports
 from protocol import ReplyFramer, parameter_from_fields, validate_edit, format_value
 from parameter_file import FILE_LIMIT, SUPPORTED_FILE_VERSIONS, CrcMismatchError, encode_sd_file, decode_sd_file
 
@@ -27,9 +28,10 @@ class ParameterConsole:
 
     def __init__(self, root):
         self.root = root
-        root.title("CoFly Autopilot 参数配置与串口助手")
-        root.geometry("1160x780")
-        root.minsize(760, 520)
+        if root == root.winfo_toplevel():
+            root.title("CoFly Autopilot 参数配置与串口助手")
+            root.geometry("1160x780")
+            root.minsize(760, 520)
         self.events = queue.Queue()
         self.worker = None
         self.connection_id = 0
@@ -40,6 +42,7 @@ class ParameterConsole:
         self.pending = None
         self.parameters = {}
         self.parameter_storage = None
+        self.parameter_session = None
         self.parameter_file_version = None
         self.parameter_name_limit = 27
         self.file_import = None
@@ -68,7 +71,8 @@ class ParameterConsole:
         self._build_widgets()
         self.refresh_ports()
         self._update_controls()
-        root.protocol("WM_DELETE_WINDOW", self.close)
+        if root == root.winfo_toplevel():
+            root.protocol("WM_DELETE_WINDOW", self.close)
         self.poll_timer = root.after(30, self._poll)
 
     def _build_widgets(self):
@@ -184,9 +188,12 @@ class ParameterConsole:
     def refresh_ports(self):
         try:
             ports = sorted(list_ports.comports())
-            self.port_box["values"] = [port.device for port in ports]
-            if not self.port.get() and ports:
-                self.port.set(ports[0].device)
+            names = [port.device for port in ports]
+            if not getattr(self, "hitl", False):
+                names.extend(simulation_ports())
+            self.port_box["values"] = names
+            if not self.port.get() and names:
+                self.port.set(names[0])
         except OSError as exc:
             self.status.set(f"枚举串口失败：{exc}")
 
@@ -205,6 +212,7 @@ class ParameterConsole:
             self.status.set("请输入有效波特率")
             return
         self.parameter_storage = None
+        self.parameter_session = None
         self.parameters.clear()
         self._render_table()
         self.selected_name.set("未选择参数")
@@ -215,7 +223,9 @@ class ParameterConsole:
         self.connection_id += 1
         self.framer = ReplyFramer()
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
-        self.worker = SerialWorker(self.port.get().strip(), baud, self.events, self.connection_id)
+        port = self.port.get().strip()
+        worker = LocalWorker if local_port(port) else SerialWorker
+        self.worker = worker(port, baud, self.events, self.connection_id)
         if not self.direct_usb:
             from x6_link import RadioLink
             self.framer = self.worker.radio = RadioLink(self.worker.commands.put)
@@ -248,6 +258,7 @@ class ParameterConsole:
         self.read_progress_text.set("")
         self.read_bar["value"] = 0
         self.parameter_storage = None
+        self.parameter_session = None
         self.parameters.clear()
         self._render_table()
         self.selected_name.set("未选择参数")
@@ -322,7 +333,8 @@ class ParameterConsole:
         elif kind == "RESET_SD":
             command = f"PARAM RESET_SD {request_id} CONFIRM\n"
         else:
-            command = f"PARAM SET {request_id} {name} {format_value(value, self.parameters[name].dtype)}\n"
+            scope = "" if self.parameter_session is None else f" {self.parameter_session}"
+            command = f"PARAM SET {request_id} {name} {format_value(value, self.parameters[name].dtype)}{scope}\n"
         self.pending = {"id": request_id, "kind": kind, "name": name,
                         "deadline": time.monotonic() + (10 if kind == "RESET_SD" else 8), "count": None}
         self.received_parameters = {}
@@ -333,6 +345,7 @@ class ParameterConsole:
         self.worker.send(command.encode("ascii"))
         self.status.set("正在读取参数…" if kind == "READ" else
                         "正在恢复飞控内置默认参数并写入 SD 卡，请勿断电…" if kind == "RESET_SD" else
+                        f"正在更新仿真参数 {name}…" if self.parameter_storage in ("PC", "SIM_RAM") else
                         f"正在保存 {name} 到 {self.parameters[name].storage}…")
         self._update_controls()
 
@@ -411,11 +424,21 @@ class ParameterConsole:
                 continue
             self.tree.insert("", "end", iid=name, values=(p.group, name,
                              p.dtype, format_value(p.value, p.dtype),
-                             f"{format_value(p.minimum, p.dtype)} ～ {format_value(p.maximum, p.dtype)}", p.storage,
+                             f"{format_value(p.minimum, p.dtype)} ～ {format_value(p.maximum, p.dtype)}", self._storage_label(p),
                              p.description))
         self._apply_sort()
         if selection and self.tree.exists(selection[0]):
             self.tree.selection_set(selection[0])
+
+    def _storage_label(self, parameter):
+        if self.parameter_storage not in ("PC", "SIM_RAM"):
+            return parameter.storage
+        if parameter.read_only:
+            return "只读"
+        enabled = self.parameters.get("sd_param_save_enabled")
+        if self.parameter_storage == "PC" and enabled and enabled.value and parameter is not enabled:
+            return "电脑"
+        return "仿真内存"
 
     def _sort_heading(self, column):
         self._cancel_edit()
@@ -494,6 +517,11 @@ class ParameterConsole:
                             "done": 0, "ram_only": 0, "pending_save": 0, "acked": False}
         self._next_file_parameter()
 
+    def defer(self, callback, delay="idle"):
+        # A connection tab may close before this one-shot callback runs.
+        window = self.root.winfo_toplevel()
+        window.after(delay, lambda: callback() if self.root.winfo_exists() else None)
+
     def _next_file_parameter(self):
         importing = self.file_import
         if importing is None:
@@ -501,7 +529,7 @@ class ParameterConsole:
         # A native file dialog can let Tk deliver an automatic CAPS request.
         # Drain that request before consuming the first queued parameter.
         if getattr(self, "gcs_pending", None):
-            self.root.after(30, self._next_file_parameter)
+            self.defer(self._next_file_parameter, 30)
             return
         if not importing["queue"]:
             self.file_import = None
@@ -550,6 +578,10 @@ class ParameterConsole:
                     "SD_WRITE": "SD 保存或读回校验失败，内存未修改",
                     "RANGE": "数值超出范围或不是有效数字",
                     "READ_ONLY": "此参数由固件管理，只能读取",
+                    "SESSION_CHANGED": "仿真会话已切换，请刷新参数后再修改",
+                    "PC_SAVE_FAILED": "仿真内存已更新，电脑文件未保存。请检查文件是否被外部修改，重新初始化前暂停写入。",
+                    "UNCONFIRMED": "本次写入结果未知，请刷新确认，不会自动重发。",
+                    "INVALID_GROUP": "与其他参数组合后超出限制，本次修改未生效。",
                     "LOCK_REQUIRED": "请先锁定飞机再修改",
                     "BUSY": "飞控正在访问 SD 文件或校准传感器，请关闭文件窗口并等待校准结束后重试",
                     "SAVE_FAILED": "配置组合无效，或持久存储写入/校验失败；请重新读取",
@@ -568,11 +600,15 @@ class ParameterConsole:
                     self.pending["deadline"] = time.monotonic() + 8
                     self._read_progress(int(fields[0]))
                     self.status.set(f"正在读取参数… {fields[0]} / {self.pending['count'] or '—'}")
-                elif kind == "BEGIN" and len(fields) in (4, 7, 8):
+                elif kind == "BEGIN" and len(fields) in (4, 5, 7, 8):
                     count = int(fields[1])
                     if not 0 < count <= MAX_PARAMETERS:
                         raise ValueError("参数数量无效")
                     self.pending.update(count=count, file_version=fields[0], storage=fields[2], source=fields[3])
+                    if len(fields) == 5:
+                        if fields[2] not in ("PC", "SIM_RAM") or not 0 < int(fields[4]) <= 0xffffffff:
+                            raise ValueError("仿真参数会话无效")
+                        self.pending["session"] = int(fields[4])
                     self._read_progress(0)
                     if len(fields) >= 7:
                         matched, defaults_used, skipped = map(int, fields[4:7])
@@ -603,18 +639,22 @@ class ParameterConsole:
                         raise ValueError("参数响应不完整，请重新读取")
                     self.parameters = dict(self.received_parameters)
                     self.parameter_storage = self.pending["storage"]
+                    self.parameter_session = self.pending.get(
+                        "session", 0 if getattr(self, "caps", {}).get("hil_usb") == "1" else None)
                     self.parameters_stale = False
                     self._read_progress(len(self.parameters), complete=True)
                     self.parameter_file_version = self.pending["file_version"]
                     self.parameter_name_limit = self.pending["name_limit"]
                     self._render_table()
                     pending = self.pending
-                    storage = "SD 就绪" if pending["storage"] == "SD_READY" else "SD 不可用"
-                    source = {"LOADED": "从持久参数加载", "SAVED": "已保存", "DEFAULTS": "源码默认值",
+                    storage = {"PC": "电脑参数文件", "SIM_RAM": "仿真内存", "SD_READY": "SD 就绪"}.get(pending["storage"], "SD 不可用")
+                    source = {"PC_FAILED": "电脑保存失败，本机本轮仅可读，显示仿真内存值", "LOADED": "从持久参数加载", "SAVED": "已保存", "DEFAULTS": "源码默认值",
                               "PENDING": "参数已修改，等待合并保存", "RAM_ONLY": "SD 参数保存已关闭，改动只在内存生效",
                               "MIGRATED": "已迁移到新参数表", "MIGRATION_PENDING": "已加载旧值，SD 迁移待完成"}.get(
                         pending["source"], pending["source"])
                     stats = pending.get("migration_stats")
+                    if self.parameter_storage in ("PC", "SIM_RAM") and pending["source"] != "PC_FAILED":
+                        source = "仅本次仿真生效" if pending["source"] == "RAM_ONLY" else "当前仿真参数"
                     details = (f" · SD 匹配 {stats[0]} / 其余 EEPROM 或默认 {stats[1]} / 跳过旧项 {stats[2]}"
                                if stats and (stats[1] or stats[2]) else "")
                     self._finish_request(f"已读取 {len(self.parameters)} 项 · {storage} · {source}{details}", read_complete=True)
@@ -643,6 +683,8 @@ class ParameterConsole:
                                        if self.parameters[name].storage == "SD" else
                                        "等待合并保存到 EEPROM（最后变动后 2 秒）"),
                            "RAM_ONLY": "内存已生效，未持久保存；重启可能恢复旧值"}[saved]
+                if self.parameter_storage in ("PC", "SIM_RAM"):
+                    outcome = "已保存到电脑参数文件" if saved == "SAVED" else "仅本次仿真生效"
                 self._finish_request(f"{name} = {format_value(value, self.parameters[name].dtype)}，{outcome}" + ("；重启后生效" if self.parameters[name].effect == "REBOOT" else ""))
         except (ValueError, KeyError) as exc:
             self._finish_request(f"响应错误：{exc}")
@@ -804,9 +846,7 @@ class ParameterConsole:
 
     def close(self):
         self.root.after_cancel(self.poll_timer)
-        if self.worker:
-            self.worker.stop()
-            self.worker.join(timeout=0.75)
+        self._stop_worker()
         if self.log_file:
             self.log_file.close()
         self.root.destroy()

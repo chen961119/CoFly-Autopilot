@@ -32,13 +32,14 @@ active=find_system('SearchDepth',0,'Type','block_diagram');
 assert(~any(startsWith(active,{'CoFly_multibody_','CoFly_flexible_'})|strcmp(active,'Test_RC_Joystick')),...
     'CoFly:ModelOpen','请先保存并关闭打开的 HITL 模型再构建。')
 % 编译只使用本次新建的对象文件。不要清空其他工程的 MEX 或关闭用户窗口。
-clear cofly_rt_lockstep_sfun surface_sfun servo_sfun multibody_mex multibody_sfun fleet_sfun flexible_mex flexible_sfun
+clear cofly_rt_lockstep_sfun cofly_sequence_sfun surface_sfun servo_sfun multibody_mex multibody_sfun fleet_sfun flexible_mex flexible_sfun
 cd(obj)
 fprintf('[2/4] 编译 UDP 通信、舵面换算模块和 SIL 本机飞控\n')
 udp.name='UDP/舵面';
 udp.args={'-R2018a','-O',['-I' fullfile(matlabroot,'simulink','include')]};
 udp.sources=[];
 udp.targets={fullfile(root,'host','protocol','runtime','cofly_rt_lockstep_sfun.c'),...
+    fullfile(root,'host','protocol','runtime','cofly_sequence_sfun.c'),...
     fullfile(root,'plants','surface_sfun.c'),...
     fullfile(root,'plants','multibody','cpp','simulink','servo_sfun.c')};
 compileHILMex(out,udp)

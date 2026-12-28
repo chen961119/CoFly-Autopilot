@@ -25,7 +25,7 @@ for plant=plants
 end
 names{end+1}=generate(root,templates,stage,'multibody','rc_test',n);
 assert(n==coflyAircraftCount(),'构建过程中机数发生变化，请再次运行 buildHIL。')
-info=struct('count',n,'release',version('-release'),'models',{names},'plants',{plants},'surfaceInput',3,'flexibleElevator',1);
+info=struct('count',n,'release',version('-release'),'models',{names},'plants',{plants},'surfaceInput',3,'liveStation',1,'flexibleActuators',1);
 save(fullfile(stage,'built.mat'),'info')
 % Publish only after every generated model passes compilation.
 if isfile(fullfile(folder,'built.mat'))
@@ -73,7 +73,20 @@ if ~calibrate && n==3 && strcmp(plant,'multibody')
     codec=[mdl '/UDP_transaction_at_2ms/CoFly V2 encode and decode MEX'];
     args=get_param(codec,'Parameters');
     set_param(codec,'Parameters','0, 0, 0.002, 0')
+    set_param([mdl '/UDP_transaction_at_2ms/UDP Receive'],'dims','1025')
     addSurfaceModel(mdl,n,true,false);
+    addFlightAnalysis(mdl,n,true)
+    if ~rc
+        old=[mdl '/Script_Radio_Source'];
+        ports=get_param(old,'PortHandles');
+        line=get_param(ports.Outport,'Line');
+        dst=get_param(line,'DstPortHandle');
+        pos=get_param(old,'Position');
+        delete_line(line);delete_block(old);
+        addRadioSequence(mdl,'Script_Radio_Source',pos)
+        ports=get_param(old,'PortHandles');
+        for j=1:numel(dst),add_line(mdl,ports.Outport,dst(j),'autorouting','on');end
+    end
     set_param(codec,'Parameters',args)
     save_system(mdl,target)
 end
@@ -84,6 +97,9 @@ for i=1:numel(fields)
 end
 if ~calibrate
     checkEndpoints(mdl)
+    for block={'Flight_data_browser','Step_timing','ServoSetpoint'}
+        assert(getSimulinkBlockHandle([mdl '/' block{1}])>0)
+    end
     if n~=3 || strcmp(plant,'flexible')
         assert(numel(find_system(mdl,'SearchDepth',1,'BlockType','Scope'))==8)
     end

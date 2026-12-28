@@ -51,7 +51,7 @@ class HilGroundStation(GroundStation):
     def configurable(self):
         return (self.connected and self.caps.get('hil') == '1'
                 and self.caps.get('parameter_config') == 'SUPPORTED'
-                and time.monotonic() < self.config_until)
+                and (self.caps.get('hil_usb') == '1' or time.monotonic() < self.config_until))
 
     def _update_controls(self):
         super()._update_controls()
@@ -98,7 +98,7 @@ class HilGroundStation(GroundStation):
             super()._edit_cell(event)
 
     def _request(self,verb,*args,automatic=False):
-        if verb in ('CAPS','DATA','CONFIG') and not args:
+        if (verb in ('CAPS','DATA','CONFIG') or (verb == 'TIMES' and self._streaming())) and not args:
             return super()._request(verb,automatic=automatic)
 
     def send_command(self):
@@ -122,7 +122,8 @@ class HilGroundStation(GroundStation):
             if kind=='ERROR':
                 self.config_until=0
             return super()._handle_reply(reply)
-        if not self.gcs_pending or (request,kind)!=(self.gcs_pending['id'],self.gcs_pending['verb']):
+        stream = request == 0 and self._streaming() and kind in ('DATA','CONFIG')
+        if not stream and (not self.gcs_pending or (request,kind)!=(self.gcs_pending['id'],self.gcs_pending['verb'])):
             return
         self.config_until=0
         try:
@@ -167,14 +168,15 @@ class HilGroundStation(GroundStation):
     def _render_data(self):
         super()._render_data()
         for k,v in self.metric_vars.items():
-            if k.startswith('rc') or k in ('ax','ay','az','angle'):
+            if (k.startswith('rc') and self.data.get('hil_raw_rc_valid')!='1') or k in ('ax','ay','az','angle'):
                 v.set('未注入')
             if k in ('gx','gy','gz') and k in self.data:
                 v.set(f'{self.data[k]:.2f}')
             if k=='locked':
                 v.set('物理输出禁用')
-        for bar in self.rc_bars:
-            bar['value']=0
+        if self.data.get('hil_raw_rc_valid')!='1':
+            for bar in self.rc_bars:
+                bar['value']=0
         if self.data.get('hil_normalized_rc_valid')!='1':
             for v in self.rc_normalized:
                 v.set('未注入')
@@ -187,7 +189,7 @@ class HilGroundStation(GroundStation):
 
     def _station_tick(self):
         super()._station_tick()
-        if self.connected and self.caps and not self.gcs_pending and not self.pending:
+        if self.connected and self.caps and not self._streaming() and not self.gcs_pending and not self.pending:
             self._request('DATA',automatic=True)
         if not self.data or time.monotonic()-self.progress_at>2:
             self.freshness.set('暂无新提交的 HITL 样本')

@@ -28,11 +28,8 @@ bool hilApplyLocalState(const Hil::State&s,uint32_t step,bool first){
   return true;
 }
 
-void hilApplyRadioInput(const Hil::State &state) {
-  float *channels[] = {&radio_channel1_normalized, &radio_channel2_normalized,
-                       &radio_channel3_normalized, &radio_channel4_normalized,
-                       &radio_channel5_normalized, &radio_channel6_normalized,
-                       &radio_channel7_normalized, &radio_channel8_normalized};
-  for (unsigned i = 0; i < 8; ++i) *channels[i] = state.radio[i];
+bool hilApplyRadioInput(const Hil::State &state) {
+  injectRadioFrame(state.radio);
+  return latchRadioInput() && takeNewRadioInput();
 }
 #endif

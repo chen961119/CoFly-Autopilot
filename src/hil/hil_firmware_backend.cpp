@@ -14,6 +14,12 @@
 #include "hil/hil_serial_phase.h"
 void HilFirmwareBackend::describe(uint8_t*p){hilDescribeProfile(p);}
 uint16_t HilFirmwareBackend::importChunk(const Hil::Decoded&d){return Hil::receiveParameters(d);}
+uint16_t HilFirmwareBackend::tune(const Hil::Decoded&d){return Hil::tuneParameter(d);}
+#if !defined(COFLY_BUILD_SIL)
+const uint8_t *HilFirmwareBackend::usbRequest(bool poll, bool acknowledged, uint8_t result, bool saveFailed){
+  return hilUsbParameterExchange(poll, acknowledged, result, saveFailed);
+}
+#endif
 bool HilFirmwareBackend::importPending()const{return Hil::parametersPending();}
 bool HilFirmwareBackend::canStartSession()const{return hilProfileReady()&&hilParameterStartReady();}
 void HilFirmwareBackend::beginQuiescence(){hilBeginQuiescence();}

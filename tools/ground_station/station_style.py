@@ -58,6 +58,17 @@ def apply_theme(root, dark, size):
                           for k in ("background", "lightcolor", "darkcolor", "bordercolor")},
                   foreground=[("disabled", disabled), ("!disabled", text)])
     style.configure("Caution.TButton", foreground=warning)
+    style.configure("ActiveTab.TFrame", background=accent)
+    style.configure("Tab.TButton", font=small, anchor="w", borderwidth=0,
+                    relief="flat", padding=(8, 6, 0, 6))
+    style.map("Tab.TButton", foreground=[("disabled", disabled), ("selected", fg),
+                                         ("active", fg), ("!active", muted)],
+              background=[("selected", bg), ("active", hover), ("!active", rail)])
+    for name in ("Add", "Close"):
+        key = name + ".Tab.TButton"
+        style.configure(key, font=("Segoe UI", size + 3), anchor="center", padding=(4, 1))
+        style.map(key, background=[("pressed", border), ("active", hover),
+                                   ("selected", bg), ("!active", rail)])
     style.configure("Endpoint.TLabel", background=field, foreground=fg, padding=(6, 5), anchor="center")
     style.map("Endpoint.TLabel", background=[("disabled", bg), ("selected", primary)],
               foreground=[("disabled", disabled), ("selected", "white")])

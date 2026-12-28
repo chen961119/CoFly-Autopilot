@@ -1,5 +1,6 @@
 """Build the Windows SIL node directly from the flight sources. No PlatformIO."""
 import argparse
+import ctypes
 import concurrent.futures
 import os
 from pathlib import Path
@@ -33,8 +34,9 @@ def sources():
         'sensors': 'sensor_processing',
         'imu': 'filters',
         'radio': 'radio_comm',
+        'logger': 'flight_service_sample',
         'parameters': 'control_parameters parameter_record parameter_text parameter_registry radio_tuning',
-        'hil': ('hil_adapter hil_clock hil_control_lifecycle hil_firmware_backend '
+        'hil': ('hil_adapter hil_clock hil_control_lifecycle hil_firmware_backend hil_log_reply '
                 'hil_output hil_runtime hil_profile hil_protocol hil_serial_hooks hil_serial_phase '
                 'hil_session hil_virtual_params'),
     }.items():
@@ -82,6 +84,21 @@ def build(compiler, count, work, output):
     output.mkdir(exist_ok=True, parents=True)
     for i in range(count):
         shutil.copyfile(dll, output / f'node_{i+1}.dll')
+    library = ctypes.CDLL(str(dll))
+    buffer = ctypes.create_string_buffer(1024)
+    rows = []
+    while True:
+        size = library.sil_descriptor(len(rows), buffer, len(buffer))
+        if size == 0:
+            break
+        if not 0 < size < len(buffer):
+            raise RuntimeError('Invalid parameter descriptor')
+        rows.append(buffer.raw[:size])
+    if sum(map(len, rows)) > 65536:
+        raise RuntimeError('Parameter definitions exceed local transport capacity')
+    (output / 'parameters.tsv').write_bytes(b''.join(rows))
+    import _ctypes
+    _ctypes.FreeLibrary(library._handle)
     print(f'  SIL  {len(files)} C++ sources, {count} independent nodes', flush=True)
 
 

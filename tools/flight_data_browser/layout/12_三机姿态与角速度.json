@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "name": "三机姿态与角速度",
+  "rows": 3,
+  "columns": 2,
+  "plots": [
+    {"title": "滚转角 (°)", "series": [
+      {"board":"A","field":"att[0]","label":"滚转","scale":57.29577951308232},
+      {"board":"B","field":"att[0]","label":"滚转","scale":57.29577951308232},
+      {"board":"C","field":"att[0]","label":"滚转","scale":57.29577951308232}
+    ]},
+    {"title": "俯仰角 (°)", "series": [
+      {"board":"A","field":"att[1]","label":"俯仰","scale":57.29577951308232},
+      {"board":"B","field":"att[1]","label":"俯仰","scale":57.29577951308232},
+      {"board":"C","field":"att[1]","label":"俯仰","scale":57.29577951308232}
+    ]},
+    {"title": "偏航角 (°)", "series": [
+      {"board":"A","field":"att[2]","label":"偏航","scale":57.29577951308232},
+      {"board":"B","field":"att[2]","label":"偏航","scale":57.29577951308232},
+      {"board":"C","field":"att[2]","label":"偏航","scale":57.29577951308232}
+    ]},
+    {"title": "p (°/s)", "series": [
+      {"board":"A","field":"ang_vel_filtered[0]","label":"滤波后","scale":57.29577951308232},
+      {"board":"B","field":"ang_vel_filtered[0]","label":"滤波后","scale":57.29577951308232},
+      {"board":"C","field":"ang_vel_filtered[0]","label":"滤波后","scale":57.29577951308232}
+    ]},
+    {"title": "q (°/s)", "series": [
+      {"board":"A","field":"ang_vel_filtered[1]","label":"滤波后","scale":57.29577951308232},
+      {"board":"B","field":"ang_vel_filtered[1]","label":"滤波后","scale":57.29577951308232},
+      {"board":"C","field":"ang_vel_filtered[1]","label":"滤波后","scale":57.29577951308232}
+    ]},
+    {"title": "r (°/s)", "series": [
+      {"board":"A","field":"ang_vel_filtered[2]","label":"滤波后","scale":57.29577951308232},
+      {"board":"B","field":"ang_vel_filtered[2]","label":"滤波后","scale":57.29577951308232},
+      {"board":"C","field":"ang_vel_filtered[2]","label":"滤波后","scale":57.29577951308232}
+    ]}
+  ]
+}

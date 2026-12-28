@@ -55,7 +55,7 @@ Teensy 4.1 的 i.MX RT1062 使用单核 Cortex-M7。工程采用 FreeRTOS 11.2.0
 
 当前内核关闭同优先级时间片轮转。Mixer 与姿态控制任务同级，控制任务就绪时不会直接抢占正在运行的 Mixer。Mixer 在读取结果的临界区内检查版本，重复通知不会再次混控。锁定请求独立于控制版本，即使没有新结果也能写入配平并确认锁定。
 
-在 [flight_config.h](../src/config/flight_config.h) 中将 `COFLY_RTOS_TRACE` 从 0 改为 1 即可开启[实板调度追踪](../tools/rtos_trace/README.md)。内核事件写入内存，Storage 在追踪期间最多等待 20 ms 便检查一次缓冲，分批写入独立的 SD 文件。
+在 [flight_config.h](../src/config/flight_config.h) 中将 `COFLY_RTOS_TRACE` 从 0 改为 1 即可开启[实板调度追踪](../tools/testing/rtos_trace/README.md)。内核事件写入内存，Storage 在追踪期间最多等待 20 ms 便检查一次缓冲，分批写入独立的 SD 文件。
 
 ### IMU 数据如何触发控制
 

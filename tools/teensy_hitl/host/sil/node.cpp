@@ -1,6 +1,9 @@
 // Each loaded module owns a single firmware instance, including static controller state.
 #include <Arduino.h>
 #include "hil/hil_profile.h"
+#include "hil/hil_log_reply.h"
+#include "hil/hil_output.h"
+#include "sensors/sensor_processing.h"
 #include "hil/hil_firmware_backend.h"
 #include "hil/hil_serial_phase.h"
 #include "config/aircraft_config.h"
@@ -17,8 +20,10 @@ std::optional<Hil::Session> session;
 
 bool queueUsbDiagnosticOutput(const char*,size_t){return false;}
 // SIL takes input from simulated frames and uses only session-local parameters.
-bool readTuningChannel(unsigned, float&){return false;}
-int32_t ParameterSD::saveEnabled = 0;
+bool isFlightLocked(){return hilVirtualOutputLocked();}
+bool rotateSensorValid(){return false;}
+AirspeedDiagnostics airspeedDiagnostics(){return {};}
+int32_t ParameterSD::saveEnabled = 1; // Match the default flight EEPROM profile.
 bool hilParameterStartReady(){return hilProfileReady();}
 bool initializeHilParameterProfile(bool, HilParameterInitReport& report){
     // No persistent medium. Use the executable's initialized values; [13] goes
@@ -33,7 +38,17 @@ bool initializeHilParameterProfile(bool, HilParameterInitReport& report){
     return true;
 }
 
+#include <cstdio>
 #define SIL_API extern "C" __declspec(dllexport)
+// Generated together with the SIL library. No second list of tuning ranges in the UI.
+SIL_API int sil_descriptor(unsigned index,char *out,unsigned capacity){
+    size_t count=0;
+    const auto *table=flightParameterTable(count);
+    if(index>=count)return 0;
+    const auto &p=table[index];
+    return std::snprintf(out,capacity,"%s\t%s\t%.17g\t%.17g\t%s\t%s\n",
+                         p.name,p.type(),p.minimum,p.maximum,p.group,p.description);
+}
 SIL_API int sil_init(int id,int count){
     if(session || count!=aircraftCount() || id<1 || id>count)return 0;
     hilLoadReadOnlyProfile();
@@ -48,7 +63,7 @@ SIL_API uint32_t sil_mixer_time_us(){return uint32_t(current_time);}
 SIL_API uint32_t sil_cycles(){return session->computationCount();}
 
 // No request means poll a deferred QUIESCE, VERIFY or RUN.
-SIL_API int sil_exchange(const uint8_t *bytes,unsigned len,uint32_t stamp,uint8_t *output){
+SIL_API int sil_exchange_v3(const uint8_t *bytes,unsigned len,uint32_t stamp,uint8_t *output,unsigned capacity){
     if(!session || len>Hil::MaxFrame)return -1;
     Hil::Frame request,reply;
     if(len){
@@ -56,6 +71,8 @@ SIL_API int sil_exchange(const uint8_t *bytes,unsigned len,uint32_t stamp,uint8_
         request.length=uint16_t(len);
         if(!session->receive(request,stamp,reply) && !session->poll(stamp,reply))return 0;
     }else if(!session->poll(stamp,reply))return 0;
-    memcpy(output,reply.bytes,reply.length);
-    return reply.length;
+    auto packet=Hil::withFlightLog(reply);
+    if(packet.length>capacity)return -1;
+    memcpy(output,packet.bytes,packet.length);
+    return int(packet.length);
 }

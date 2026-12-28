@@ -42,7 +42,9 @@ bool prepareImu(const State &state, uint32_t step) {
   indexInSession = step;
   ready = 0;
   if (!dispatch(Job::Prepare)) return false;
-  return aircraftId() != 1 || (dispatch(Job::Radio) && dispatch(Job::FlightModeManager));
+  if (aircraftId()!=1) return true;
+  if (!(state.flags & StateRadioFrame)) return step!=0;
+  return dispatch(Job::Radio) && dispatch(Job::FlightModeManager);
 }
 
 bool execute(Job job) {
@@ -70,8 +72,7 @@ bool execute(Job job) {
     return true;
   }
   case Job::Radio:
-    hilApplyRadioInput(pending);
-    return true;
+    return hilApplyRadioInput(pending);
   case Job::FlightModeManager:
     updateFlightModeManager(true);
     return true;

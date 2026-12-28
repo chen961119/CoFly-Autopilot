@@ -24,20 +24,20 @@ class Node:
         lib.sil_port.restype = ct.c_void_p
         lib.sil_link.argtypes = [ct.c_int, ct.c_void_p]
         lib.sil_link.restype = None
-        lib.sil_exchange.argtypes = [ct.c_char_p, ct.c_uint, ct.c_uint32, ct.c_void_p]
+        lib.sil_exchange_v3.argtypes = [ct.c_char_p, ct.c_uint, ct.c_uint32, ct.c_void_p, ct.c_uint]
         lib.sil_cycles.argtypes = []
         lib.sil_cycles.restype = ct.c_uint32
         if lib.sil_init(board, count) != board:
             raise RuntimeError(f'Cannot initialize SIL node {board} for {count} aircraft. Run buildHIL.')
-        self.output = ct.create_string_buffer(MAX_FRAME)
+        self.output = ct.create_string_buffer(1024)
         self.stats = dict(board=board, commits=0, parameter_acks=0, errors=[], aborted=False)
 
-    def exchange(self, packet=b''):
+    def exchange(self, packet=b'', peer=PC):
         # Wall time only governs protocol timeouts. hil_clock.cpp owns logical time.
-        size = self.lib.sil_exchange(packet, len(packet), time.monotonic_ns() // 1_000_000, self.output)
+        size = self.lib.sil_exchange_v3(packet, len(packet), time.monotonic_ns() // 1_000_000, self.output, len(self.output))
         if size == 0:
             return False
-        if not 0 < size <= MAX_FRAME:
+        if not 0 < size <= len(self.output):
             raise RuntimeError(f'Invalid SIL response size {size}')
         reply = self.output.raw[:size]
         kind = reply[3]
@@ -49,7 +49,7 @@ class Node:
             self.stats['parameter_acks'] += 1
         elif kind == ERROR:
             self.stats['errors'].append(reply.hex())
-        self.socket.sendto(reply, PC)
+        self.socket.sendto(reply, peer)
         return True
 
 
@@ -75,10 +75,13 @@ def serve(count, ready_file, output):
                 for key, _ in sel.select(0.001 if pending else 0.1):
                     node = key.data
                     packet, sender = node.socket.recvfrom(65535)
-                    if sender != PC or not 0 < len(packet) <= MAX_FRAME:
+                    # Simulink owns its regular port until after StopFcn. Only a
+                    # local ABORT for this SID may arrive from a temporary port.
+                    stop = (sender[0] == PC[0] and len(packet) == 19 and packet[3] == 10)
+                    if (sender != PC and not stop) or not 0 < len(packet) <= MAX_FRAME:
                         continue
                     last_rx = time.monotonic()
-                    if node.exchange(packet):
+                    if node.exchange(packet, sender):
                         pending.discard(node)
                     else:
                         pending.add(node)

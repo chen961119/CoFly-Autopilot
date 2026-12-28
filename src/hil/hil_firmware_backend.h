@@ -5,6 +5,10 @@
 #include "hil/hil_session.h"
 class HilFirmwareBackend final:public Hil::Backend {
 public:
+ uint16_t tune(const Hil::Decoded& d) override;
+#if !defined(COFLY_BUILD_SIL)
+ const uint8_t *usbRequest(bool poll, bool acknowledged, uint8_t result, bool saveFailed) override;
+#endif
  void describe(uint8_t p[64])override;
  uint16_t importChunk(const Hil::Decoded&)override;
  bool importPending()const override;

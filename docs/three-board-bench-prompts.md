@@ -27,7 +27,7 @@
 
 每次需要人工配合时只提示下一组操作，说明目标板、预期状态和停止条件。阶段结束后记录完成度、原始证据路径、待复测项和下一阶段编号。复用同一轮实测证据，不重复要求接线或采集。P0～P8 的当前阶段、端口与上次结论写入 build/board_bench/progress.md，供后续继续。
 
-目标是给 CoFly 的 free_rtos 实飞固件做三板台架验证。先核对当前分支、工作区差异、实际协议和已有工具，保留用户未提交修改。默认把新工具放在 tools/board_bench/，Python 3，Windows PowerShell 可用，优先标准库和 pyserial。入口建议 python -m tools.board_bench。不要为完成测试改飞控控制逻辑、遥测格式或地面站行为。若源码和大纲冲突，指出具体文件和差异。
+目标是给 CoFly 的 free_rtos 实飞固件做三板台架验证。先核对当前分支、工作区差异、实际协议和已有工具，保留用户未提交修改。默认把新工具放在 tools/testing/board_bench/，Python 3，Windows PowerShell 可用，优先标准库和 pyserial。入口建议 python -m tools.testing.board_bench。不要为完成测试改飞控控制逻辑、遥测格式或地面站行为。若源码和大纲冲突，指出具体文件和差异。
 
 板号 A=1、B=2、C=3，端口映射由用户显式选择。USB 默认 921600，X6 默认 115200 8N1。使用 --live 和已明确的端口连接真板，不扫描后逐个试发。默认只读，板号、配置和锁定状态先核对。无新鲜状态、失锁、身份冲突时停止测试动作，保留被动记录和原因。不要自动写参数、发解锁、重启、标定、刷机、绑定映射或控制执行器。独立记录脚本重连时不自动发 PARAM READ/SET。记录脚本仅在操作者要求时发起单次完整读表。地面站自身的自动读表按 P4 单独验证。未确认写入禁止自动重试。由人操作的步骤提供提示及时间标记，事件发生时间和操作提示时间分开保存。
 
@@ -101,7 +101,7 @@
 ## P7　FreeRTOS 时间轴与优先级验证 · T09
 
 ```text
-增加 trace-check。优先支持 tools/rtos_trace/index.html 导出的激活 CSV，对照 tools/rtos_trace/README.md、trace.js、check_trace.js，必要时复用已有 CFT1 解码器。无需改固件。列出操作员按 COFLY_RTOS_TRACE=1 构建普通版、记录、锁定打开 SD 文件会话停止、下载、恢复普通版的步骤。解析任务创建、结束、首次切入、等待、运行、总耗时、被切出片段与缺口。显示样本数、P50/P95/P99/最大值以及最差原始记录位置，剔除 complete=0 与缺口，另列其数量。
+增加 trace-check。优先支持 tools/testing/rtos_trace/index.html 导出的激活 CSV，对照 tools/testing/rtos_trace/README.md、trace.js、check_trace.js，必要时复用已有 CFT1 解码器。无需改固件。列出操作员按 COFLY_RTOS_TRACE=1 构建普通版、记录、锁定打开 SD 文件会话停止、下载、恢复普通版的步骤。解析任务创建、结束、首次切入、等待、运行、总耗时、被切出片段与缺口。显示样本数、P50/P95/P99/最大值以及最差原始记录位置，剔除 complete=0 与缺口，另列其数量。
 
 按正常手动、增稳、三机负载、校零、参数写入分段。检查 IMU 约 2 ms、Logger 约 20 ms。启动时检测到空速计时，检查 AirSensor 约 5 ms、主机 Airspeed 约 20 ms。用可见的激活先后检查 Radio→FlightMgr 更新输入、IMU→Control→Mixer（手动和增稳）、AirSensor→Airspeed。Airspeed 不独立触发 Mixer。检查创建优先级和非周期任务阻塞，考虑通知合并、任务名截断、同优先级切换、启动等待和不同机型未创建的任务。没有事件关联 ID 时只给候选关联及歧义，不能把相邻事件当作因果证据。比较普通版与追踪版的 missed、imu_missed、log_drops、trace_drops，禁止用这份追踪反推精确 ISR 时长或真实 PWM 波形。
 ```

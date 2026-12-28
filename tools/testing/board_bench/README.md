@@ -1,11 +1,11 @@
 # CoFly 三板实测记录器
 
-用于[三机台架大纲](../../docs/three-board-bench.md)的 P0 / T00。从仓库根目录运行，使用 Python 3.10+ 和 pyserial。下列端口为示例，必须先核对实物和实际端口。`probe` 只枚举设备。`capture` 只打开明确指定的端口。
+用于[三机台架大纲](../../../docs/three-board-bench.md)的 P0 / T00。从仓库根目录运行，使用 Python 3.10+ 和 pyserial。下列端口为示例，必须先核对实物和实际端口。`probe` 只枚举设备。`capture` 只打开明确指定的端口。
 
 ```powershell
 $python = "tools/ground_station/.venv/Scripts/python.exe"
-& $python -B -X utf8 -m tools.board_bench probe --list
-& $python -B -X utf8 -m tools.board_bench capture --help
+& $python -B -X utf8 -m tools.testing.board_bench probe --list
+& $python -B -X utf8 -m tools.testing.board_bench capture --help
 ```
 
 ## 单板辨认
@@ -13,7 +13,7 @@ $python = "tools/ground_station/.venv/Scripts/python.exe"
 先按大纲隔离动力。由操作者确认刚刷入的 `teensy41` 发布版、目标板和串口，释放地面站或其他监视器的串口占用。先单独确认 A，完成后再单独确认 B 和 C。
 
 ```powershell
-& $python -B -X utf8 -m tools.board_bench capture --live --port A=COM7 --seconds 30 --firmware-source "操作者确认本次使用 teensy41 发布版"
+& $python -B -X utf8 -m tools.testing.board_bench capture --live --port A=COM7 --seconds 30 --firmware-source "操作者确认本次使用 teensy41 发布版"
 ```
 
 - 仅在烧录记录明确对应同一文件时传 `--flashed-sha256`。`manifest.json` 另存本地 `.pio/build/teensy41/firmware.hex` 的哈希。`CAPS.version` 仅标识协议。
@@ -29,8 +29,8 @@ $python = "tools/ground_station/.venv/Scripts/python.exe"
 确认各板和线束后，可同时记录多路。USB 为 921600，X6 为 115200，均 8N1。相同角色重复绑定和一个端口多次绑定会被拒绝。每条链路有独立的串口读取线程、队列与解析线程。若设备被替换，重新确认映射再开始新一轮。
 
 ```powershell
-& $python -B -X utf8 -m tools.board_bench capture --live --port A=COM7 --port B=COM8 --port C=COM9 --port A-X6=COM12 --seconds 60 --condition "三板与 A 数传"
-& $python -B -X utf8 -m tools.board_bench import-rx --label A "实板记录.log"
+& $python -B -X utf8 -m tools.testing.board_bench capture --live --port A=COM7 --port B=COM8 --port C=COM9 --port A-X6=COM12 --seconds 60 --condition "三板与 A 数传"
+& $python -B -X utf8 -m tools.testing.board_bench import-rx --label A "实板记录.log"
 ```
 
 每轮在 `build/board_bench/` 下新建目录。先读 `report.md` 和 `metrics.csv`，再按 `events.jsonl` 的行号、`raw` 文件名和从 0 起算的 `offset`、`length` 定位原始字节。`elapsed_ns` 按主机单调时钟记录，接收行取包含行尾 LF 的串口读取时刻。不同端口应按该字段比较，写入文件的行序不代表跨端口到达先后。中途断开后未完成的行不会跨会话拼接。出现 `OVERFLOW` 时按丢失字节数报告缺口。
@@ -44,8 +44,8 @@ $python = "tools/ground_station/.venv/Scripts/python.exe"
 先核对单板 USB、身份和锁定。使用已启用 `usb_loop_rate_debug` 的固件时，记录原值并在测试后恢复。也可单独构建一份仅开启已有时序打印的临时固件，保持持久化参数不变，测试后恢复普通版。以下命令不会烧录或更改参数。
 
 ```powershell
-& $python -B -X utf8 -m tools.board_bench capture --live --port C=COM5 --timing --check-sd --seconds 70 --condition "C 单板，刷后热重启"
-& $python -B -X utf8 -m tools.board_bench timing "build/board_bench/<实板采集目录>" --tolerance 0.05
+& $python -B -X utf8 -m tools.testing.board_bench capture --live --port C=COM5 --timing --check-sd --seconds 70 --condition "C 单板，刷后热重启"
+& $python -B -X utf8 -m tools.testing.board_bench timing "build/board_bench/<实板采集目录>" --tolerance 0.05
 ```
 
 - `--check-sd` 仅对 USB 首次握手成功后执行一次。锁定时以 `SD LIST` 打开根目录，收到 `SD_BEGIN` 后立即发 `SD CANCEL` 退出。会短暂停止日志，不读目录项。成功可证明根目录能打开。卡内其他文件和日志内容需要另查。无卡与挂载失败都可能得到 `NO_SD`。
@@ -58,11 +58,11 @@ $python = "tools/ground_station/.venv/Scripts/python.exe"
 根据**实际连接的飞机**选择 `--links AB`、`AC` 或 `ABC`。可只记录 A，或显式指定其他观测口。USB 用板号，X6 用板号加 `-X6`，同一块板只选一个记录口。地面站人工重启使用单独的空闲端口。以下 COM 号仅为示例。
 
 ```powershell
-& $python -B -X utf8 -m tools.board_bench capture --live --links AB --port A=COM4 --times-hz 4 --seconds 70 --condition "A+B 单侧启动"
-& $python -B -X utf8 -m tools.board_bench capture --live --links ABC --port A=COM4 --port B-X6=COM10 --seconds 310 --condition "三机增稳"
-& $python -B -X utf8 -m tools.board_bench capture --live --links ABC --port A=COM4 --restart B --times-hz 5 --seconds 120 --condition "地面站单独重启 B"
-& $python -B -X utf8 -m tools.board_bench links "build/board_bench/<实板采集目录>" --start 85 --end 395
-& $python -B -X utf8 -m tools.board_bench links "build/board_bench/<实板采集目录>" --flight-csv "本次启动的 A 板日志.csv"
+& $python -B -X utf8 -m tools.testing.board_bench capture --live --links AB --port A=COM4 --times-hz 4 --seconds 70 --condition "A+B 单侧启动"
+& $python -B -X utf8 -m tools.testing.board_bench capture --live --links ABC --port A=COM4 --port B-X6=COM10 --seconds 310 --condition "三机增稳"
+& $python -B -X utf8 -m tools.testing.board_bench capture --live --links ABC --port A=COM4 --restart B --times-hz 5 --seconds 120 --condition "地面站单独重启 B"
+& $python -B -X utf8 -m tools.testing.board_bench links "build/board_bench/<实板采集目录>" --start 85 --end 395
+& $python -B -X utf8 -m tools.testing.board_bench links "build/board_bench/<实板采集目录>" --flight-csv "本次启动的 A 板日志.csv"
 ```
 
 - `--restart` 只标记人工重启的目标。先确认身份、锁定和稳定基线。重启后至少继续观察 30 秒。复位前后的串口会话分别计算，未重启板连续记录。整个系统一同断电不能验证单侧中断。
@@ -75,8 +75,8 @@ $python = "tools/ground_station/.venv/Scripts/python.exe"
 用同一块 A 板分别录制 USB、X6 和双链路。先确认实际端口和锁定。使用 `--ping` 后，握手结束便以设定频率发送只读 PING，拥堵标志固定为 0。单次 PING 超时会记录为现场事件，后续测量使用新请求编号。
 
 ```powershell
-& $python -B -X utf8 -m tools.board_bench capture --live --ping --port A=COM4 --port A-X6=COM9 --seconds 304 --condition "A 双链路基线"
-& $python -B -X utf8 -m tools.board_bench telemetry "build/board_bench/<实板采集目录>"
+& $python -B -X utf8 -m tools.testing.board_bench capture --live --ping --port A=COM4 --port A-X6=COM9 --seconds 304 --condition "A 双链路基线"
+& $python -B -X utf8 -m tools.testing.board_bench telemetry "build/board_bench/<实板采集目录>"
 ```
 
 汇总保存为 `telemetry.json`。各会话从打开后的第 2 秒起统计主动消息，按共享消息序号计算缺口，按电脑时钟统计频率、最大到达间隔及 PING 往返。链路带宽字段仅计有效主动消息，附带回复和无线协议开销另计。
@@ -88,8 +88,8 @@ $python = "tools/ground_station/.venv/Scripts/python.exe"
 先确认同板串口、当前日志编号和前一次启动的已关闭日志。下例中的 13、12 和盘符仅示范参数用法。
 
 ```powershell
-& $python -B -X utf8 -m tools.board_bench storage --live --port A=COM4 --reference $confirmedRun --active 13 --closed 12 --seconds 62 --condition "A 原卡，012 为第一次热重启，013 为第二次"
-& $python -B -X utf8 -m tools.board_bench csv-check E:\datalog012.csv --board A --condition "A 原卡，第一次热重启" --compare $downloadRun --params $restoredSnapshot --baseline $originalSnapshot --config E:\params.cfg
+& $python -B -X utf8 -m tools.testing.board_bench storage --live --port A=COM4 --reference $confirmedRun --active 13 --closed 12 --seconds 62 --condition "A 原卡，012 为第一次热重启，013 为第二次"
+& $python -B -X utf8 -m tools.testing.board_bench csv-check E:\datalog012.csv --board A --condition "A 原卡，第一次热重启" --compare $downloadRun --params $restoredSnapshot --baseline $originalSnapshot --config E:\params.cfg
 ```
 
 `--reference` 是登记同一块板 USB 身份的采集目录，`--compare` 是对应的 storage 目录。下载检查每块偏移、长度、CRC32 和整文件 CRC32，退出后核对当前文件增长及已关闭文件大小稳定。结果在 storage.json。更换卡前断电。只用明确指向原卡或其只读副本的路径，禁止按编号跨板猜测。csv-check 归档指定文件，核对 SHA-256、时间间隔、回绕、列数、非有限值、行尾和逻辑指令，结果在 csv-check.json。参数路径使用采集生成的 *.parameters.json。配平比对仅是数值对照，锁定须看同一启动的串口记录。超过 30 ms 的样本间隔仅作定位，应结合 SD 文件会话判断。
@@ -97,8 +97,8 @@ $python = "tools/ground_station/.venv/Scripts/python.exe"
 ## P6 空速
 
 ```powershell
-& $python -B -X utf8 -m tools.board_bench capture --live --airspeed --port A=COM4 --seconds 66 --times-hz 4 --condition "A 无空速计"
-& $python -B -X utf8 -m tools.board_bench airspeed $run --session A-001 --flight-csv $sameBootLog
+& $python -B -X utf8 -m tools.testing.board_bench capture --live --airspeed --port A=COM4 --seconds 66 --times-hz 4 --condition "A 无空速计"
+& $python -B -X utf8 -m tools.testing.board_bench airspeed $run --session A-001 --flight-csv $sameBootLog
 ```
 
 仅分析指定会话，附带日志须来自同一块板的同一次启动。无法确认时省略 `--flight-csv`。结果在 airspeed-会话名.json。缺少诊断的区段显示 null。air_read 是读取尝试，air 是完成的处理，均非传感器有效帧数。无传感器时结合 aux.air 和 TIMES 判断。开启控速且有有效非零杆量时才能验证反馈失效后的基础油门直通。正常采集、校零、失效及恢复应分段观测，50 Hz 日志不能还原全部采集过程。
@@ -111,8 +111,8 @@ $python = "tools/ground_station/.venv/Scripts/python.exe"
 4. 恢复临时开关和原模式，刷回已留档的普通版，复核锁定、模式、诊断开关和日志增长。先留存原始文件再分析。
 
 ```powershell
-& $python -B -X utf8 -m tools.board_bench trace-check $traceBin --condition "A 三机全程"
-& $python -B -X utf8 -m tools.board_bench trace-check $activationCsv --start 3 --end 20 --condition "A 三机增稳"
+& $python -B -X utf8 -m tools.testing.board_bench trace-check $traceBin --condition "A 三机全程"
+& $python -B -X utf8 -m tools.testing.board_bench trace-check $activationCsv --start 3 --end 20 --condition "A 三机增稳"
 ```
 
 命令只读本地实板文件。`--out` 指定新目录。二进制输入通过 Node.js 调用原时间轴解码器，生成可独立打开的 timeline.html、activations.csv、trace_meta.json 和 trace-check.json。[时间轴生成器和读图指南](../rtos_trace/README.md)介绍了按钮及后台线程。时间轴保留全程，统计可按窗口截取。可直接分析[查看器](../rtos_trace/index.html)导出的 CSV，此时不需要 Node.js，也无法重建完整时间轴。CSV 缺少全局缺口、创建和结束标记，应先从源文件核对。时间窗以首个内核事件为零点，单位为秒。完整激活须在窗口内，全文件不完整数单列。跨已知缺口、跨不完整激活的间隔不参与统计。生命周期按全文件统计，时延和周期按窗口统计，分位数采用最近秩，最差位置是激活 CSV 行号，含表头。

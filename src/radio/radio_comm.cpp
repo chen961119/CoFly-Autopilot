@@ -4,9 +4,12 @@
 #include <Arduino.h>
 #include "radio/radio_comm.h"
 #include "system/frame_rx.h"
+#include "tasks/shared_state.h"
+#if COFLY_BUILD_HIL
+#include "hil/hil_clock.h"
+#endif
 #if !defined(COFLY_BUILD_SIL)
 #include <SBUS.h>  // SBUS 接收机驱动。
-#include "tasks/shared_state.h"
 #if defined USE_PPM_RX || defined USE_PWM_RX
 #include <util/atomic.h>
 #endif
@@ -20,7 +23,15 @@ const int ch5Pin = 21; // 通道 5：油门切断
 const int ch6Pin = 22; // 通道 6：辅助功能
 const int PPM_Pin = 23;
 
+#endif
 namespace {
+uint32_t radioTimeUs() {
+#if COFLY_BUILD_HIL
+  return Hil::communicationUs();
+#else
+  return micros();
+#endif
+}
 struct ReceiverFrame {
   int channels[8]{};
   uint32_t receivedAt[4]{};
@@ -40,6 +51,7 @@ bool validRadioFrame(const ReceiverFrame &frame, uint32_t now) {
   }
   return true;
 }
+#if !defined(COFLY_BUILD_SIL)
 #if defined USE_PPM_RX || defined USE_PWM_RX
 unsigned long rising_edge_start_1, rising_edge_start_2, rising_edge_start_3, rising_edge_start_4, rising_edge_start_5, rising_edge_start_6;
 volatile unsigned long channel_1_raw, channel_2_raw, channel_3_raw, channel_4_raw, channel_5_raw, channel_6_raw;
@@ -61,6 +73,7 @@ void getCh6();
 #elif defined USE_SBUS_RX
 SBUS sbus(SbusSerial);
 #endif
+#endif
 } // namespace
 
 uint32_t sbusLostFrameCount() {
@@ -73,15 +86,16 @@ uint32_t sbusLostFrameCount() {
 
 uint32_t radioExpiryDelayMs() {
   if (!controlRadio.received[0]) return UINT32_MAX;
-  const uint32_t elapsed = micros() - controlRadio.receivedAt[0];
+  const uint32_t elapsed = radioTimeUs() - controlRadio.receivedAt[0];
   return elapsed > radioTimeoutUs ? 0u : (radioTimeoutUs - elapsed) / 1000u + 1u;
 }
 
 bool radioInputValid() {
-  return validRadioFrame(controlRadio, micros());
+  return validRadioFrame(controlRadio, radioTimeUs());
 }
 
 // 按编译配置初始化 PPM、PWM 或 SBUS 接收机及相应中断。
+#if !defined(COFLY_BUILD_SIL)
 void radioSetup() {
   // PPM：单引脚中断，按相邻上升沿的间隔分离各通道。
   #if defined USE_PPM_RX
@@ -131,7 +145,6 @@ RadioChannelParameters radioChannelParameters[8] = {
     {1000, 2000, 1500, 1, 10}, {1000, 2000, 1500, 1, 10},
     {1000, 2000, 1500, 1, 10}, {1000, 2000, 1500, 1, 10}};
 
-#if !defined(COFLY_BUILD_SIL)
 static float normalizeRadioChannel(int raw, const RadioChannelParameters &p) {
   const float delta = raw - p.trim;
   float value = 0;
@@ -186,6 +199,26 @@ void refreshRadioNormalization() {
   if (radioInputValid()) updateRadioNormalized();
 }
 
+#if COFLY_BUILD_HIL
+void resetInjectedRadio() {
+  pendingRadio = {};
+  controlRadio = {};
+  newRadioInput = false;
+}
+
+void injectRadioFrame(const float (&channels)[8]) {
+  const auto now = radioTimeUs();
+  ReceiverFrame frame{};
+  for (unsigned i=0; i<8; ++i) frame.channels[i] = int(channels[i]);
+  for (unsigned i=0; i<4; ++i) {
+    frame.receivedAt[i] = now;
+    frame.received[i] = true;
+  }
+  frame.sequence = pendingRadio.sequence + 1;
+  pendingRadio = frame;
+}
+#endif
+#if !defined(COFLY_BUILD_SIL)
 bool pollRadioInput() {
   ReceiverFrame frame{};
 #if defined USE_PPM_RX || defined USE_PWM_RX
@@ -229,6 +262,7 @@ bool pollRadioInput() {
   return true;
 }
 
+#endif
 bool latchRadioInput() {
   const ReceiverFrame &frame = pendingRadio;
   // The channel filter uses the previous filtered input between
@@ -245,7 +279,7 @@ bool latchRadioInput() {
   // Mixer may preempt Radio. Publish one consistent set for logging and tuning.
   SharedStateGuard guard;
   // 未收到可用的四通道输入时，不归一化初值，也不把无效数据写入滤波历史。
-  if (!validRadioFrame(frame, micros())) {
+  if (!validRadioFrame(frame, radioTimeUs())) {
     for (bool &received : pendingRadio.received) received = false;
     controlRadio = frame;
     return false;
@@ -265,6 +299,7 @@ bool latchRadioInput() {
   return hasInput;
 }
 
+#if !defined(COFLY_BUILD_SIL)
 #if defined USE_PPM_RX || defined USE_PWM_RX
 namespace {
 

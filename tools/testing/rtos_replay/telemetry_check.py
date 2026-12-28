@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "ground_station"))
+sys.path.insert(0, str(HERE.parents[1] / "ground_station"))
 import tempfile
 from protocol import parameter_from_fields
 from x6_link import RadioLink
@@ -197,6 +197,6 @@ def check_ui(replies):
 
 
 if __name__ == "__main__":
-    frames = check_telemetry(HERE.parents[1] / "build/rtos_replay/telemetry.exe")
+    frames = check_telemetry(HERE.parents[2] / "build/rtos_replay/telemetry.exe")
     if "--ui" in sys.argv:
         check_ui(frames)

@@ -5,7 +5,8 @@
 #include <cmath>
 #include <algorithm>
 #include <cstring>
-#include "../teensy_hitl/plants/flexible/ElevatorServo.h"
+#include "../../teensy_hitl/plants/flexible/ElevatorServo.h"
+#include "../../teensy_hitl/plants/flexible/ThrottleActuator.h"
 #include "config/aircraft_config.h"
 #include "config/serial_config.h"
 #include "math/units.h"
@@ -622,6 +623,21 @@ static void checkIndiDelay() {
   }
   indi_pitch_servo_delay_s = delay;
   indi_pitch_servo_tau_s = tau;
+}
+
+static void checkFlexibleThrottle() {
+  constexpr double trim = 0.33, limit = 5.17;
+  tony::ThrottleActuator idle(trim, limit), half(trim, limit), full(trim, limit), steady(trim, limit);
+  for (int k = 1; k <= 200; ++k) {
+    // Step at t=0. The actuator holds trim through t=10 ms.
+    const double decay = std::exp(-std::max(0, 2 * k - 10) / 15.0);
+    assert(std::abs(idle.step(-0.1) - trim * decay) < 1e-12);
+    assert(std::abs(half.step(0.5) - (trim * decay + 0.5 * limit * (1 - decay))) < 1e-12);
+    assert(std::abs(full.step(1.1) - (trim * decay + limit * (1 - decay))) < 1e-12);
+    assert(std::abs(steady.step(trim / limit) - trim) < 1e-12);
+  }
+  for (int k = 1; k <= 5; ++k) assert(std::abs(full.step(0.0) - limit) < 1e-10);
+  assert(std::abs(full.step(0.0) - limit * std::exp(-2.0 / 15.0)) < 1e-10);
 }
 
 static void checkFlexibleServoDelay() {
@@ -1532,6 +1548,7 @@ static void checkLinkStartup(bool left) {
 
 int main(int argc, char **argv) {
   checkFlexibleServoDelay();
+  checkFlexibleThrottle();
   checkIndiDelay();
   assert(argc == 2 || (argc == 3 && aircraftCount() == 7 && !std::strcmp(argv[2], "startup")));
   aircraftIdParameter = !std::strcmp(argv[1], "master") ? 1 : (!std::strcmp(argv[1], "left") ? 2 : 3);

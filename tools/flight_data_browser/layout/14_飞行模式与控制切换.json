@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "name": "飞行模式与控制切换",
+  "rows": 3,
+  "columns": 2,
+  "plots": [
+    {"title": "飞行模式 · 0 手动  1 增稳", "series": [
+      {"board":"A","field":"currentFlightMode","label":"模式"},
+      {"board":"B","field":"currentFlightMode","label":"模式"},
+      {"board":"C","field":"currentFlightMode","label":"模式"}
+    ]},
+    {"title": "俯仰 · 0 PID  1 INDI", "series": [
+      {"board":"A","field":"activePitchController","label":"类型"},
+      {"board":"B","field":"activePitchController","label":"类型"},
+      {"board":"C","field":"activePitchController","label":"类型"}
+    ]},
+    {"title": "模式切换", "series": [
+      {"board":"A","field":"controlModeChanged","label":"切换"},
+      {"board":"B","field":"controlModeChanged","label":"切换"},
+      {"board":"C","field":"controlModeChanged","label":"切换"}
+    ]},
+    {"title": "分段滚转", "series": [
+      {"board":"A","field":"segmentedRollControlOutput.selected","label":"选中"},
+      {"board":"A","field":"segmentedRollControlOutput.valid","label":"有效"}
+    ]},
+    {"title": "混控策略", "series": [
+      {"board":"A","field":"mixerStrategyCommand","label":"策略"}
+    ]},
+    {"title": "刹车", "series": [
+      {"board":"A","field":"brakeEnabled","label":"启用"},
+      {"board":"B","field":"brakeEnabled","label":"启用"},
+      {"board":"C","field":"brakeEnabled","label":"启用"}
+    ]}
+  ]
+}

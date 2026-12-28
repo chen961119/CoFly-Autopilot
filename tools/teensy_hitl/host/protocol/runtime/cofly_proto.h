@@ -4,17 +4,19 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include "flight_log.h"
 
 enum { HELLO=1, HELLO_ACK, PREPARE, PREPARED, PHASE, PHASE_ACK, RUN, RESULT,
        ERROR_FRAME, ABORT, ABORTED, QUIESCE, QUIESCED, COMMIT, COMMITTED,
-       PARAM_CHUNK, PARAM_ACK };
-enum { PARAM_BYTES=124, PARAM_LIMIT=16384, VIRTUAL_SUPPORTED=64, VIRTUAL_ACTIVE=128 };
+       PARAM_CHUNK, PARAM_ACK, TUNE, TUNED };
+enum { PARAM_BYTES=124, PARAM_LIMIT=16384, VIRTUAL_SUPPORTED=64, VIRTUAL_ACTIVE=128, VIRTUAL_TUNING=1u<<24 };
+enum { USB_TUNING=1u<<26, USB_RECORD=64, USB_CONTROL=4 };
 enum { ARM_UP=1, TX_UP, VERIFY_UP, ARM_DOWN, TX_DOWN, VERIFY_DOWN };
-enum { MAX_FRAME=147, RX_CAPACITY=148, MAX_WIRE=83, VERSION=2 };
+enum { MAX_FRAME=147, RX_CAPACITY=1025, MAX_WIRE=83, VERSION=2 };
 #define NO_STEP UINT32_MAX
-#define SCHEMA UINT32_C(0x43460002)
+#define SCHEMA UINT32_C(0x43460003)
 
-static const uint8_t payload_sizes[]={0,16,64,64,4,16,36,0,12,8,0,0,0,4,0,0,128,64};
+static const uint8_t payload_sizes[]={0,16,64,64,4,16,36,0,12,8,0,0,0,4,0,0,128,64,64,68};
 /* 中文导读：按协议小端顺序从两个字节拼出 16 位值，避免对网络地址做未对齐的指针转换。 */
 static uint16_t read16(const uint8_t *p) {
     return (uint16_t)(p[0] | (uint16_t)p[1] << 8);
@@ -73,8 +75,11 @@ static size_t build_body(uint8_t *p,uint8_t type,uint8_t dst,uint32_t sid,uint32
 }
 /* 中文导读：在读取更深字段之前核验同步字、版本、保留标志、合法消息类型和实际字节数。UDP Receive 输出的有效长度用于界定校验范围。 */
 static int valid_header(const uint8_t *p,size_t n) {
-    if(n<19 || n>MAX_FRAME || p[0]!=0xa5 || p[1]!=0x5a || p[2]!=VERSION || p[4]) return 0;
+    if(n<19 || n>=RX_CAPACITY || p[0]!=0xa5 || p[1]!=0x5a || p[2]!=VERSION || p[4]) return 0;
     uint8_t type=p[3];
-    return type>=1 && type<=PARAM_ACK && n==(size_t)payload_sizes[type]+19 && read16(p+7)==payload_sizes[type];
+    if(type==COMMITTED && n==LOG_FRAME) return read16(p+7)==LOG_FRAME-19;
+    if(type==COMMITTED && n==19+USB_RECORD) return read16(p+7)==USB_RECORD;
+    if(type==COMMIT && n==19+USB_CONTROL) return read16(p+7)==USB_CONTROL;
+    return type>=1 && type<=TUNED && n==(size_t)payload_sizes[type]+19 && read16(p+7)==payload_sizes[type];
 }
 #endif

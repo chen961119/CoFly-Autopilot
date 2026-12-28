@@ -205,7 +205,9 @@ class RadioTuningPanel:
         self.rows = [MappingRow(table, ch, self) for ch in CHANNELS]
         # Labels and empty space don't take keyboard focus when clicked.
         top = page.winfo_toplevel()
-        top.bind("<Button-1>", self.click_outside, add="+")
+        click_id = top.bind("<Button-1>", self.click_outside, add="+")
+        # Other tabs share the window and must keep their own click handlers.
+        page.bind("<Destroy>", lambda _: top.unbind("<Button-1>", click_id), add="+")
         page.bind("<Unmap>", self.click_outside, add="+")
         ttk.Label(page, textvariable=self.preview_text, style="Accent.TLabel", wraplength=740).pack(anchor="w", pady=(5, 0))
         ttk.Label(page, textvariable=self.level_text, style="Muted.TLabel", wraplength=740).pack(anchor="w")
@@ -432,7 +434,7 @@ class RadioTuningPanel:
         current = (self.saved[ch - CHANNELS.start], self.saved_levels.get(ch, 0))
         if change != self.sent.get(ch, current):
             self.queued[ch] = change
-            self.station.root.after_idle(self.submit)
+            self.station.defer(self.submit)
 
     def submit(self):
         s = self.station

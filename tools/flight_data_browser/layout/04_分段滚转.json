@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "name": "分段滚转",
+  "rows": 3,
+  "columns": 2,
+  "plots": [
+    {"title": "BA · 滚转角 (°)", "series": [
+      {"board":"A","field":"segmentedRollControlOutput.angleTarget[0]","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"segmentedRollControlOutput.angleMean[0]","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "BA · 滚转角速度 (°/s)", "series": [
+      {"board":"A","field":"segmentedRollControlOutput.rateTarget[0]","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"segmentedRollControlOutput.rateMean[0]","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "BA · 控制量", "series": [
+      {"board":"A","field":"segmentedRollControlOutput.pidOutputs[0]","label":"PID"}
+    ]},
+    {"title": "AC · 滚转角 (°)", "series": [
+      {"board":"A","field":"segmentedRollControlOutput.angleTarget[1]","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"segmentedRollControlOutput.angleMean[1]","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "AC · 滚转角速度 (°/s)", "series": [
+      {"board":"A","field":"segmentedRollControlOutput.rateTarget[1]","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"segmentedRollControlOutput.rateMean[1]","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "AC · 控制量", "series": [
+      {"board":"A","field":"segmentedRollControlOutput.pidOutputs[1]","label":"PID"}
+    ]}
+  ]
+}

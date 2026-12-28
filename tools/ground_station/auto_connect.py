@@ -35,8 +35,9 @@ class DetectedLink:
 
 
 class FlightControllerDetector(threading.Thread):
-    def __init__(self, preferred_port="", usb_baud=USB_BAUD, radio_baud=X6_BAUD, *, port_bauds=None):
+    def __init__(self, preferred_port="", usb_baud=USB_BAUD, radio_baud=X6_BAUD, *, port_bauds=None, excluded=()):
         super().__init__(daemon=True)
+        self.excluded = {name.casefold() for name in excluded}
         self.preferred_port = preferred_port
         self.usb_baud = usb_baud
         self.radio_baud = radio_baud
@@ -56,6 +57,8 @@ class FlightControllerDetector(threading.Thread):
         # generic USB-UART adapter based on its chip alone: require valid CAPS.
         candidates = []
         for port in ports:
+            if port.device.casefold() in self.excluded:
+                continue
             if flight_controller_port(port):
                 candidates.append(DetectedLink(port.device, "USB", self.port_bauds.get(port.device, self.usb_baud)))
             elif telemetry_port(port) or port.device == self.preferred_port:

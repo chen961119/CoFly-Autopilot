@@ -28,15 +28,18 @@ void info(){const auto&n=hilNetStatus();USBSerial.printf("[CoFly HIL] id=%d coun
   static_cast<unsigned long>(session?session->sessionId():0),static_cast<unsigned long>(session?session->nextStep():0),
   unsigned(session?session->currentStage():Hil::Stage::Idle),unsigned(n.linkUp),n.mac[0],n.mac[1],n.mac[2],n.mac[3],n.mac[4],n.mac[5]);}
 void boot(){if(booted||!hilProfileReady())return;
-  // [HIL OBS 2026-10-28 v1.0] SD建文件只在启动期；不初始化OLED/参数写服务。
+  // SD建文件只在启动期。USB遥测不依赖SD可用。
   hilBeginObservation(unsigned(aircraftId()));
   hilBeginPhysicalSerial();session=new(sessionStorage)Hil::Session(backend,uint8_t(aircraftId()));hilNetInit(uint8_t(aircraftId()));booted=true;
   displayHilIdentity(false,parameterRebootRequired());info();}
-FLASHMEM void pollUsb(){if(hilParameterServiceBusy()||hilObservationBusy())return;for(unsigned budget=0;budget<64&&USBSerial.available();++budget){char c=char(USBSerial.read());if(c=='\r')continue;
+FLASHMEM void pollUsb(){
+  if(!USBSerial){usbLength=0;usbOverflow=false;return;}
+  if(hilParameterServiceBusy()||hilObservationBusy())return;
+  for(unsigned budget=0;budget<64&&USBSerial.available();++budget){char c=char(USBSerial.read());if(c=='\r')continue;
   if(c=='\n'){usbLine[usbLength]=0;
     if(usbOverflow){USBSerial.println("[HIL] command too long; no operation applied.");usbLength=0;usbOverflow=false;return;}
     if(submitHilParameterCommand(usbLine)){}
-    else if(hilQueueGroundRequest(usbLine)){} // USB唯一读者，GCS/PARAM由只读观察边界分发。
+    else if(hilQueueGroundRequest(usbLine)){}
     else if(!strcmp(usbLine,"HIL INFO"))info();
     else if(!booted&&usbLength==10&&!memcmp(usbLine,"HIL NODE ",9)&&usbLine[9]>='1'&&usbLine[9]<='0'+aircraftCount()){
       if(hilSetExplicitRamIdentity(unsigned(usbLine[9]-'0'))){USBSerial.println("[HIL] explicit RAM identity applied; no EEPROM/SD save.");boot();}}
@@ -55,9 +58,9 @@ FLASHMEM void initializeHilSession(){
   boot();
 }
 FLASHMEM bool pollHilSession(){
-  const bool configuring = !session || !session->active();
-  setHilParameterConfigurationAllowed(configuring);
-  pollUsb();
+  // Only dispatch USB requests between steps. Never apply a partial-step edit.
+  if(!session || !session->active() || session->currentStage()==Hil::Stage::Ready || !session->healthy())
+    pollUsb();
   if(!booted){if(!hilObservationBusy())pollHilParameterService();hilServiceObservation(nullptr,true);
     static bool lastReboot=false;if(lastReboot!=parameterRebootRequired()){lastReboot=parameterRebootRequired();displayHilIdentity(false,lastReboot);}return false;}
 
@@ -71,7 +74,7 @@ FLASHMEM bool pollHilSession(){
       if(!wasActive&&session->currentStage()==Hil::Stage::NeedQuiet){
         displayHilIdentity(true,false);shownRunning=true; // HELLO已接受、控制步尚未开始；之后不刷新OLED。
       }
-      if(replyReady)hilNetSend(reply);
+      if(replyReady)hilNetSend(reply,net.stopPort);
     }
     // 只捕获首次有效本板COMMIT；重复请求走缓存，不重复记录或推进控制。
     if(session->sessionId()==oldSession&&session->nextStep()==oldStep+1)
@@ -81,7 +84,7 @@ FLASHMEM bool pollHilSession(){
   }
   const auto stage=session->currentStage();
   const bool nowConfig=!session->active();
-  setHilParameterConfigurationAllowed(nowConfig);
+  setHilParameterSession(session->sessionId(),session->healthy());
   if(nowConfig&&(shownRunning||shownReboot!=parameterRebootRequired()))
     displayHilIdentity(false,parameterRebootRequired());
   shownRunning=!nowConfig;shownReboot=parameterRebootRequired();

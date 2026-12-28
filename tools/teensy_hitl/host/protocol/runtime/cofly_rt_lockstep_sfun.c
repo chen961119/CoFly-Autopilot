@@ -1,6 +1,6 @@
 /* 中文导读：CoFly 多机实时锁步 HIL 协议 S-Function（升级版）。
  * 基于 Aircraft261118_1802 的 aircraft3_single_sfun.c 演化，100% 保持 CoFly V2 协议、
- * Schema 0x43460002、三机 9 轮锁步顺序、UART 证据核验与虚拟 PWM 许可。
+ * Schema 0x43460003、三机 9 轮锁步顺序、UART 证据核验与虚拟 PWM 许可。
  *
  * 相比原版的三项核心升级：
  * 1) 新增第 4 输入端口（C 索引 3，double[8]）：实时接收每拍 8 路归一化遥控/外环制导指令 [-1, 1]，
@@ -40,6 +40,19 @@ typedef struct {
 typedef LONGLONG Stamp;
 
 typedef struct {
+    HANDLE mapping;
+    uint8_t *view;
+    unsigned node, request;
+    char record[64];
+    unsigned usbPoll, usbNode, usbAck, usbStatus, lastTuneStep;
+    unsigned nextUsbNode, lastUsbStep;
+    FILE *csv[MAX_NODES];
+    int io_error;
+} Live;
+
+enum { WINDOW_STEPS=30000 };
+
+typedef struct {
     uint32_t session;
     uint32_t prepare_hash;
     uint16_t crc[256];
@@ -59,6 +72,8 @@ typedef struct {
     int phase;
     int step;
     int target;
+    int continuous, window_start;
+    Live live;
     int record_raw;
     int active;
     int attempts;
@@ -83,9 +98,13 @@ typedef struct {
     char failure[160];
     double wire[7 * MAX_NODES];
     float live_radio[8];
+    double receiver[41]; /* frame rate Hz, then min/trim/max/reverse/deadzone for CH1..8 */
+    uint16_t *receiver_us;
+    uint8_t *log_packets; /* [step/10][node][full COMMITTED] */
+    unsigned log_rows;
     uint8_t tx[MAX_NODES][MAX_FRAME];
-    uint8_t rx[MAX_NODES][MAX_FRAME];
-    uint8_t rx_len[MAX_NODES];
+    uint8_t rx[MAX_NODES][RX_CAPACITY];
+    uint16_t rx_len[MAX_NODES];
     double setup_ms[3];
 
     /* 按 target 动态分配的逐拍记录区 */
@@ -105,6 +124,29 @@ typedef struct {
     uint8_t *rx_raw;        /* target * ROUND_COUNT * NODE_COUNT * MAX_FRAME */
     uint8_t *rx_len_log;    /* target * ROUND_COUNT * NODE_COUNT */
 } Bench;
+
+#include "cofly_live.h"
+static int local_step(const Bench *b) { return b->step-b->window_start; }
+
+/* Retain 30..60 seconds of diagnostics. Protocol steps and Logger timestamps
+ * never restart at the window boundary. Complete CSVs are streamed separately. */
+static void slide_window(Bench *b) {
+    if (!b->continuous || local_step(b)<WINDOW_STEPS) return;
+    const size_t keep=WINDOW_STEPS/2;
+#define SLIDE(field,stride) do { size_t n=keep*(stride); \
+    memmove(b->field,b->field+n,n*sizeof(*b->field)); \
+    memset(b->field+n,0,n*sizeof(*b->field)); } while(0)
+    SLIDE(tick_ms,1); SLIDE(tick_at_s,1); SLIDE(plant_ms,1); SLIDE(closure_ms,1);
+    SLIDE(wait_ms,b->rounds); SLIDE(attempts_log,b->rounds); SLIDE(mask_log,2);
+    SLIDE(pwm,b->count*5); SLIDE(radio_log,8); SLIDE(receiver_us,8);
+#undef SLIDE
+    if (b->log_rows>=keep/LOG_PERIOD) {
+        size_t bytes=keep/LOG_PERIOD*b->count*LOG_FRAME;
+        memmove(b->log_packets,b->log_packets+bytes,bytes);
+        b->log_rows-=keep/LOG_PERIOD;
+    }
+    b->window_start+=(int)keep;
+}
 
 // Zero-based wire indices. B/D/F and C/E/G form two independent branches.
 static unsigned parent_of(unsigned i) { return i <= 2 ? 0 : i - 2; }
@@ -167,6 +209,7 @@ static uint32_t next_auto_session(void) {
 
 static void free_bench(Bench *b) {
     if (!b) return;
+    close_live(&b->live);
     free(b->tick_ms);
     free(b->tick_at_s);
     free(b->plant_ms);
@@ -176,6 +219,8 @@ static void free_bench(Bench *b) {
     free(b->mask_log);
     free(b->pwm);
     free(b->radio_log);
+    free(b->receiver_us);
+    free(b->log_packets);
     free(b->part_ms);
     free(b->tx_raw);
     free(b->rx_raw);
@@ -199,17 +244,27 @@ static int measuring(const Bench *b) {
 
 static uint32_t wire_step(const Bench *b) {
     if (b->phase == START_HELLO && b->plan[START_HELLO].type == PARAM_CHUNK) return b->param_offset;
+    if (b->phase==START_QUIESCE && b->plan[b->phase].type==TUNE) return (uint32_t)b->step;
     return measuring(b) ? (uint32_t)b->step : NO_STEP;
 }
 
-static unsigned frame_size(uint8_t type) {
-    return 19u + payload_sizes[type];
+static unsigned frame_size(const Bench *b, uint8_t type) {
+    return 19u + payload_sizes[type] + (type==COMMIT && usb_exchange(b) ? USB_CONTROL : 0);
 }
 
 /* 中文导读：封装单帧协议报文并附加 CRC-16。PREPARE 节点 A 携带 8 路实时遥控指令及虚拟 PWM 许可标志。 */
 static unsigned seal(const Bench *b, uint8_t *buf, uint8_t type, unsigned node, uint32_t step,
                      uint8_t action, uint8_t mask, const uint32_t hashes[2], double *crc_ms) {
     size_t n = build_body(buf, type, (uint8_t)(node + 1), b->session, step, action, mask, hashes, b->count);
+    if (type==TUNE) memcpy(buf+17,b->live.record,64);
+    if (type==COMMIT && usb_exchange(b)) {
+        write16(buf+7,USB_CONTROL);
+        buf[17]=(uint8_t)b->live.usbPoll;
+        buf[18]=(uint8_t)b->live.usbAck;
+        buf[19]=(uint8_t)b->live.usbStatus;
+        buf[20]=b->live.view ? (uint8_t)read32(b->live.view+28) : 0;
+        n+=USB_CONTROL;
+    }
     if (type == PARAM_CHUNK) {
         uint32_t left = b->param_size[node] - step;
         write32(buf + 17, b->param_size[node]);
@@ -222,15 +277,27 @@ static unsigned seal(const Bench *b, uint8_t *buf, uint8_t type, unsigned node, 
             memcpy(&raw, &f, sizeof(raw));
             write32(buf + 17 + k * 4, raw);
         }
+        uint32_t flags=1; /* virtual PWM only */
         if (node == 0) {
+            const int flight=(b->profile_flags[0]&VIRTUAL_SUPPORTED)!=0;
+            const double hz=b->receiver[0];
+            const int fresh=step==0 || floor(step*hz/500.)>floor((step-1)*hz/500.);
+            if (flight && fresh) flags|=2;
             for (unsigned ch = 0; ch < 8; ch++) {
+                const double *cal=b->receiver+1+5*ch;
+                const double x=b->live_radio[ch]*cal[3];
+                const double edge=cal[1]+(x<0?-cal[4]:cal[4]);
+                const double us=x==0 ? cal[1] : edge+fabs(x)*(cal[x<0?0:2]-edge);
+                size_t pos=(size_t)local_step(b)*8+ch;
+                b->receiver_us[pos]=fresh ? (uint16_t)lround(us) : b->receiver_us[pos-8];
+                float channel=flight ? (float)b->receiver_us[pos] : b->live_radio[ch];
                 uint32_t raw;
-                memcpy(&raw, &b->live_radio[ch], sizeof(raw));
+                memcpy(&raw, &channel, sizeof(raw));
                 write32(buf + 45 + ch * 4, raw);
             }
         }
         /* 保持虚拟 PWM 许可（禁用物理舵机输出） */
-        write32(buf + 77, 1);
+        write32(buf + 77, flags);
     }
     Stamp mark = clock_now();
     uint16_t crc = crc_compute(b->crc, buf + 2, n - 4);
@@ -263,10 +330,11 @@ static void prepare_round(Bench *b) {
         memset(b->up_hash,0,sizeof(b->up_hash));
         memset(b->down_hash,0,sizeof(b->down_hash));
         b->tick_start = start;
-        b->tick_at_s[b->step] = elapsed(b, b->origin, start) * 1e-3;
+        b->tick_at_s[local_step(b)] = elapsed(b, b->origin, start) * 1e-3;
     }
     double crc_ms = 0.0;
-    unsigned n = frame_size(r->type);
+    unsigned n = frame_size(b,r->type);
+    if (r->type==COMMIT) b->live.usbPoll=usb_exchange(b) ? usb_poll_node(b) : 0;
     memset(b->tx, 0, sizeof(b->tx));
     for (unsigned node = 0; node < b->count; node++) {
         if (!(r->nodes & (1u << node))) continue;
@@ -286,12 +354,12 @@ static void prepare_round(Bench *b) {
     }
     if (timed && b->record_raw) {
         int p = b->phase - FIRST_ROUND;
-        size_t base_part = ((size_t)b->step * b->rounds + (size_t)p) * PART_COUNT;
+        size_t base_part = ((size_t)local_step(b) * b->rounds + (size_t)p) * PART_COUNT;
         b->part_ms[base_part + FRAME_BUILD] = elapsed(b, start, clock_now()) - crc_ms;
         b->part_ms[base_part + TX_CRC] = crc_ms;
         for (unsigned node = 0; node < b->count; node++) {
             if (r->nodes & (1u << node)) {
-                size_t tx_off = (((size_t)b->step * b->rounds + (size_t)p) * b->count + node) * MAX_WIRE;
+                size_t tx_off = (((size_t)local_step(b) * b->rounds + (size_t)p) * b->count + node) * MAX_WIRE;
                 memcpy(b->tx_raw + tx_off, b->tx[node], n);
             }
         }
@@ -341,7 +409,7 @@ static void accept(Bench *b, const uint8_t *p, unsigned n, Stamp at, double *crc
         return;
     }
     memcpy(b->rx[node], p, n);
-    b->rx_len[node] = (uint8_t)n;
+    b->rx_len[node] = (uint16_t)n;
     b->rx_at[node] = at;
     b->seen |= (uint8_t)bit;
 }
@@ -418,6 +486,9 @@ static int content_ok(Bench *b, const Round *r) {
             case PARAM_CHUNK:
                 if (!profile_ok(b,p,node,b->param_offset+PARAM_BYTES>=b->param_size[node])) return 0;
                 break;
+            case TUNE:
+                if (!profile_ok(b,p+4,node,b->param_size[node]!=0)) return 0;
+                break;
             case QUIESCE:
                 if (read32(p) != 10000) return 0;
                 break;
@@ -453,9 +524,19 @@ static int content_ok(Bench *b, const Round *r) {
                         break;
                 }
                 break;
+            case COMMIT: {
+                int sample=(b->profile_flags[node]&VIRTUAL_SUPPORTED) && b->step%LOG_PERIOD==0;
+                if (b->rx_len[node]==19+USB_RECORD) {
+                    if (sample || b->live.usbPoll!=node+1 || p[USB_RECORD-1]) return 0;
+                    break;
+                }
+                if (b->rx_len[node]!=(sample ? LOG_FRAME : 19)) return 0;
+                if (sample && read32(p)!=(uint32_t)b->step*2000u) return 0;
+                break;
+            }
             case RUN: {
                 if (read16(p + 10) != 0) return 0;
-                size_t pwm_base = ((size_t)b->step * b->count + node) * 5;
+                size_t pwm_base = ((size_t)local_step(b) * b->count + node) * 5;
                 for (unsigned i = 0; i < 5; i++) {
                     uint16_t pwm = read16(p + 2 * i);
                     if (pwm < b->low[node][i] || pwm > b->high[node][i]) return 0;
@@ -471,13 +552,14 @@ static int content_ok(Bench *b, const Round *r) {
 static void finish_round(Bench *b, double final_rx, double final_crc) {
     const Round *r = &b->plan[b->phase];
     int timed = measuring(b);
-    int tick = b->step;
+    int tick = local_step(b);
     int p = b->phase - FIRST_ROUND;
     Stamp last = b->first_tx;
     for (unsigned node = 0; node < b->count; node++) {
         if (!(r->nodes & (1u << node))) continue;
         if (b->rx_at[node] > last) last = b->rx_at[node];
-        if (timed && b->record_raw) {
+        if (timed && b->record_raw && b->rx_len[node]<=MAX_FRAME) {
+            /* Full sampled COMMITTED frames are archived in FlightLogPackets. */
             size_t rx_off = (((size_t)tick * b->rounds + (size_t)p) * b->count + node) * MAX_FRAME;
             size_t len_off = ((size_t)tick * b->rounds + (size_t)p) * b->count + node;
             memcpy(b->rx_raw + rx_off, b->rx[node], b->rx_len[node]);
@@ -493,7 +575,7 @@ static void finish_round(Bench *b, double final_rx, double final_crc) {
             b->part_ms[base_part + FINAL_RX_PROCESS] = final_rx;
             b->part_ms[base_part + FINAL_RX_CRC] = final_crc;
         }
-    } else {
+    } else if (r->type!=TUNE) {
         b->setup_ms[b->phase == b->abort_phase ? 2 : b->phase] = elapsed(b, b->first_tx, last);
     }
 
@@ -513,11 +595,28 @@ static void finish_round(Bench *b, double final_rx, double final_crc) {
         uint8_t remaining=(uint8_t)(((1u << b->count)-1u) & ~b->imported);
         if (remaining) b->plan[START_HELLO]=(Round){PARAM_CHUNK,PARAM_ACK,remaining,{0},"PARAM_CHUNK"};
         else b->phase=START_QUIESCE;
+    } else if (r->type==TUNE) {
+        acknowledge(b,read16(b->rx[b->live.node]+17));
+        b->phase=FIRST_ROUND;
     } else if (r->type == COMMIT) {
+        /* All nodes acknowledged this step. A USB edit uses the same TUNE round
+           as a local client before the next PREPARE, never a second control run. */
+        b->live.usbAck=b->live.usbStatus=0;
+        for (unsigned i=0;i<b->count;i++) if (b->rx_len[i]==19+USB_RECORD) {
+            b->live.usbNode=i+1;
+            memcpy(b->live.record,b->rx[i]+17,USB_RECORD);
+        }
+        if (b->rx_len[0]==LOG_FRAME) {
+            /* Append only after every node has validated this commit. */
+            for (unsigned node=0;node<b->count;node++)
+                memcpy(b->log_packets+((size_t)b->log_rows*b->count+node)*LOG_FRAME,b->rx[node],LOG_FRAME);
+            publish_sample(b);
+            b->log_rows++;
+        }
         b->mask_log[(size_t)tick * 2 + 0] = b->up_mask[0];
         b->mask_log[(size_t)tick * 2 + 1] = b->down_mask[1] | b->down_mask[2];
         b->step++;
-        b->phase = b->step < b->target ? FIRST_ROUND : b->abort_phase;
+        b->phase = (b->continuous || b->step < b->target) ? FIRST_ROUND : b->abort_phase;
     } else {
         if (r->type == ABORT) b->aborted = b->seen;
         b->phase++;
@@ -543,7 +642,7 @@ static void send_requested(SimStruct *S, Bench *b, uint8_t nodes) {
             ((boolean_T *)ssGetOutputPortSignal(S, b->count+1))[node] = 1;
         }
     }
-    *(real_T *)ssGetOutputPortSignal(S, b->count+0) = frame_size(b->plan[b->phase].type);
+    *(real_T *)ssGetOutputPortSignal(S, b->count+0) = frame_size(b,b->plan[b->phase].type);
     b->attempts++;
     b->last_tx = clock_now();
     if (b->attempts == 1) b->first_tx = b->last_tx;
@@ -561,7 +660,7 @@ static int stage_plant_input(SimStruct *S, Bench *b, Stamp now) {
             return 1;
         }
     }
-    memcpy(b->wire, wire, sizeof(b->wire));
+    memcpy(b->wire, wire, 7*b->count*sizeof(*wire));
 
     const double *rc = ssGetInputPortSignal(S, 3);
     for (unsigned ch = 0; ch < 8; ch++) {
@@ -573,17 +672,19 @@ static int stage_plant_input(SimStruct *S, Bench *b, Stamp now) {
         if (v > 1.0) v = 1.0;
         if (v < -1.0) v = -1.0;
         b->live_radio[ch] = (float)v;
-        b->radio_log[(size_t)b->step * 8 + ch] = (float)v;
+        b->radio_log[(size_t)local_step(b) * 8 + ch] = (float)v;
     }
     return 1;
 }
 
 static void mdlInitializeSizes(SimStruct *S) {
     int params=ssGetSFcnParamsCount(S);
-    if(params<4 || params>7){ssSetErrorStatus(S,"Expected 4 to 7 parameters.");return;}
+    if(params<4 || params>9){ssSetErrorStatus(S,"Expected 4 to 9 parameters.");return;}
     ssSetNumSFcnParams(S,params);
     int monitor=params>=5, nodes=3; // existing three-board SLX files
-    if(params==7) {
+    if(params>=7) {
+        if(params==9) ssSetSFcnParamTunable(S,8,SS_PRM_NOT_TUNABLE);
+        if(params>=8) ssSetSFcnParamTunable(S,7,SS_PRM_NOT_TUNABLE);
         monitor=mxGetScalar(ssGetSFcnParam(S,4))==1;
         ssSetSFcnParamTunable(S,6,SS_PRM_NOT_TUNABLE);
     }
@@ -651,7 +752,7 @@ static void mdlStart(SimStruct *S) {
     if (ssGetNumSFcnParams(S) >= 5) {
         const mxArray *opt = ssGetSFcnParam(S, 4);
         if (!mxIsDouble(opt) || mxIsComplex(opt) || mxGetNumberOfElements(opt) != 1 ||
-            (mxGetScalar(opt)!=1.0 && !(ssGetNumSFcnParams(S)==7 && mxGetScalar(opt)==0.0))) {
+            (mxGetScalar(opt)!=1.0 && !(ssGetNumSFcnParams(S)>=7 && mxGetScalar(opt)==0.0))) {
             ssSetErrorStatus(S, "Invalid timing output flag.");
             return;
         }
@@ -684,11 +785,12 @@ static void mdlStart(SimStruct *S) {
         return;
     }
     double countVal = mxGetScalar(argCount);
-    int target = 0;
+    int target = 0, continuous=0;
     if (countVal == 0.0) {
         double tFinal = (double)ssGetTFinal(S);
         if (!isfinite(tFinal) || tFinal <= 0.0) {
-            target = MAX_STEPS;
+            target = WINDOW_STEPS;
+            continuous=1;
         } else {
             double steps = tFinal / dt;
             if (steps > (double)MAX_STEPS + 0.5) {
@@ -715,7 +817,7 @@ static void mdlStart(SimStruct *S) {
         return;
     }
     int recordRaw = (mxGetScalar(argRaw) != 0.0) ? 1 : 0;
-    if (recordRaw && target > RAW_MAX_STEPS) {
+    if (recordRaw && (continuous || target > RAW_MAX_STEPS)) {
         ssSetErrorStatus(S, "RecordRawPackets=1 only supports up to 60 s (30000 steps). Set RecordRawPackets=0 for longer runs.");
         return;
     }
@@ -733,7 +835,26 @@ static void mdlStart(SimStruct *S) {
     }
 
     make_plan(b,ssGetInputPortWidth(S,2)/7);
-    if (ssGetNumSFcnParams(S)==7) {
+    b->receiver[0]=100.;
+    for (int i=0;i<8;i++) {
+        const double defaults[5]={1000,1500,2000,1,10};
+        memcpy(b->receiver+1+i*5,defaults,sizeof(defaults));
+    }
+    if (ssGetNumSFcnParams(S)>=8) {
+        const mxArray *map=ssGetSFcnParam(S,7);
+        if (!mxIsDouble(map)||mxIsSparse(map)||mxIsComplex(map)||mxGetNumberOfElements(map)!=41) {
+            free_bench(b);ssSetErrorStatus(S,"Invalid RC calibration.");return;
+        }
+        memcpy(b->receiver,mxGetPr(map),sizeof(b->receiver));
+        for (int i=0;i<8;i++) {
+            const double *a=b->receiver+1+i*5;
+            if (!(b->receiver[0]>4 && b->receiver[0]<=500 && a[0]>=800 && a[2]<=2200 &&
+                  a[4]>=0 && a[0]<a[1]-a[4] && a[2]>a[1]+a[4] && fabs(a[3])==1)) {
+                free_bench(b);ssSetErrorStatus(S,"Invalid RC rate, range, reverse or dead zone.");return;
+            }
+        }
+    }
+    if (ssGetNumSFcnParams(S)>=7 && !mxIsEmpty(ssGetSFcnParam(S,6))) {
         const mxArray *files=ssGetSFcnParam(S,6);
         size_t rows=mxGetM(files);
         if (!mxIsUint8(files)||mxIsComplex(files)||!rows||rows>PARAM_LIMIT||mxGetN(files)!=b->count) {
@@ -759,7 +880,9 @@ static void mdlStart(SimStruct *S) {
     b->pwm          = (uint16_t *)calloc(cap * b->count * 5, sizeof(uint16_t));
     b->radio_log    = (float *)calloc(cap * 8, sizeof(float));
 
-    int allocOk = b->tick_ms && b->tick_at_s && b->plant_ms && b->closure_ms &&
+    b->receiver_us=(uint16_t *)calloc(cap*8,sizeof(uint16_t));
+    b->log_packets=(uint8_t *)calloc(((cap+LOG_PERIOD-1)/LOG_PERIOD)*b->count,LOG_FRAME);
+    int allocOk = b->receiver_us && b->log_packets && b->tick_ms && b->tick_at_s && b->plant_ms && b->closure_ms &&
                   b->wait_ms && b->attempts_log && b->mask_log && b->pwm && b->radio_log;
 
     if (allocOk && recordRaw) {
@@ -780,6 +903,12 @@ static void mdlStart(SimStruct *S) {
     b->last_boundary = -1;
     b->session = (sidVal == 0.0) ? next_auto_session() : (uint32_t)sidVal;
     b->target = target;
+    b->continuous=continuous;
+    if (ssGetNumSFcnParams(S)>=9 && !open_live(b,ssGetSFcnParam(S,8))) {
+        free_bench(b);
+        ssSetErrorStatus(S,"Cannot open simulation logs or local station channel. Check for another running session.");
+        return;
+    }
     b->record_raw = recordRaw;
     b->ms_per_count = 1000.0 / (double)freq.QuadPart;
     b->failure_step = -1;
@@ -813,16 +942,17 @@ static void mdlOutputs(SimStruct *S, int_T tid) {
         b->last_boundary = logical;
         b->iterations = 0;
         if (b->awaiting_plant) {
-            int k = b->step - 1;
+            int k = local_step(b) - 1;
             b->plant_ms[k] = elapsed(b, b->commit_at, now);
             b->closure_ms[k] = elapsed(b, b->tick_start, now);
             b->plant_steps++;
             b->awaiting_plant = 0;
+            slide_window(b);
         }
     }
 
     if (ssGetNumOutputPorts(S) == b->count + 7) {
-        *ssGetOutputPortRealSignal(S, b->count+5) = b->plant_steps ? b->tick_ms[b->plant_steps - 1] : 0.;
+        *ssGetOutputPortRealSignal(S, b->count+5) = b->plant_steps ? b->tick_ms[b->plant_steps - b->window_start - 1] : 0.;
     }
 
     if (++b->iterations >= 20000000) {
@@ -841,7 +971,7 @@ static void mdlOutputs(SimStruct *S, int_T tid) {
         double rx_ms = 0.0;
         double crc_ms = 0.0;
         int timed = measuring(b);
-        int tick = b->step;
+        int tick = local_step(b);
         int p = b->phase - FIRST_ROUND;
         unsigned n = *(const uint16_T *)ssGetInputPortSignal(S, 1);
         if (n) {
@@ -878,7 +1008,7 @@ static void mdlOutputs(SimStruct *S, int_T tid) {
     }
 
     if (b->step > 0) {
-        const uint16_t *raw=b->pwm+(size_t)(b->step-1)*b->count*5;
+        const uint16_t *raw=b->pwm+(size_t)(local_step(b)-1)*b->count*5;
         memcpy(ssGetOutputPortSignal(S,b->count+4),raw,5*b->count*sizeof(*raw));
         plant_commands(b,ssGetOutputPortRealSignal(S,ssGetNumOutputPorts(S)-1),raw);
     }
@@ -896,6 +1026,7 @@ static void mdlOutputs(SimStruct *S, int_T tid) {
             ssSetErrorStatus(S, "CoFly transaction aborted before solver advance.");
         }
     } else if (!b->active) {
+        if (b->phase==FIRST_ROUND) poll_live(b);
         if (b->phase == FIRST_ROUND && !stage_plant_input(S, b, now)) return;
         prepare_round(b);
         send_requested(S, b, b->plan[b->phase].nodes);
@@ -916,19 +1047,22 @@ static void binary(mxArray *log, const char *name, mxClassID type, mwSize ndim,
 }
 
 static mxArray *make_log(const Bench *b) {
-    const mwSize n = (mwSize)b->step;
+    const mwSize n = (mwSize)local_step(b);
     const char *names[] = {
         "Session", "Completed", "TargetSteps", "PlantSteps", "RecordRawPackets",
         "Aborted", "Rejected", "Duplicates", "Failure", "FailingStep", "FailingPhase",
         "SetupAbortMs", "PhaseNames", "TickMs", "TickAt", "PhaseMs", "PhaseAttempts",
         "UartMasks", "PwmUs", "RadioCmd", "PlantMs", "ClosedLoopMs",
-        "Timing", "TxRaw", "RxRaw", "RxLengths", "LastPreparedWire", "VirtualParamMask"
+        "ReceiverUs", "FlightLogPackets", "FlightLog", "FlightLogColumns", "FlightLogInteger",
+        "Timing", "TxRaw", "RxRaw", "RxLengths", "LastPreparedWire", "VirtualParamMask", "FirstRecordedStep", "StreamError"
     };
     mxArray *log = mxCreateStructMatrix(1, 1, sizeof(names) / sizeof(names[0]), names);
     scalar(log, "Session", (double)b->session);
     scalar(log, "VirtualParamMask", (double)b->imported);
     scalar(log, "Completed", (double)b->step);
-    scalar(log, "TargetSteps", (double)b->target);
+    scalar(log, "TargetSteps", b->continuous ? mxGetInf() : (double)b->target);
+    scalar(log, "FirstRecordedStep", b->window_start);
+    scalar(log, "StreamError", b->live.io_error);
     scalar(log, "PlantSteps", (double)b->plant_steps);
     scalar(log, "RecordRawPackets", (double)b->record_raw);
     scalar(log, "Aborted", (double)b->aborted);
@@ -953,6 +1087,28 @@ static mxArray *make_log(const Bench *b) {
     binary(log, "PwmUs", mxUINT16_CLASS, 3, pwmDims, b->pwm, (size_t)n * b->count * 5 * sizeof(uint16_t));
     binary(log, "RadioCmd", mxSINGLE_CLASS, 2, radioDims, b->radio_log, (size_t)n * 8 * sizeof(float));
 
+    binary(log,"ReceiverUs",mxUINT16_CLASS,2,radioDims,b->receiver_us,(size_t)n*8*sizeof(uint16_t));
+    const mwSize logDims[]={FlightLogWidth,b->count,b->log_rows};
+    mxArray *rows=mxCreateNumericArray(3,logDims,mxDOUBLE_CLASS,mxREAL);
+    mxArray *columns=mxCreateCellMatrix(1,FlightLogWidth);
+    mxArray *integer=mxCreateLogicalMatrix(1,FlightLogWidth);
+    for (int j=0;j<FlightLogWidth;j++) {
+        mxSetCell(columns,j,mxCreateString(log_columns[j].name));
+        ((mxLogical *)mxGetData(integer))[j]=log_columns[j].integer;
+    }
+    for (size_t i=0;i<(size_t)b->log_rows*b->count;i++) {
+        const uint8_t *data=b->log_packets+i*LOG_FRAME+17;
+        for (int j=0;j<FlightLogWidth;j++) {
+            uint32_t bits=read32(data+4*j);
+            float f;memcpy(&f,&bits,4);
+            mxGetPr(rows)[i*FlightLogWidth+j]=log_columns[j].integer ? (double)bits : (double)f;
+        }
+    }
+    mxSetField(log,0,"FlightLog",rows);
+    mxSetField(log,0,"FlightLogColumns",columns);
+    mxSetField(log,0,"FlightLogInteger",integer);
+    const mwSize packetDims[]={LOG_FRAME,b->count,b->record_raw?b->log_rows:0};
+    binary(log,"FlightLogPackets",mxUINT8_CLASS,3,packetDims,b->log_packets,packetDims[2]*b->count*LOG_FRAME);
     mxArray *phase = mxCreateDoubleMatrix(n, b->rounds, mxREAL);
     mxArray *tries = mxCreateDoubleMatrix(n, b->rounds, mxREAL);
     mxArray *masks = mxCreateDoubleMatrix(n, 2, mxREAL);
@@ -1014,6 +1170,7 @@ static mxArray *make_log(const Bench *b) {
 static void mdlTerminate(SimStruct *S) {
     Bench *b = (Bench *)ssGetPWorkValue(S, 0);
     if (!b) return;
+    close_live(&b->live);
     mxArray *log = make_log(b);
     mexPutVariable("base", "CoFlyLockstepTrace", log);
     mxDestroyArray(log);

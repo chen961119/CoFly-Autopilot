@@ -57,8 +57,10 @@ struct HilParameterInitReport {
 bool initializeHilParameterProfile(bool sdReady, HilParameterInitReport &report);
 
 // [HIL CFG 2026-10-28 v2.0] USB由hil_entry唯一接收；配置桥不再读取USB。
-// 配置期间复用实飞PARAM READ/SET与EEPROM/SD保存；会话期间拒绝全部PARAM事务。
-void setHilParameterConfigurationAllowed(bool allowed);
+// Idle uses the board profile. A running session has its own parameter snapshot.
+void setHilParameterSession(uint32_t session, bool healthy);
+const uint8_t *hilUsbParameterExchange(bool poll, bool acknowledged, uint8_t result, bool saveFailed);
+bool hilUsbTuningAvailable();
 bool hilParameterConfigurationAllowed();
 bool hilParameterServiceBusy();
 bool hilParameterStartReady(); // 无事务、无待保存、无重启要求才可建立新会话。

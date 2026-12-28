@@ -9,6 +9,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 from serial.tools import list_ports
 
+from simulation import local_port, ports as simulation_ports
 from parameter_view import PARAMETER_WIDTHS, ParameterConsole
 from parameter_file import SUPPORTED_FILE_VERSIONS
 from station_protocol import MODES, decode_fields, imu_sampled
@@ -85,9 +86,10 @@ class GroundStation(ParameterConsole):
         self.metric_vars = {}
         self.action_buttons = []
         super().__init__(root)
-        root.title("CoFly 地面站 · USB / 3DR X6")
-        root.geometry("1280x850")
-        root.minsize(1000, 720)
+        if root == root.winfo_toplevel():
+            root.title("CoFly 地面站")
+            root.geometry("1280x850")
+            root.minsize(1000, 720)
         self.port.set(str(settings.get("port", self.port.get())))
         self.port_box.bind("<<ComboboxSelected>>", self._select_port)
         self._select_port()
@@ -140,7 +142,7 @@ class GroundStation(ParameterConsole):
         self.connection_parent = ttk.Frame(self.pages["通讯连接"], padding=12)
         self._heading(self.pages["通讯连接"], "通讯连接",
                       "选择飞控的 USB 串口和波特率。" if self.hitl else
-                      f"选择串口和波特率后连接。USB 默认 {USB_BAUD}，X6 默认 {X6_BAUD}。")
+                      f"每个标签保持一条连接。USB 默认 {USB_BAUD}，X6 默认 {X6_BAUD}。仿真运行后刷新端口，选择对应机号。")
         self.connection_parent.pack(fill="x", pady=12)
         self.connection_parent.columnconfigure(0, weight=1)
         super()._build_widgets()
@@ -196,9 +198,13 @@ class GroundStation(ParameterConsole):
             self.auto_detector.stop()
         default = self.usb_baud if self.hitl or flight_controller_port(self._port_info()) else self.radio_baud
         self.baud.set(str(self.port_bauds.get(self.port.get().strip(), default)))
+        if not self.worker and not self.reconnecting:
+            self.baud_box.configure(state="disabled" if local_port(self.port.get().strip()) else "normal")
 
     @property
     def link_name(self):
+        if local_port(self.port.get().strip()):
+            return "本地"
         if self.direct_usb:
             return "USB"
         return "3DR X6" if getattr(self.framer, "mode", None) == "binary" else "串口"
@@ -372,6 +378,14 @@ class GroundStation(ParameterConsole):
         self.status.set("自动连接已开启，正在检测 USB / X6" if self.auto_connect.get() else "自动连接已关闭")
 
     def _auto_connect_tick(self, now):
+        if local_port(self.port.get().strip()):
+            if self.worker or not (self.reconnecting or (self.auto_connect.get() and not self.auto_paused)):
+                return
+            if now >= self.auto_next_scan:
+                self.auto_next_scan = now + 1
+                if self.port.get() in simulation_ports() and not (getattr(self, "fleet", None) and self.fleet.occupied(self)):
+                    self._open_worker(int(self.baud.get()))
+            return
         if self.reconnecting:
             if not self.worker and now >= self.auto_next_scan:
                 self.auto_next_scan = now + 1
@@ -385,6 +399,8 @@ class GroundStation(ParameterConsole):
             self.auto_detector = None
             self.auto_next_scan = now + 2
             if enabled and not stopped and link and not self.worker:
+                if getattr(self, "fleet", None) and link.port in self.fleet.busy_ports(self):
+                    return
                 self.port.set(link.port)
                 self.baud.set(str(link.baudrate))
                 self._save_settings()
@@ -396,7 +412,8 @@ class GroundStation(ParameterConsole):
             return
         if not self.auto_detector and now >= self.auto_next_scan:
             self.auto_detector = FlightControllerDetector(self.port.get(), self.usb_baud, self.radio_baud,
-                                                          port_bauds=self.port_bauds)
+                                                          port_bauds=self.port_bauds,
+                                                          excluded=self.fleet.busy_ports(self) if hasattr(self, "fleet") else ())
             self.auto_detector.start()
             self._update_controls()
 
@@ -404,6 +421,10 @@ class GroundStation(ParameterConsole):
         manual_disconnect = self.worker is not None or self.reconnecting
         if self.auto_detector:
             self.auto_detector.stop()
+        if not manual_disconnect and getattr(self, "fleet", None):
+            if self.fleet.occupied(self):
+                self.status.set("这个端口已在另一个标签连接，请直接切换标签。")
+                return
         if manual_disconnect:
             self.auto_paused = True
             self.disconnect()
@@ -457,7 +478,7 @@ class GroundStation(ParameterConsole):
     def apply_appearance(self, save=True):
         dark = self.theme.get() == "室内"
         size = self.font_size.get()
-        self.root.minsize(max(1000, size * 90), max(740, size * 57))
+        self.root.winfo_toplevel().minsize(max(1000, size * 90), max(740, size * 57))
         self.colors, rail, stripe = apply_theme(self.root, dark, size)
         bg, panel, fg, muted, accent = self.colors
         draw_logo(self.logo, rail, accent, fg)
@@ -475,6 +496,8 @@ class GroundStation(ParameterConsole):
         self._layout_attitude_cards(self.flight_scroll.winfo_width())
         self._queue_flight_paint()
         if save:
+            if hasattr(self, "fleet"):
+                self.fleet.sync_appearance(self)
             self._save_settings()
 
     def _save_settings(self):
@@ -499,6 +522,8 @@ class GroundStation(ParameterConsole):
 
     def _update_controls(self):
         super()._update_controls()
+        if local_port(self.port.get().strip()):
+            self.baud_box.configure(state="disabled")
         if hasattr(self, "parameter_read"):
             polling = self.gcs_pending is not None and self.gcs_pending["verb"] in ("DATA", "CONFIG", "TIMES")
             idle = self.connected and not self.reconnecting and self.pending is None and (self.gcs_pending is None or polling) and self.file_import is None and self.radio_calibration is None and self.sensor_calibration is None and self.deferred_action is None and self.sd_browser is None and not self.reset_confirmation
@@ -731,7 +756,26 @@ class GroundStation(ParameterConsole):
             self.sensors.result(pending.get("sensor"), "未确认", 0, "未取得校准确认，请查看下方提示。")
 
     def _streaming(self):
-        return not self.hitl and (self.caps.get("stream") == "1" or self.monitor.seq is not None)
+        return (not self.hitl or self.caps.get("hil_usb") == "1") and (
+            self.caps.get("stream") == "1" or self.monitor.seq is not None)
+
+    def _sync_hil_session(self, values):
+        # USB stays open across Run/Stop. The board and the simulation have
+        # different tables even though the serial device has not changed.
+        if self.caps.get("hil_usb") != "1" or "hil_session" not in values:
+            return
+        session = int(values["hil_session"])
+        tuning = values.get("hil_tuning", "0")
+        changed = self.caps.get("hil_tuning") != tuning
+        self.caps.update(hil_session=str(session), hil_tuning=tuning)
+        if values.get("hil_valid") == "0" and self.data:
+            self.data.clear()
+            self.last_data = 0
+            self._render_data()
+        if self.parameter_session is not None and (session != self.parameter_session or changed):
+            self.refresh_pending = True
+            if not self.parameters_stale:
+                self._mark_parameters_stale("仿真会话已切换，正在更新参数")
 
     def _link_event(self, event, detail=""):
         if self.hitl:
@@ -778,6 +822,7 @@ class GroundStation(ParameterConsole):
             values = decode_fields(kind, fields)
             if "seq" not in values or not self.monitor.accept(kind, values, now):
                 return
+            self._sync_hil_session(values)
             if kind == "HEARTBEAT":
                 stamp = values["ms"]
                 if (self.last_heartbeat_ms is not None and
@@ -794,7 +839,7 @@ class GroundStation(ParameterConsole):
             self._link_event("invalid_frame", f"{kind} {exc}")
 
     def _monitor_tick(self, now):
-        if self.hitl:
+        if self.hitl and self.caps.get("hil_usb") != "1":
             return
         if self.reconnecting:
             self.heartbeat_label.set("数据已过期")
@@ -843,9 +888,9 @@ class GroundStation(ParameterConsole):
                        "请在断电后检查 SD 卡和剩余空间。")
             self._link_event("log_error", message)
             # Let the serial poll complete and schedule its next iteration first.
-            self.root.after_idle(lambda: messagebox.showerror("SD 卡日志记录失败", message, parent=self.root))
+            self.defer(lambda: messagebox.showerror("SD 卡日志记录失败", message, parent=self.root))
             return
-        if not self.hitl and request_id == 0 and kind in STREAM_KINDS:
+        if request_id == 0 and kind in STREAM_KINDS and (not self.hitl or self._streaming()):
             self._receive_stream(kind, fields)
             return
         if kind == "PING":
@@ -912,7 +957,7 @@ class GroundStation(ParameterConsole):
                 if kind == "CAPS" and (self.reconnecting or not pending.get("automatic") or not self.caps):
                     first = not self.caps
                     self.caps = values
-                    wire = "X6 二进制 v2" if values.get("wire") == "2" else "串口协议 v1"
+                    wire = "X6 二进制 v2" if values.get("wire") == "2" else ("本地仿真" if self.link_name == "本地" else "串口协议 v1")
                     self.device_label.set(f"CoFly {wire} · {values['imu']} · {values['radio']}")
                     self.radio_label.set(f"接收机：{values['radio']} · 原始 PWM 输入与归一化指令")
                     self.status.set("固件已识别，数据面板已启用")
@@ -923,7 +968,7 @@ class GroundStation(ParameterConsole):
                                                 else self.framer.has_cached_definitions())
                         if not self.refresh_pending:
                             self._mark_parameters_stale("无可用定义缓存，请点击刷新参数")
-                    elif first and not self.hitl and not self.parameters:
+                    elif first and (not self.hitl or values.get("hil_usb") == "1") and not self.parameters:
                         self.refresh_pending = True
                 elif kind in ("DATA", "CONFIG"):
                     self._apply_sample(kind, values)
@@ -955,7 +1000,11 @@ class GroundStation(ParameterConsole):
             if key == "mode":
                 text = MODES.get(value, "—")
             elif key == "locked":
-                text = "已锁定" if value == 1 else "未锁定" if value == 0 else "—"
+                text = ("虚拟输出" if self.caps.get("virtual") == "1" else
+                        "已锁定" if value == 1 else "未锁定" if value == 0 else "—")
+            elif (key in ("ax", "ay", "az") and self.data.get("hil_acc_valid") == "0") or (
+                    key.startswith("rc") and self.data.get("hil_raw_rc_valid") == "0"):
+                text = "未注入"
             elif key.startswith("rc"):
                 text = f"{value:.0f} μs" if value is not None else "— μs"
             elif key in ("gx", "gy", "gz", "ax", "ay", "az") and not imu_sampled(self.caps):
@@ -968,10 +1017,11 @@ class GroundStation(ParameterConsole):
             self._queue_flight_paint()
             return
         for index, var in enumerate(self.rc_normalized, 1):
-            value = self.data.get(f"n{index}")
+            value = None if self.data.get("hil_normalized_rc_valid") == "0" else self.data.get(f"n{index}")
             var.set(f"{value:+.3f}" if value is not None else "—")
         for index, bar in enumerate(self.rc_bars, 1):
-            bar["value"] = max(0, min(1000, self.data.get(f"rc{index}", 1000) - 1000))
+            raw = 1000 if self.data.get("hil_raw_rc_valid") == "0" else self.data.get(f"rc{index}", 1000)
+            bar["value"] = max(0, min(1000, raw - 1000))
 
     def _draw_horizon(self, name=None):
         attitudes = aircraft_attitudes(self.configuration, self.data, self.local_aircraft)
@@ -1109,7 +1159,7 @@ class GroundStation(ParameterConsole):
                 self._request("CAPS", automatic=True)
             elif self.reconnecting:
                 pass  # Wait for the current link's CAPS before allowing new operations.
-            elif self.refresh_pending and not self.radio_calibration and not self.hitl:
+            elif self.refresh_pending and not self.radio_calibration and (not self.hitl or self._streaming()):
                 self.read_parameters()
                 if self.pending and self.pending["kind"] == "READ":
                     self.terminal_filter.register(self.pending["id"], "READ")
@@ -1162,7 +1212,7 @@ class GroundStation(ParameterConsole):
         if not self.reconnecting:
             port = self._port_info()
             self.port_identity = self._identity(port)
-            self.direct_usb = self.hitl or flight_controller_port(port)
+            self.direct_usb = self.hitl or bool(local_port(self.port.get().strip())) or flight_controller_port(port)
         super()._open_worker(baud)
 
     def _transport_lost(self, reason):
@@ -1255,13 +1305,17 @@ class GroundStation(ParameterConsole):
 
 def main():
     root = tk.Tk()
+    if "--self-test" in sys.argv:
+        root.withdraw()
     if "--hitl" in sys.argv:
         from hil_station import HilGroundStation
         station = HilGroundStation(root)
     else:
-        station = GroundStation(root)
+        from connections import Connections
+        station = Connections(root, GroundStation)
     if "--self-test" in sys.argv:
-        root.withdraw()
+        for view, _ in getattr(station, "sessions", [(station, None)]):
+            view.auto_paused = True
         root.after(300, station.close)
     root.mainloop()
 

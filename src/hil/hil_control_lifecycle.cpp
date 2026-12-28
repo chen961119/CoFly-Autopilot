@@ -4,12 +4,14 @@
 #include "hil/hil_control_lifecycle.h"
 #include "hil/hil_clock.h"
 #include "hil/hil_output.h"
+#include "radio/radio_comm.h"
 #include "control/control_pipeline.h"
 #include "sensors/sensor_processing.h"
 #include "imu/filters.h"
 #include "links/interaircraft_comm.h"
 #include "mixer/actuators/actuator_output.h"
 void hilResetSharedControl(){
+  resetInjectedRadio();
   resetControlPipeline();
   initializeControlFilters();
   float*remote[]={att_B,att_C,att_D,att_E,att_F,att_G,ang_vel_B,ang_vel_C,ang_vel_D,ang_vel_E,ang_vel_F,ang_vel_G};

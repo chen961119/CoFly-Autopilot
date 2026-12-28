@@ -217,129 +217,15 @@ namespace
 
   void buildLoggerRecord(const FlightServiceSample &sample, bool header) {
     CsvLogWriter writer(header);
-#define LOG_FIELD(value) writer.field(#value, sample.value)
-#define LOG_ARRAY(value) writer.array(#value, sample.value)
-
-    // 1. 本周期时间戳（us）与循环间隔（s）。
-    LOG_FIELD(current_time);
-    LOG_FIELD(dt);
-
-    // 2. 本机传感器发布值和滤波值。
-    LOG_ARRAY(quat);
-    LOG_ARRAY(att);
-    LOG_ARRAY(ang_vel);
-    LOG_ARRAY(ang_vel_filtered);
-    LOG_ARRAY(ang_acc);
-    LOG_ARRAY(acc);
-    LOG_FIELD(airspeed);
-    LOG_FIELD(relativeAngle_raw);
-    LOG_FIELD(relativeAngle_ready);
-    writer.field("rotateSensorValid()", sample.rotateValid);
-
-    // 3. 控制实际使用的八路归一化遥控指令，范围 [-1, 1]。
-    writer.field("radio_channel1_normalized", sample.radioNormalized[0]);
-    writer.field("radio_channel2_normalized", sample.radioNormalized[1]);
-    writer.field("radio_channel3_normalized", sample.radioNormalized[2]);
-    writer.field("radio_channel4_normalized", sample.radioNormalized[3]);
-    writer.field("radio_channel5_normalized", sample.radioNormalized[4]);
-    writer.field("radio_channel6_normalized", sample.radioNormalized[5]);
-    writer.field("radio_channel7_normalized", sample.radioNormalized[6]);
-    writer.field("radio_channel8_normalized", sample.radioNormalized[7]);
-
-    // 4. 本机最终物理 PWM，单位 us。
-    LOG_ARRAY(ActuatorOutput);
-
-    // 5. 模式变量和构型控制输出系数参数。
-    LOG_FIELD(currentFlightMode);
-    LOG_FIELD(previousFlightMode);
-    LOG_FIELD(activePitchController);
-    LOG_FIELD(previousPitchController);
-    LOG_FIELD(mixerStrategyCommand);
-    LOG_FIELD(configurationControlScale);
-    LOG_FIELD(configurationAngle);
-    LOG_FIELD(brakeEnabled);
-    LOG_FIELD(controlModeChanged);
-
-    // 6. 主机遥控直通输入与物理目标；targets 的单位不随模式变化。
-    LOG_ARRAY(manual_input);
-    LOG_FIELD(targets.roll);
-    LOG_FIELD(targets.pitch);
-    LOG_FIELD(targets.yawRate);
-    LOG_FIELD(targets.throttle);
-    LOG_ARRAY(targets.configuration);
-
-    // 7. 各控制器输出，顺序与 control_output.h 的声明一致。
-    LOG_FIELD(equivalentRollControlOutput.pidOutput);
-    LOG_FIELD(equivalentRollControlOutput.filteredPidOutput);
-    LOG_FIELD(equivalentRollControlOutput.filteredPidOutputDerivative);
-    LOG_FIELD(equivalentRollControlOutput.equivalentRollAngle);
-    LOG_FIELD(equivalentRollControlOutput.rateTarget);
-    LOG_FIELD(equivalentRollControlOutput.equivalentRollRate);
-    LOG_FIELD(segmentedRollControlOutput.selected);
-    LOG_FIELD(segmentedRollControlOutput.valid);
-    LOG_ARRAY(segmentedRollControlOutput.angleTarget);
-    LOG_ARRAY(segmentedRollControlOutput.angleMean);
-    LOG_ARRAY(segmentedRollControlOutput.rateTarget);
-    LOG_ARRAY(segmentedRollControlOutput.rateMean);
-    LOG_ARRAY(segmentedRollControlOutput.pidOutputs);
-    LOG_FIELD(pitchPidControlOutput.pidOutput);
-    LOG_FIELD(pitchPidControlOutput.rateTarget);
-    LOG_FIELD(pitchIndiControlOutput.q_dot_ref);
-    LOG_FIELD(pitchIndiControlOutput.q_ref);
-    LOG_FIELD(pitchIndiControlOutput.q_f);
-    LOG_FIELD(pitchIndiControlOutput.isValid);
-    LOG_FIELD(pitchIndiControlOutput.indiOutput);
-    LOG_FIELD(pitchIndiControlOutput.q_dot_meas);
-    LOG_FIELD(pitchIndiControlOutput.delta_e_cmd);
-    LOG_FIELD(pitchIndiControlOutput.delta_e_hat);
-    LOG_FIELD(rollDampingControlOutput.dampingCommand);
-    LOG_FIELD(rollDampingControlOutput.rateTarget);
-    LOG_FIELD(yawRateControlOutput.pidOutput);
-    LOG_FIELD(yawRateControlOutput.proportionalTerm);
-    LOG_FIELD(yawRateControlOutput.integralTerm);
-    LOG_FIELD(yawRateControlOutput.derivativeTerm);
-    LOG_FIELD(yawRateControlOutput.feedforwardTerm);
-    LOG_FIELD(yawRateControlOutput.rateTarget);
-    LOG_FIELD(throttleControlOutput.throttleCommand);
-    LOG_FIELD(throttleControlOutput.airspeedTarget);
-    LOG_FIELD(throttleControlOutput.filteredAirspeed);
-    LOG_FIELD(throttleControlOutput.airspeedError);
-    LOG_FIELD(throttleControlOutput.integralTerm);
-    LOG_FIELD(throttleControlOutput.speedControlActive);
-    LOG_ARRAY(configurationControlOutput.pidOutputs);
-    LOG_ARRAY(configurationControlOutput.angleErrors);
-    LOG_ARRAY(configurationControlOutput.measuredAngles);
-    LOG_ARRAY(configurationControlOutput.measuredRates);
-    LOG_ARRAY(configurationControlOutput.rateTargets);
-
-    // 8. 本机混控/融合后的逻辑指令，保留 PWM 映射前的实际值。
-    writer.field("commands.local.aileron1", sample.local.aileron1);
-    writer.field("commands.local.aileron2", sample.local.aileron2);
-    writer.field("commands.local.elevator", sample.local.elevator);
-    writer.field("commands.local.throttle", sample.local.throttle);
-    writer.field("commands.local.rudder", sample.local.rudder);
-
-    // 9. 保持原列顺序，追加 B～G 的滚转角、俯仰角和滚转角速度。
-    for (unsigned i = 0; i < CONTROL_AIRCRAFT_SLOTS; ++i) {
-      if (header) {
-        const String name = String("wingAttitude[") + String(i) + ']';
-        writer.array(name.c_str(), sample.wingAttitude[i]);
-      } else {
-        writer.array(nullptr, sample.wingAttitude[i]);
-      }
-    }
-    LOG_ARRAY(wingRollRate);
-
-    // Each side is a physical UART. Peer times use the adjacent board's clock.
-    LOG_FIELD(linkTimes.left.localSendUs);
-    LOG_FIELD(linkTimes.left.localReceiveUs);
-    LOG_FIELD(linkTimes.left.peerSendUs);
-    LOG_FIELD(linkTimes.left.peerReceiveUs);
-    LOG_FIELD(linkTimes.right.localSendUs);
-    LOG_FIELD(linkTimes.right.localReceiveUs);
-    LOG_FIELD(linkTimes.right.peerSendUs);
-    LOG_FIELD(linkTimes.right.peerReceiveUs);
-
+#define LOG_FIELD(value) writer.field(#value, sample.value);
+#define LOG_INT(value) LOG_FIELD(value)
+#define LOG_U32(value) LOG_FIELD(value)
+#define LOG_NAMED(name, value, kind) writer.field(name, sample.value);
+#define LOG_ARRAY(value, length) static_assert(sizeof(sample.value)/sizeof(float)==length, "Log array width"); writer.array(#value, sample.value);
+#include "logger/flight_log_fields.inc"
+#undef LOG_NAMED
+#undef LOG_INT
+#undef LOG_U32
 #undef LOG_ARRAY
 #undef LOG_FIELD
   }

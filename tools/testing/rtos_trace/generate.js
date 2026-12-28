@@ -47,7 +47,7 @@ function writeTimeline(input, output, bytes, trace, bookmarks) {
 
 if (require.main === module) {
   const args = process.argv.slice(2);
-  const usage = 'node tools/rtos_trace/generate.js traceNNN.bin [output.html] [--bookmarks marks.json]';
+  const usage = 'node tools/testing/rtos_trace/generate.js traceNNN.bin [output.html] [--bookmarks marks.json]';
   if (args.includes('--help')) { console.log(usage); process.exit(0); }
   try {
     const pos = args.indexOf('--bookmarks');

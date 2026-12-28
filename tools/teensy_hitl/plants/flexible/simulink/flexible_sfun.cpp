@@ -4,19 +4,14 @@
 #include "../Actuator.h"
 using tony::Loop;
 static void mdlInitializeSizes(SimStruct* S){
-    int params=ssGetSFcnParamsCount(S);
-    if(params!=2&&params!=3){ssSetErrorStatus(S,"flexible expects case, slope and optional count");return;}
-    ssSetNumSFcnParams(S,params);
-    int count=3;
-    if(params==3){
-        const mxArray* value=ssGetSFcnParam(S,2);
-        if(!mxIsDouble(value)||mxIsComplex(value)||mxGetNumberOfElements(value)!=1||
-            (mxGetScalar(value)!=3&&mxGetScalar(value)!=5)){
-            ssSetErrorStatus(S,"flexible supports 3 or 5 aircraft");return;
-        }
-        count=int(mxGetScalar(value));
-        ssSetSFcnParamTunable(S,2,SS_PRM_NOT_TUNABLE);
+    ssSetNumSFcnParams(S,2);
+    if(ssGetSFcnParamsCount(S)!=2){ssSetErrorStatus(S,"flexible expects case and aircraft count");return;}
+    const mxArray* value=ssGetSFcnParam(S,1);
+    if(!mxIsDouble(value)||mxIsComplex(value)||mxGetNumberOfElements(value)!=1||
+        (mxGetScalar(value)!=3&&mxGetScalar(value)!=5)){
+        ssSetErrorStatus(S,"flexible supports 3 or 5 aircraft");return;
     }
+    const int count=int(mxGetScalar(value));
     if(!ssSetNumInputPorts(S,2)||!ssSetNumOutputPorts(S,5))return;
     for(int i=0;i<2;i++){
         ssSetSFcnParamTunable(S,i,SS_PRM_NOT_TUNABLE);
@@ -41,7 +36,7 @@ static void mdlStart(SimStruct* S){
     char* file=mxArrayToString(ssGetSFcnParam(S,0));
     try{
         tony::require(file,"Bad flexible path");
-        auto *loop=new Loop(file,mxGetScalar(ssGetSFcnParam(S,1)));
+        auto *loop=new Loop(file);
         if(4*loop->a.count!=ssGetInputPortWidth(S,0)){
             delete loop; ssSetErrorStatus(S,"flexible case does not match aircraft count");
         }else ssSetPWorkValue(S,0,loop);

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "name": "偏航角速度与差动油门",
+  "rows": 2,
+  "columns": 2,
+  "plots": [
+    {"title": "偏航角速度 (°/s)", "series": [
+      {"board":"A","field":"targets.yawRate","label":"遥控","scale":57.29577951308232},
+      {"board":"A","field":"yawRateControlOutput.rateTarget","label":"合成目标","scale":57.29577951308232},
+      {"board":"A","field":"ang_vel_filtered[2]","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "控制分量", "series": [
+      {"board":"A","field":"yawRateControlOutput.proportionalTerm","label":"P"},
+      {"board":"A","field":"yawRateControlOutput.integralTerm","label":"I"},
+      {"board":"A","field":"yawRateControlOutput.derivativeTerm","label":"D"},
+      {"board":"A","field":"yawRateControlOutput.feedforwardTerm","label":"前馈"}
+    ]},
+    {"title": "偏航输出", "series": [
+      {"board":"A","field":"yawRateControlOutput.pidOutput","label":"合计"}
+    ]},
+    {"title": "三机油门", "series": [
+      {"board":"A","field":"commands.local.throttle","label":"混控后"},
+      {"board":"B","field":"commands.local.throttle","label":"混控后"},
+      {"board":"C","field":"commands.local.throttle","label":"混控后"}
+    ]}
+  ]
+}

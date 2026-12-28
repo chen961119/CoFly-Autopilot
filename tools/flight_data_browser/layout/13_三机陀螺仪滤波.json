@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "name": "三机陀螺仪滤波",
+  "rows": 3,
+  "columns": 3,
+  "plots": [
+    {"title": "A · p (°/s)", "series": [
+      {"board":"A","field":"ang_vel[0]","label":"原始","scale":57.29577951308232},
+      {"board":"A","field":"ang_vel_filtered[0]","label":"滤波后","scale":57.29577951308232}
+    ]},
+    {"title": "A · q (°/s)", "series": [
+      {"board":"A","field":"ang_vel[1]","label":"原始","scale":57.29577951308232},
+      {"board":"A","field":"ang_vel_filtered[1]","label":"滤波后","scale":57.29577951308232}
+    ]},
+    {"title": "A · r (°/s)", "series": [
+      {"board":"A","field":"ang_vel[2]","label":"原始","scale":57.29577951308232},
+      {"board":"A","field":"ang_vel_filtered[2]","label":"滤波后","scale":57.29577951308232}
+    ]},
+    {"title": "B · p (°/s)", "series": [
+      {"board":"B","field":"ang_vel[0]","label":"原始","scale":57.29577951308232},
+      {"board":"B","field":"ang_vel_filtered[0]","label":"滤波后","scale":57.29577951308232}
+    ]},
+    {"title": "B · q (°/s)", "series": [
+      {"board":"B","field":"ang_vel[1]","label":"原始","scale":57.29577951308232},
+      {"board":"B","field":"ang_vel_filtered[1]","label":"滤波后","scale":57.29577951308232}
+    ]},
+    {"title": "B · r (°/s)", "series": [
+      {"board":"B","field":"ang_vel[2]","label":"原始","scale":57.29577951308232},
+      {"board":"B","field":"ang_vel_filtered[2]","label":"滤波后","scale":57.29577951308232}
+    ]},
+    {"title": "C · p (°/s)", "series": [
+      {"board":"C","field":"ang_vel[0]","label":"原始","scale":57.29577951308232},
+      {"board":"C","field":"ang_vel_filtered[0]","label":"滤波后","scale":57.29577951308232}
+    ]},
+    {"title": "C · q (°/s)", "series": [
+      {"board":"C","field":"ang_vel[1]","label":"原始","scale":57.29577951308232},
+      {"board":"C","field":"ang_vel_filtered[1]","label":"滤波后","scale":57.29577951308232}
+    ]},
+    {"title": "C · r (°/s)", "series": [
+      {"board":"C","field":"ang_vel[2]","label":"原始","scale":57.29577951308232},
+      {"board":"C","field":"ang_vel_filtered[2]","label":"滤波后","scale":57.29577951308232}
+    ]}
+  ]
+}

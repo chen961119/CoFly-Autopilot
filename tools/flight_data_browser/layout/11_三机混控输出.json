@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "三机混控输出",
+  "rows": 5,
+  "columns": 1,
+  "plots": [
+    {"title": "副翼 1", "series": [
+      {"board":"A","field":"commands.local.aileron1","label":"归一化"},
+      {"board":"B","field":"commands.local.aileron1","label":"归一化"},
+      {"board":"C","field":"commands.local.aileron1","label":"归一化"}
+    ]},
+    {"title": "副翼 2", "series": [
+      {"board":"A","field":"commands.local.aileron2","label":"归一化"},
+      {"board":"B","field":"commands.local.aileron2","label":"归一化"},
+      {"board":"C","field":"commands.local.aileron2","label":"归一化"}
+    ]},
+    {"title": "升降舵", "series": [
+      {"board":"A","field":"commands.local.elevator","label":"归一化"},
+      {"board":"B","field":"commands.local.elevator","label":"归一化"},
+      {"board":"C","field":"commands.local.elevator","label":"归一化"}
+    ]},
+    {"title": "油门", "series": [
+      {"board":"A","field":"commands.local.throttle","label":"归一化"},
+      {"board":"B","field":"commands.local.throttle","label":"归一化"},
+      {"board":"C","field":"commands.local.throttle","label":"归一化"}
+    ]},
+    {"title": "方向舵", "series": [
+      {"board":"A","field":"commands.local.rudder","label":"归一化"},
+      {"board":"B","field":"commands.local.rudder","label":"归一化"},
+      {"board":"C","field":"commands.local.rudder","label":"归一化"}
+    ]}
+  ]
+}

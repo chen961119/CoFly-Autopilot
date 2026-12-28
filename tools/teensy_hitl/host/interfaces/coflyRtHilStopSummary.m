@@ -14,6 +14,7 @@ try
         modelName = bdroot;
     end
 
+    assignin('base','CoFlyFlightLogs',struct('Model',char(modelName),'Files',{{}}))
     hasTrace = evalin('base', 'exist(''CoFlyLockstepTrace'', ''var'')');
     if ~hasTrace
         fprintf('[%s] 未检测到 CoFlyLockstepTrace（可能尚未开始通信阶段即被停止）。\n', char(modelName));
@@ -54,8 +55,8 @@ try
             tickValid = double(tr.TickMs(validMask));
             plantValid = double(tr.PlantMs(validMask));
             logicalS = nDone * 0.002;
-            if numel(tr.TickAt) >= nDone && nDone >= 1
-                wallS = double(tr.TickAt(nDone)) - double(tr.TickAt(1)) + w(end) * 1e-3;
+            if ~isempty(tr.TickAt)
+                wallS = double(tr.TickAt(end)) + w(end) * 1e-3;
             else
                 wallS = sum(wv) * 1e-3;
             end
@@ -70,7 +71,7 @@ try
                 mean(tickValid), mean(plantValid));
         end
 
-        lastPwm = round(double(tr.PwmUs(:,:,nDone)));
+        lastPwm = round(double(tr.PwmUs(:,:,end)));
         for k=1:count
             fprintf('末拍 PWM (us) %c = %s\n',64+k,mat2str(lastPwm(:,k)'));
         end
@@ -103,6 +104,15 @@ try
         if ~isfolder(runsDir)
             mkdir(runsDir);
         end
+        if isinf(tr.TargetSteps)
+            live=evalin('base','CL_RT_Live');
+            files=arrayfun(@(k)fullfile(live{2},char(64+k),'datalog.csv'),1:count,'UniformOutput',false);
+            if tr.StreamError,warning('CoFly:Log','持续记录写入失败，请检查磁盘空间。');end
+            fprintf('Logger CSV   : %s   诊断窗口首拍 %d\n',live{2},tr.FirstRecordedStep)
+        else
+            files=coflySaveFlightLogs(tr,runsDir,endpoint);
+        end
+        assignin('base','CoFlyFlightLogs',struct('Model',char(modelName),'Files',{files}))
         stamp = char(datetime('now', 'Format', 'yyyyMMdd_HHmmss_SSS'));
         savePath = fullfile(runsDir, sprintf('rt_run_%s_sid%u.mat', stamp, uint32(tr.Session)));
         saveStruct = struct();
@@ -112,10 +122,13 @@ try
             saveStruct.FlightParams = evalin('base','CL_RT_FlightParams');
         end
         saveStruct.Trace = tr;
+        if evalin('base','exist(''CoFlyParameterChanges'',''var'')')
+            saveStruct.InitialFlightParams=evalin('base','CL_RT_InitialParams');
+            saveStruct.ParameterChanges=evalin('base','CoFlyParameterChanges');
+        end
         if flexible
             saveStruct.FinalWire = wireLast;
             saveStruct.FinalState = evalin('base','FlexibleFinal');
-            saveStruct.ThrustSlope = evalin('base','CL_Flexible_Slope');
         elseif count~=3
             saveStruct.FinalWire=wireLast;
             saveStruct.FinalState=evalin('base','FleetFinal');

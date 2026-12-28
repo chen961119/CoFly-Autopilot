@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "name": "三机俯仰 INDI",
+  "rows": 5,
+  "columns": 3,
+  "plots": [
+    {"title": "A · 俯仰角 (°)", "series": [
+      {"board":"A","field":"targets.pitch","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"att[1]","label":"实测","scale":57.29577951308232}
+    ]},
+    {"title": "A · 俯仰角速度 (°/s)", "series": [
+      {"board":"A","field":"pitchIndiControlOutput.q_ref","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"pitchIndiControlOutput.q_f","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "A · 俯仰角加速度 (°/s²)", "series": [
+      {"board":"A","field":"pitchIndiControlOutput.q_dot_ref","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"pitchIndiControlOutput.q_dot_meas","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "A · 升降舵偏角 (°)", "series": [
+      {"board":"A","field":"pitchIndiControlOutput.delta_e_cmd","label":"指令","scale":57.29577951308232},
+      {"board":"A","field":"pitchIndiControlOutput.delta_e_hat","label":"估计","scale":57.29577951308232}
+    ]},
+    {"title": "A · INDI 输出与有效性", "series": [
+      {"board":"A","field":"pitchIndiControlOutput.indiOutput","label":"输出","scale":1},
+      {"board":"A","field":"pitchIndiControlOutput.isValid","label":"有效","scale":1}
+    ]},
+    {"title": "B · 俯仰角 (°)", "series": [
+      {"board":"B","field":"targets.pitch","label":"目标","scale":57.29577951308232},
+      {"board":"B","field":"att[1]","label":"实测","scale":57.29577951308232}
+    ]},
+    {"title": "B · 俯仰角速度 (°/s)", "series": [
+      {"board":"B","field":"pitchIndiControlOutput.q_ref","label":"目标","scale":57.29577951308232},
+      {"board":"B","field":"pitchIndiControlOutput.q_f","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "B · 俯仰角加速度 (°/s²)", "series": [
+      {"board":"B","field":"pitchIndiControlOutput.q_dot_ref","label":"目标","scale":57.29577951308232},
+      {"board":"B","field":"pitchIndiControlOutput.q_dot_meas","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "B · 升降舵偏角 (°)", "series": [
+      {"board":"B","field":"pitchIndiControlOutput.delta_e_cmd","label":"指令","scale":57.29577951308232},
+      {"board":"B","field":"pitchIndiControlOutput.delta_e_hat","label":"估计","scale":57.29577951308232}
+    ]},
+    {"title": "B · INDI 输出与有效性", "series": [
+      {"board":"B","field":"pitchIndiControlOutput.indiOutput","label":"输出","scale":1},
+      {"board":"B","field":"pitchIndiControlOutput.isValid","label":"有效","scale":1}
+    ]},
+    {"title": "C · 俯仰角 (°)", "series": [
+      {"board":"C","field":"targets.pitch","label":"目标","scale":57.29577951308232},
+      {"board":"C","field":"att[1]","label":"实测","scale":57.29577951308232}
+    ]},
+    {"title": "C · 俯仰角速度 (°/s)", "series": [
+      {"board":"C","field":"pitchIndiControlOutput.q_ref","label":"目标","scale":57.29577951308232},
+      {"board":"C","field":"pitchIndiControlOutput.q_f","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "C · 俯仰角加速度 (°/s²)", "series": [
+      {"board":"C","field":"pitchIndiControlOutput.q_dot_ref","label":"目标","scale":57.29577951308232},
+      {"board":"C","field":"pitchIndiControlOutput.q_dot_meas","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "C · 升降舵偏角 (°)", "series": [
+      {"board":"C","field":"pitchIndiControlOutput.delta_e_cmd","label":"指令","scale":57.29577951308232},
+      {"board":"C","field":"pitchIndiControlOutput.delta_e_hat","label":"估计","scale":57.29577951308232}
+    ]},
+    {"title": "C · INDI 输出与有效性", "series": [
+      {"board":"C","field":"pitchIndiControlOutput.indiOutput","label":"输出","scale":1},
+      {"board":"C","field":"pitchIndiControlOutput.isValid","label":"有效","scale":1}
+    ]}
+  ]
+}

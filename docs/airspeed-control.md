@@ -74,7 +74,7 @@ throttle = constrain(throttle_cruise + Kp_airspeed * error + integral, 0, 1)
 在仓库根目录运行工程回放，需安装 Python 和 g++。可以用 `CXX` 指定编译器路径。
 
 ```powershell
-python tools/rtos_replay/run.py 1 3 5 7
+python tools/testing/rtos_replay/run.py 1 3 5 7
 ```
 
-[驱动测试](../tools/rtos_replay/ms4525.cpp)覆盖温度最低位不一致、20 ms 边界和计时器回绕。[空速切换用例](../tools/rtos_replay/replay.cpp)覆盖 200 Hz 采集、50 Hz 发布、四个采样位置缺帧、1 秒保持与超时、恢复、校准、切换模式和回低。测试在主机上运行，不驱动实际电调。
+[驱动测试](../tools/testing/rtos_replay/ms4525.cpp)覆盖温度最低位不一致、20 ms 边界和计时器回绕。[空速切换用例](../tools/testing/rtos_replay/replay.cpp)覆盖 200 Hz 采集、50 Hz 发布、四个采样位置缺帧、1 秒保持与超时、恢复、校准、切换模式和回低。测试在主机上运行，不驱动实际电调。

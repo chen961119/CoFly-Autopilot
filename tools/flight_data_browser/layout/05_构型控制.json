@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "name": "构型控制",
+  "rows": 4,
+  "columns": 2,
+  "plots": [
+    {"title": "AB · 构型角 (°)", "series": [
+      {"board":"A","field":"targets.configuration[0]","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"configurationControlOutput.measuredAngles[0]","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "AB · 误差 (°)", "series": [
+      {"board":"A","field":"configurationControlOutput.angleErrors[0]","label":"目标减反馈","scale":57.29577951308232}
+    ]},
+    {"title": "AB · 相对角速度 (°/s)", "series": [
+      {"board":"A","field":"configurationControlOutput.rateTargets[0]","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"configurationControlOutput.measuredRates[0]","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "AB · 控制量", "series": [
+      {"board":"A","field":"configurationControlOutput.pidOutputs[0]","label":"PID"}
+    ]},
+    {"title": "AC · 构型角 (°)", "series": [
+      {"board":"A","field":"targets.configuration[1]","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"configurationControlOutput.measuredAngles[1]","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "AC · 误差 (°)", "series": [
+      {"board":"A","field":"configurationControlOutput.angleErrors[1]","label":"目标减反馈","scale":57.29577951308232}
+    ]},
+    {"title": "AC · 相对角速度 (°/s)", "series": [
+      {"board":"A","field":"configurationControlOutput.rateTargets[1]","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"configurationControlOutput.measuredRates[1]","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "AC · 控制量", "series": [
+      {"board":"A","field":"configurationControlOutput.pidOutputs[1]","label":"PID"}
+    ]}
+  ]
+}

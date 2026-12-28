@@ -101,7 +101,6 @@ if __name__=='__main__':
     parser.add_argument('action', choices=['build','counts','smoke','verify','reference','models','all','recheck','short','suite','rc-check'])
     parser.add_argument('--reference',type=Path)
     parser.add_argument('--plant',choices=['multibody','flexible'],default='multibody')
-    parser.add_argument('--thrust-slope',type=float,default=.01,help='simulation N per microsecond around trim')
     parser.add_argument('--verify-count',type=int,help='isolated loopback regression with a copied header')
     args=parser.parse_args()
     if args.action not in BUILD_ACTIONS and not (ROOT/'verification').is_dir():
@@ -133,8 +132,6 @@ if __name__=='__main__':
         parser.error(f'flexible 不支持 {count} 机。仅 3、5 机有完整数据。')
     if count not in SUPPORTED_COUNTS:
         parser.error('unsupported aircraft count')
-    if not (0<args.thrust_slope<float('inf')): parser.error('invalid thrust slope')
-    os.environ['COFLY_THRUST_SLOPE']=str(args.thrust_slope)
     if args.action in ('build','all','recheck'):
         run('build',"addpath(root);buildHIL")
         if args.action=='build':

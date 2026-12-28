@@ -1,4 +1,4 @@
-function [scenarioWs, scenarioSpec] = coflyRtBuildRadioScenario(modeName, stopTime_s, customMatrix)
+function [scenarioWs, scenarioSpec] = coflyRtBuildRadioScenario(modeName, stopTime_s, customMatrix, params)
 %COFLYRTBUILDRADIOSCENARIO 生成实时版 Simulink FromWorkspace 所需的 8 路脚本遥控指令序列。
 %
 % 输入参数：
@@ -18,6 +18,12 @@ function [scenarioWs, scenarioSpec] = coflyRtBuildRadioScenario(modeName, stopTi
 
 if nargin < 3
     customMatrix = [];
+end
+
+if nargin<4 || ~isfield(params,'A')
+    p=struct('maxRoll',80,'maxPitch',60,'Trim_pitch_angle',3,'maxYawRate',40);
+else
+    p=params.A;
 end
 
 modeKey = lower(strtrim(char(modeName)));
@@ -128,10 +134,10 @@ table = table(uniqueIdx, :);
 % 严格按照 CoFly 飞控归一化契约转换为 8 路 [-1, 1] 指令
 nSeg = size(table, 1);
 cmd8 = zeros(nSeg, 8);
-cmd8(:, 1) = table(:, 2) / 80.0;          % CH1: 滚转角（±80 deg 满偏）
-cmd8(:, 2) = (table(:, 3) - 3.0) / 60.0;  % CH2: 俯仰角（以 3 deg 为中立，±60 deg）
-cmd8(:, 3) = 2.0 * table(:, 4) - 1.0;     % CH3: 油门（[0, 1] -> [-1, 1]）
-cmd8(:, 4) = table(:, 5) / 40.0;          % CH4: 偏航角速率（±40 deg/s）
+cmd8(:, 1) = stick(table(:,2),p.maxRoll,'maxRoll');
+cmd8(:, 2) = stick(table(:,3)-p.Trim_pitch_angle,p.maxPitch,'maxPitch');
+cmd8(:, 3) = 2*table(:,4)-1;
+cmd8(:, 4) = stick(table(:,5),p.maxYawRate,'maxYawRate');
 % 当前仿真通过 flight_mode、configurationAngle 和 brake_enabled 参数配置控制行为。
 cmd8(:, 5) = 0.0;
 cmd8(:, 6) = -1.0;
@@ -160,4 +166,13 @@ scenarioSpec.Description = desc;
 scenarioSpec.Table = table;
 scenarioSpec.Normalized8Ch = cmd8;
 
+end
+
+function value=stick(request,range,name)
+if all(request==0),value=zeros(size(request));return;end
+assert(isfinite(range) && range>0,'CoFlyRT:RadioRange','%s 无法反算非零指令。',name)
+value=request/range;
+if any(abs(value)>1)
+    warning('CoFlyRT:RadioSaturation','场景超出 %s，已将杆量限制在满行程。',name)
+end
 end

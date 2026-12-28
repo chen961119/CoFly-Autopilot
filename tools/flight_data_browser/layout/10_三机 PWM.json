@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "三机 PWM",
+  "rows": 5,
+  "columns": 1,
+  "plots": [
+    {"title": "副翼 1 (μs)", "series": [
+      {"board":"A","field":"ActuatorOutput[0]","label":"PWM"},
+      {"board":"B","field":"ActuatorOutput[0]","label":"PWM"},
+      {"board":"C","field":"ActuatorOutput[0]","label":"PWM"}
+    ]},
+    {"title": "副翼 2 (μs)", "series": [
+      {"board":"A","field":"ActuatorOutput[1]","label":"PWM"},
+      {"board":"B","field":"ActuatorOutput[1]","label":"PWM"},
+      {"board":"C","field":"ActuatorOutput[1]","label":"PWM"}
+    ]},
+    {"title": "升降舵 (μs)", "series": [
+      {"board":"A","field":"ActuatorOutput[2]","label":"PWM"},
+      {"board":"B","field":"ActuatorOutput[2]","label":"PWM"},
+      {"board":"C","field":"ActuatorOutput[2]","label":"PWM"}
+    ]},
+    {"title": "油门 (μs)", "series": [
+      {"board":"A","field":"ActuatorOutput[3]","label":"PWM"},
+      {"board":"B","field":"ActuatorOutput[3]","label":"PWM"},
+      {"board":"C","field":"ActuatorOutput[3]","label":"PWM"}
+    ]},
+    {"title": "方向舵 (μs)", "series": [
+      {"board":"A","field":"ActuatorOutput[4]","label":"PWM"},
+      {"board":"B","field":"ActuatorOutput[4]","label":"PWM"},
+      {"board":"C","field":"ActuatorOutput[4]","label":"PWM"}
+    ]}
+  ]
+}

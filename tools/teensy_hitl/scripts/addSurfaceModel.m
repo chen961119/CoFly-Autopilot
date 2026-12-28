@@ -4,7 +4,6 @@ udp='UDP_transaction_at_2ms';
 sub=[m '/' udp];
 codec='CoFly V2 encode and decode MEX';
 if continuous
-    port=2; output=n+6;
     pos=[242 462 397 538]; logpos=[456 420 591 451];
     % 从模板中仅替换原 1500 us 固定比例换算，保留原 PWM 监视与记录。
     old='Nominal_PWM_to_plant';
@@ -12,38 +11,42 @@ if continuous
     delete_line(m,[old '/1'],'LoadChain/2')
     delete_line(m,[old '/2'],'LoadChain/3')
     delete_block([m '/' old])
+    add_block('built-in/Outport',[sub '/Normalized_controls'],'Port','2',...
+        'Position',[890 603 920 617])
+    add_line(sub,sprintf('%s/%d',codec,n+6),'Normalized_controls/1','autorouting','on')
 else
-    port=4; output=n+7;
-    pos=[665 98 810 170]; logpos=[825 248 976 277];
+    % 离散机队的端口、标签和记录块由 buildFleetDiagram 统一排布。
+    pos=[137 235 282 285];
 end
-add_block('built-in/Outport',[sub '/Normalized_controls'],'Port',num2str(port),...
-    'Position',[890 603 920 617])
-add_line(sub,sprintf('%s/%d',codec,output),'Normalized_controls/1','autorouting','on')
 travel=[12 24 15 30];
 if flexible, travel(3:4)=[20 20]; end
 add_block('built-in/S-Function',[m '/Surface_angles'],'FunctionName','surface_sfun',...
     'Parameters',sprintf('%d, %s',n,mat2str(travel)),'Position',pos,...
-    'BackgroundColor','lightBlue','AttributesFormatString',sprintf('Ail up/down, Elev up/down (deg)\n%%<Parameters>'))
-add_line(m,sprintf('%s/%d',udp,port),'Surface_angles/1','autorouting','on')
-add_block('built-in/ToWorkspace',[m '/surfaceInputLog'],'VariableName','surfaceInputLog',...
-    'SaveFormat','Timeseries','MaxDataPoints','inf','ShowName','off','Position',logpos)
-add_line(m,'Surface_angles/1','surfaceInputLog/1','autorouting','on')
+    'AttributesFormatString',sprintf('Ail up/down, Elev up/down (deg)\n%%<Parameters>'))
+if continuous
+    add_line(m,[udp '/2'],'Surface_angles/1','autorouting','on')
+    add_block('built-in/ToWorkspace',[m '/surfaceInputLog'],'VariableName','surfaceInputLog',...
+        'SaveFormat','Timeseries','MaxDataPoints','inf','ShowName','off','Position',logpos)
+    add_line(m,'Surface_angles/1','surfaceInputLog/1','autorouting','on')
+end
 plantInput='Surface_angles/1';
 % flexible 在单步求解器内部更新舵机，用于同步绝对舵角记录与离线回放。
 if ~flexible
     if continuous
         servoPos=[245 610 395 666]; actualPos=[455 617 590 648];
     else
-        servoPos=[665 228 810 272]; actualPos=[825 285 976 310];
+        servoPos=[537 235 682 285];
     end
     add_block('built-in/S-Function',[m '/Servo_dynamics'],'FunctionName','servo_sfun',...
-        'Parameters',num2str(n),'Position',servoPos,'BackgroundColor','lightBlue',...
+        'Parameters',num2str(n),'Position',servoPos,...
         'AttributesFormatString','First-order lag, tau 20 ms')
-    add_line(m,plantInput,'Servo_dynamics/1','autorouting','on')
     plantInput='Servo_dynamics/1';
-    add_block('built-in/ToWorkspace',[m '/surfaceActualLog'],'VariableName','surfaceActualLog',...
-        'SaveFormat','Timeseries','MaxDataPoints','inf','ShowName','off','Position',actualPos)
-    add_line(m,plantInput,'surfaceActualLog/1','autorouting','on')
+    if continuous
+        add_line(m,'Surface_angles/1','Servo_dynamics/1','autorouting','on')
+        add_block('built-in/ToWorkspace',[m '/surfaceActualLog'],'VariableName','surfaceActualLog',...
+            'SaveFormat','Timeseries','MaxDataPoints','inf','ShowName','off','Position',actualPos)
+        add_line(m,plantInput,'surfaceActualLog/1','autorouting','on')
+    end
 end
 if continuous
     add_block('built-in/Demux',[m '/Surfaces_and_throttle'],'Outputs','[9 3]',...

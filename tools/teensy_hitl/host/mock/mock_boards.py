@@ -10,6 +10,7 @@ import selectors
 import socket
 import struct
 import time
+from functools import cache
 from pathlib import Path
 
 HELLO, HELLO_ACK, PREPARE, PREPARED, PHASE, PHASE_ACK, RUN, RESULT, ERROR, ABORT, ABORTED, QUIESCE, QUIESCED, COMMIT, COMMITTED = range(1, 16)
@@ -82,11 +83,21 @@ def pwm(board, step):
     )
 
 
+@cache
+def flexible_trim_pwm(count):
+    # TonyAircraft header stores trim thrust, trim angle and full thrust.
+    case = Path(__file__).resolve().parents[2] / "plants" / "flexible" / "data" / f"case{count}.bin"
+    with case.open("rb") as stream:
+        *_, trim, _angle, limit = struct.unpack("<10d", stream.read(80))
+    # Mock throttle uses the positive half of the 1000/1500/2000 profile.
+    return round(1500 + 500 * trim / limit)
+
+
 def reply(board, message, step, payload, mode="preset", count=3):
     if message == HELLO:
         limits = (1000,) * 5 + (2000,) * 5 + (1500,) * 5 + (0,)
         return HELLO_ACK, struct.pack(
-            "<8I16H", 2000, 0x43460002, 10000, count, 0, 0x26102804, 3, board, *limits
+            "<8I16H", 2000, 0x43460003, 10000, count, 0, 0x26102804, 3, board, *limits
         )
     if message == QUIESCE:
         return QUIESCED, struct.pack("<I", 10000)
@@ -97,7 +108,7 @@ def reply(board, message, step, payload, mode="preset", count=3):
     if message == PHASE:
         return PHASE_ACK, phase_reply(board, payload)
     if message == RUN:
-        values = pwm(board, step) if mode == "preset" else [1500] * 5
+        values = pwm(board, step) if mode == "preset" else [1500, 1500, 1500, flexible_trim_pwm(count), 1500]
         if mode == "pulse" and step < 4:
             values[(board-1)%3] += 2
             values[3] += 1
@@ -151,7 +162,7 @@ def main():
                     raise ValueError(f"unexpected PC endpoint {sender}")
                 message, sid, step, payload = decode(raw, board)
 
-                if message==HELLO and struct.unpack("<4I",payload)!=(2000,0x43460002,10000,cfg.count):
+                if message==HELLO and struct.unpack("<4I",payload)!=(2000,0x43460003,10000,cfg.count):
                     raise ValueError("HELLO contract/count mismatch")
                 if message == PREPARE and board == 1:
                     if step in (0, 249, 500, 1250, 2499):
@@ -172,7 +183,7 @@ def main():
                 mode = cfg.mode
                 if mode == "flexible-suite":
                     mode = "pulse" if sid in (77777,77778) else "trim"
-                kind, body = reply(board, message, step, payload, mode,cfg.count)
+                kind, body = reply(board, message, step, payload, mode, cfg.count)
                 sock.sendto(encode(kind, board, sid, step, body), PC)
 
             done_sessions = sum(1 for nodes in aborts.values() if len(nodes) == cfg.count)

@@ -16,7 +16,7 @@ from serial.tools import list_ports
 
 from . import __version__
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 FIRMWARE = ROOT / ".pio/build/teensy41/firmware.hex"
 
 

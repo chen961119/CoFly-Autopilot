@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "name": "三机滚转阻尼",
+  "rows": 2,
+  "columns": 3,
+  "plots": [
+    {"title": "A · 滚转角速度 (°/s)", "series": [
+      {"board":"A","field":"rollDampingControlOutput.rateTarget","label":"目标","scale":57.29577951308232},
+      {"board":"A","field":"ang_vel_filtered[0]","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "A · 滚转阻尼", "series": [
+      {"board":"A","field":"rollDampingControlOutput.dampingCommand","label":"输出"}
+    ]},
+    {"title": "B · 滚转角速度 (°/s)", "series": [
+      {"board":"B","field":"rollDampingControlOutput.rateTarget","label":"目标","scale":57.29577951308232},
+      {"board":"B","field":"ang_vel_filtered[0]","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "B · 滚转阻尼", "series": [
+      {"board":"B","field":"rollDampingControlOutput.dampingCommand","label":"输出"}
+    ]},
+    {"title": "C · 滚转角速度 (°/s)", "series": [
+      {"board":"C","field":"rollDampingControlOutput.rateTarget","label":"目标","scale":57.29577951308232},
+      {"board":"C","field":"ang_vel_filtered[0]","label":"反馈","scale":57.29577951308232}
+    ]},
+    {"title": "C · 滚转阻尼", "series": [
+      {"board":"C","field":"rollDampingControlOutput.dampingCommand","label":"输出"}
+    ]}
+  ]
+}

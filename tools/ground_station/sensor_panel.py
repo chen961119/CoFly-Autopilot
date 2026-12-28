@@ -15,6 +15,14 @@ SENSORS = {
 
 def sensor_states(caps, times, data, parameters):
     """All timestamps use the flight controller clock, including its uint32 wrap."""
+    if caps.get("hil_usb") == "1":
+        current = times.get("hil_valid") == "1"
+        return {
+            "IMU": ("姿态和角速度已注入" if current else "等待仿真", "—"),
+            "AIRSPEED": ("空速已注入" if current else "等待仿真", "—"),
+            "ROTATE": ("未注入", "—"),
+        }
+
     def recent(key):
         stamp = times.get(key, 0)
         return bool(stamp) and (times["ms"] - stamp) % (1 << 32) <= 250

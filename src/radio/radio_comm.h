@@ -2,6 +2,11 @@
 
 #include "config/flight_config.h"
 #include <Arduino.h>
+#include "config/hil_config.h"
+#if COFLY_BUILD_HIL
+void injectRadioFrame(const float (&channels)[8]);
+void resetInjectedRadio();
+#endif
 void radioSetup();
 // 主机 Radio 任务独占接收器并锁存八通道。
 bool pollRadioInput();

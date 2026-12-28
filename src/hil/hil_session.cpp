@@ -14,7 +14,7 @@ bool errorFrame(Frame&out,uint8_t node,uint32_t session,uint32_t step,Error erro
   return encode(out,Message::Error,node,0,session,step,p,8);
 }
 }
-void Session::clearCaches(){for(auto&c:setup)c=Cache{};for(auto&c:now)c=Cache{};for(auto&c:previous)c=Cache{};pending=nullptr;pendingQuiet=pendingRun=false;}
+void Session::clearCaches(){tuning=Cache{};for(auto&c:setup)c=Cache{};for(auto&c:now)c=Cache{};for(auto&c:previous)c=Cache{};pending=nullptr;pendingQuiet=pendingRun=false;}
 void Session::retire(){if(session){retired[retiredIndex]=session;retiredIndex=uint8_t((retiredIndex+1)%8);}}
 void Session::disconnect(){io.stop();retire();session=0;stage=Stage::Idle;pending=nullptr;pendingQuiet=pendingRun=false;}
 Session::Cache*Session::find(Message type,uint8_t action,uint32_t step){
@@ -77,6 +77,22 @@ bool Session::receive(const Frame&request,uint32_t stamp,Frame&out){
     uint8_t ack[64]{};io.describe(ack);
     return encode(out,Message::ParamAck,nodeId,0,session,d.step,ack,sizeof(ack));
   }
+  // 只允许在两个完整控制拍之间改一个参数。重传只返回原答复。
+  if(d.type==Message::Tune){
+    if(tuning.ready && tuning.step==d.step){
+      if(request.length!=tuning.request.length ||
+         memcmp(request.bytes,tuning.request.bytes,request.length))return false;
+      out=tuning.reply;
+      return true;
+    }
+    if(stage!=Stage::Ready || pending || d.step!=expected || d.length!=64)return false;
+    tuning.step=d.step;
+    tuning.request=request;
+    uint8_t ack[68]{};
+    put16(ack,io.tune(d));
+    io.describe(ack+4);
+    return response(tuning,Message::Tuned,ack,sizeof(ack),out);
+  }
   if(pending)return fail(Error::Order,action,d.step,out);
   if(d.type==Message::Prepare&&stage==Stage::Ready&&d.step==expected&&current!=expected){
     for(unsigned i=0;i<StepCacheSize;++i){previous[i]=now[i];now[i]=Cache{};}current=expected;
@@ -107,8 +123,17 @@ bool Session::receive(const Frame&request,uint32_t stamp,Frame&out){
   }
   if(d.type==Message::Commit){
     const Stage beforeCommit=root ? (childMask ? Stage::DownSent : Stage::AComputed) : Stage::Computed;
-    if(d.length||stage!=beforeCommit)return deny(Error::Order);
-    stage=Stage::Ready;++expected;return response(*c,Message::Committed,nullptr,0,out);
+    if(stage!=beforeCommit)return deny(Error::Order);
+    const uint8_t *record=nullptr;
+    if(d.length){
+      // The request and reply are cached with this step. A duplicate COMMIT
+      // never consumes a second USB edit. Log steps retain the full CSV row.
+      if(d.length!=4 || d.payload[0]>aircraftCount() || d.payload[1]>aircraftCount() ||
+         (d.payload[0] && d.step%5!=4))return deny(Error::Contract);
+      record=io.usbRequest(d.payload[0]==nodeId,d.payload[1]==nodeId,d.payload[2],
+                           (d.payload[3]&(1u<<(nodeId-1)))!=0);
+    }
+    stage=Stage::Ready;++expected;return response(*c,Message::Committed,record,record?64:0,out);
   }
   if(d.type!=Message::Phase||d.length!=16||action<1||action>6||d.payload[2]||d.payload[3]||u32(d.payload+12))return deny(Error::Contract);
   const Action a=Action(action);const bool childLink=a==Action::ArmUp||a==Action::VerifyUp||a==Action::TxDown;

@@ -7,7 +7,7 @@ import sys
 import tempfile
 from telemetry_check import check_telemetry
 
-root = Path(__file__).resolve().parents[2]
+root = Path(__file__).resolve().parents[3]
 here = Path(__file__).resolve().parent
 work = root / "build" / "rtos_replay"
 work.mkdir(parents=True, exist_ok=True)
