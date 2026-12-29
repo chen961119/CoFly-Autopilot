@@ -11,7 +11,6 @@ namespace Gps {
 namespace {
 using Ubx::Command;
 using Ubx::Message;
-constexpr uint32_t rates[] = {initialBaud, 115200, 9600, 57600, 19200, 230400, 460800, 921600};
 constexpr Command setup[] = {Command::Port, Command::Rate, Command::Navigation, Command::PVT};
 constexpr unsigned steps = sizeof(setup) / sizeof(setup[0]);
 constexpr uint32_t probeMs = 1400, ackMs = 350;
@@ -88,8 +87,8 @@ uint32_t servicePort(uint32_t now) {
   }
   if (probeSent) {
     if (now - since < probeMs) return probeMs - (now - since);
-    rateIndex = (rateIndex + 1) % (sizeof(rates) / sizeof(rates[0]));
-    stats.baud = rates[rateIndex];
+    rateIndex = (rateIndex + 1) % (sizeof(probeBauds) / sizeof(probeBauds[0]));
+    stats.baud = probeBauds[rateIndex];
     UartRx::setGpsBaud(stats.baud);
     parser.reset();
     probeSent = false;

@@ -6,7 +6,9 @@
 
 #if USE_GPS_M8N && !COFLY_BUILD_HIL
 namespace Gps {
-constexpr uint32_t initialBaud = 38400;
+// CUAV NEO V2 标准版。先试 M8N 出厂速率，再兼容已由其他飞控配置过的接收机。
+inline constexpr uint32_t probeBauds[] = {9600, 38400, 115200, 57600, 19200, 230400, 460800, 921600};
+constexpr uint32_t initialBaud = probeBauds[0];
 constexpr uint32_t timeoutMs = 1200; // 允许冷启动时尚未配置的 1 Hz 输出
 
 // 一个接收机历元。经纬度保留 UBX 原始整数，避免 float 损失米级精度。

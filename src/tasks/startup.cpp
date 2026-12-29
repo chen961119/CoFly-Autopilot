@@ -38,7 +38,6 @@ void FlightTasks::initializeHardware() {
     initializeParameterService(loggerSdReady());
     return true;
   }, nullptr);
-  displayfilenum();
   RadioTuning::publishStatus();
   while (!attachActuators()) delay(1000); // Retry only on FlexPWM initialization failure.
   resetInteraircraftLinks();

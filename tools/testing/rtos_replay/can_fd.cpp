@@ -123,16 +123,19 @@ void checkStates() {
   // A receives the outermost boards first, including both sides on one wake.
   for (int id = 4; id <= aircraftCount(); ++id) incoming[id-1] = state[id];
   FlightTasks::links(peers);
+  assert(canDisplayStatus().fresh == aircraftCount()-3);
   auto snapshot = imu();
   assert(!snapshot.rollReady() && !snapshot.sides);
   for (int id = 4; id <= aircraftCount(); ++id)
     assert(near(snapshot.sample.peers.attitude[id-2][0], .1f * id));
   incoming[1] = state[2];
   FlightTasks::links(peers);
+  assert(canDisplayStatus().fresh == aircraftCount()-2);
   assert(imu().sides == LinkSide::Left);
   const auto work = publishImuWork(2, nowUs + 2000);
   incoming[2] = state[3];
   FlightTasks::links(peers);
+  assert(canDisplayStatus().fresh == aircraftCount()-1);
   ControlSnapshots::Inputs frozen;
   assert(ControlSnapshots::take(work, frozen) && !frozen.rollReady());
   assert(!ControlSnapshots::take(work, frozen));
@@ -169,10 +172,19 @@ void checkStates() {
   if (id != 2) assert(near(snapshot.sample.peers.attitude[0][0], .2f));
   assert(linkFrameCounts().leftRx == uint32_t((aircraftCount()-1)/2 + 1));
   assert(!sends[0] && !sends[1]);
+  assert(canDisplayStatus().fresh == aircraftCount()-1);
+  nowUs += 1001000;
+  assert(canDisplayStatus().fresh == 0 && !canDisplayStatus().invalid);
+  incoming[1] = state[2];
+  incoming[2] = state[3];
+  incoming[2].length = 0;
+  FlightTasks::links(peers);
+  assert(canDisplayStatus().fresh == 1 && canDisplayStatus().invalid);
   // B 也能收到其他飞机，只有紧邻下游 D 能刷新其左侧链路时间。
   start(2);
   incoming[2] = state[3];
   FlightTasks::links(peers);
+  assert(canDisplayStatus().commandAgeMs == UINT32_MAX && !canDisplayStatus().invalid);
   assert(near(imu().sample.peers.attitude[1][0], .3f));
   assert(!lastLinkReceiveTimes().leftMs && !lastLinkReceiveTimes().rightMs);
   if (aircraftCount() >= 5) {
@@ -250,6 +262,7 @@ void checkCommands() {
     incoming[0] = f;
     FlightTasks::links(peers);
     const auto command = latestParentCommand();
+    assert(canDisplayStatus().commandAgeMs == 0);
     assert(command.mode == STABILIZE_MODE && command.target.pitch == -.05012345f * id);
     const auto &u = command.masterContribution;
     assert(u.aileron1 == id * .125f && u.aileron2 == -.5f && u.throttle == .75f);
@@ -276,6 +289,7 @@ void checkCommands() {
       FlightTasks::links(peers);
     }
     assert(linkFrameCounts().parentRx == 1 && lastLinkReceiveTimes().parentMs == received);
+    assert(canDisplayStatus().commandAgeMs == 2 && canDisplayStatus().invalid);
     assert(near(latestParentCommand().target.pitch, command.target.pitch));
     for (auto count : sends) assert(!count);
   }

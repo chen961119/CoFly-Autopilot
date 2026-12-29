@@ -472,6 +472,7 @@ int main() {
     if (t == 1250) inject(Serial8, request(X6::Ping, 4, 1));
     if (t == 1550) inject(Serial, "GCS DATA 31\n");
     if (t == 2500) inject(Serial, "GCS TIMES 33\n");
+    if (t == 6000) inject(Serial, "GCS PING 56 0\n");
     if (t == 14100) inject(Serial8, request(X6::Set, 5, 2));
     if (t == 14500) inject(Serial8, request(X6::Repeat, 77));
     if (t == 14600) inject(Serial8, request(X6::Config, 6));
@@ -499,6 +500,11 @@ int main() {
       pollParameterService();
     }
     if (storageReadyEvent || ParameterStore::nextDelayMs() == 0) runStorage();
+    if (t == 20) assert(lastGroundContact().ageMs == UINT32_MAX);
+    if (t == 500) assert(lastGroundContact().sd && lastGroundContact().ageMs < 500);
+    if (t == 900) assert(!lastGroundContact().sd && lastGroundContact().ageMs <= 150);
+    if (t == 5500) assert(!lastGroundContact().online());
+    if (t == 6100) assert(!lastGroundContact().sd && lastGroundContact().ageMs <= 100);
   }
   assert(gains[10] == 2 && !criticalDepth);
   checkStorage();
@@ -509,6 +515,7 @@ int main() {
   assert(usb.find("@COFLY\t32\tSD_KEEP\n") != std::string::npos);
   assert(usb.find("@COFLY\t31\tDATA") != std::string::npos);
 #if USE_GPS_M8N
+  assert(usb.find("gps=M8N\tgps_module=CUAV_NEO_V2\n") != std::string::npos);
   assert(usb.find("@COFLY\t33\tTIMES") != std::string::npos && usb.find("gps_online=0") != std::string::npos);
 #endif
   assert(usb.find("@COFLY\t2\tVALUE") == std::string::npos);

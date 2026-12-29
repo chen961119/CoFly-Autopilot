@@ -307,7 +307,7 @@ class GroundStation(ParameterConsole):
 
     def _build_calibration(self):
         page = self.pages["校准"]
-        self._heading(page, "传感器校准", "进入本页时检测一次。请先锁定飞机，再选择需要校准的传感器。")
+        self._heading(page, "传感器校准", "进入本页时检测一次，点击“刷新状态”可重新读取。校准传感器前请先锁定飞机。")
         self.sensors = SensorPanel(page, self)
         self.action_buttons.append(self.sensors.button)
 
@@ -545,6 +545,8 @@ class GroundStation(ParameterConsole):
                          and self.sensors.available(self.sensors.selected()) and self.data.get("locked") == 1
                          and time.monotonic() - self.last_data <= 2)
             self.sensors.button.configure(state="normal" if calibrate else "disabled")
+            refreshable = idle and not self.hitl and bool(self.caps) and not self.sensors.pending and not self.gcs_pending
+            self.sensors.refresh_button.configure(state="normal" if refreshable else "disabled")
         if (self.sd_browser or self.sensor_calibration or self.reset_confirmation
                 or (self.pending and self.pending["kind"] == "RESET_SD")):
             self.send_button.configure(state="disabled")

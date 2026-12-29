@@ -31,7 +31,8 @@ def check_telemetry(exe):
     times = decode_fields("TIMES", replies[by_id.index((9, "TIMES"))][2])
     caps = decode_fields("CAPS", replies[by_id.index((1, "CAPS"))][2])
     if caps.get("gps") == "M8N":
-        from sensor_panel import sensor_states
+        assert caps["gps_module"] == "CUAV_NEO_V2"
+        from sensor_panel import gps_diagnostics, sensor_states
         def state(**gps):
             return sensor_states(caps, dict(times, **gps), {}, {})["GPS"][0]
         assert state() == "等待数据"
@@ -39,6 +40,11 @@ def check_telemetry(exe):
         assert state(gps_online=1) == "等待定位"
         assert state(gps_online=1, gps_fix=3) == "质量不足"
         assert state(gps_online=1, gps_fix=3, gps_valid=1) == "定位有效"
+        zero = gps_diagnostics(dict(times, gps_online=1, gps_frames=653, gps_cfg=1, gps_sv=0, gps_fix=0))
+        assert "653 帧" in zero and "配置已确认" in zero and "没有卫星参与解算" in zero
+        assert "纬度" not in zero and not gps_diagnostics({})
+        assert "TX7" in gps_diagnostics(dict(times, gps_online=1, gps_cfg=0))
+        assert "纬度" not in gps_diagnostics(dict(times, gps_valid=1, gps_online=0))
     for pair in [(1, "CAPS"), (2, "BEGIN"), (2, "END"), (3, "PING"), (4, "PING"),
                  (5, "OK"), (6, "CONFIG"), (7, "CAPS"), (8, "CAPS")]:
         assert by_id.count(pair) == 1, pair
@@ -111,10 +117,28 @@ def check_ui(replies):
             times = decode_fields("TIMES", next(f for r, k, f in replies if r == 9 and k == "TIMES"))
             station.caps = caps
             station.sensors.tree.selection_set("GPS")
+            assert station.sensors.tree.item("GPS", "values")[1:3] == ("CUAV NEO V2", "Serial7")
             station.sensors.receive(dict(times, gps_online=1, gps_valid=1, gps_fix=3,
                                          gps_sv=11, gps_lat_e7=345678912, gps_lon_e7=-1081234567))
             assert not station.sensors.available("GPS")
             assert "-108.1234567" in station.sensors.note.get()
+            station.show_page("校准")
+            station.monitor.next_ping = time.monotonic() + 30
+            times_fields = next(f for r, k, f in replies if r == 9 and k == "TIMES")
+            for i in range(2):
+                if i:
+                    assert not station.sensors.refresh_button.instate(("disabled",))
+                    station.sensors.refresh_button.invoke()
+                    station.sensors.refresh_button.invoke()
+                assert station.sensors.pending and station.sensors.button.instate(("disabled",))
+                station._station_tick()
+                assert station.gcs_pending["verb"] == "TIMES"
+                station._handle_reply((station.gcs_pending["id"], "TIMES", times_fields))
+                assert not station.sensors.pending and not station.gcs_pending
+            sent = [c.args[0] for c in station.worker.send.call_args_list]
+            assert len(sent) == 2 and all(cmd.startswith(b"GCS TIMES ") for cmd in sent)
+            station.request_id = 0
+            station.worker.send.reset_mock()
             station.sensors.receive(dict(times, gps_frames=12))
             assert "-108.1234567" not in station.sensors.note.get()
             station.sensors.tree.selection_set("IMU")

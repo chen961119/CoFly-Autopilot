@@ -94,6 +94,17 @@ bool radioInputValid() {
   return validRadioFrame(controlRadio, radioTimeUs());
 }
 
+RadioInputStatus radioInputStatus() {
+  const auto now = radioTimeUs();
+  if (validRadioFrame(controlRadio, now)) return RadioInputStatus::Valid;
+  if (!controlRadio.sequence) return RadioInputStatus::Missing;
+  bool receiving = false;
+  for (unsigned i = 0; i < 4; ++i)
+    if (now - controlRadio.receivedAt[i] <= radioTimeoutUs) receiving = true;
+  if (!receiving) return RadioInputStatus::Timeout;
+  return controlRadio.failsafe ? RadioInputStatus::Failsafe : RadioInputStatus::Invalid;
+}
+
 // 按编译配置初始化 PPM、PWM 或 SBUS 接收机及相应中断。
 #if !defined(COFLY_BUILD_SIL)
 void radioSetup() {

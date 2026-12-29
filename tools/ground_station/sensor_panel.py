@@ -1,7 +1,10 @@
-"""One hardware snapshot per visit to the calibration page."""
+"""Read-only sensor snapshots and calibration controls."""
 import tkinter as tk
 from tkinter import ttk
 
+
+GPS_MODEL = "CUAV NEO V2"
+GPS_RECEIVER = "M8N"  # CAPS reports the receiver family, not the module brand.
 
 SENSORS = {
     "IMU": ("陀螺仪/加速度计", "BMI088", "SPI",
@@ -10,7 +13,8 @@ SENSORS = {
                  "保持空速管两端无压差，避开气流约 2 秒。零点仅本次上电有效，开机时会自动校零。"),
     "ROTATE": ("转角传感器", "MT6701", "Wire1",
                "把关节放在机械零位并保持不动。校准会把当前位置保存为零点。"),
-    "GPS": ("卫星定位", "M8N", "Serial7", "GPS 无需校准。天线朝上，在室外开阔处搜星。重新进入本页刷新。"),
+    "GPS": ("卫星定位", GPS_MODEL, "Serial7",
+            "CUAV NEO V2 使用 u-blox M8N，接 5GTR7。星数是参与定位解算的数量。GPS 无需校准。"),
 }
 
 
@@ -61,7 +65,7 @@ def sensor_states(caps, times, data, parameters):
     rotate = connected("rotate_ms") if caps.get("rotate") == "MT6701" else "未启用"
     zero = times.get("mt_zero", parameter("mt6701_zero"))
     gps = ("未启用", "—")
-    if caps.get("gps") == "M8N" and "gps_online" in times:
+    if caps.get("gps") == GPS_RECEIVER and "gps_online" in times:
         if not times["gps_online"]:
             gps = ("通讯中断" if times["gps_frames"] else "等待数据", "—")
         else:
@@ -76,6 +80,28 @@ def sensor_states(caps, times, data, parameters):
     }
 
 
+def gps_diagnostics(times):
+    """Use only the current TIMES reply; never show coordinates from an old fix."""
+    if "gps_online" not in times:
+        return ""
+    lines = [f'M8N 有效报文 {times["gps_frames"]} 帧    校验错误 {times["gps_ck"]}    '
+             f'串口错误 {times["gps_uart"]}    配置失败 {times["gps_cfg_err"]}']
+    if not times["gps_online"]:
+        lines.append("定位报文已中断，请检查供电和串口接线。" if times["gps_frames"] else
+                     "等待定位报文。请检查供电、共地及 GPS TX 到飞控 RX7 的连线。")
+    else:
+        fix = {0: "尚未定位", 1: "航位推算", 2: "二维定位", 3: "三维定位", 4: "组合定位",
+               5: "仅授时"}.get(times["gps_fix"], "未知定位类型")
+        ack = "配置已确认" if times["gps_cfg"] else "配置未完全确认，请检查飞控 TX7 到 GPS RX 的连线"
+        lines.append(f"{fix} · {ack}")
+        if times["gps_valid"]:
+            lines.append(f'纬度 {times["gps_lat_e7"] / 1e7:.7f}°    经度 {times["gps_lon_e7"] / 1e7:.7f}°    '
+                         f'海拔 {times["gps_msl"]:.2f} m    地速 {times["gps_speed"]:.2f} m/s')
+        elif times["gps_sv"] == 0:
+            lines.append("当前没有卫星参与解算。请将天线朝上，放在室外开阔处。")
+    return "\n".join(lines) + "\n"
+
+
 class SensorPanel:
     def __init__(self, page, station):
         self.station = station
@@ -83,9 +109,9 @@ class SensorPanel:
         self.states = {}
         self.results = {}
         self.gps_detail = ""
-        columns = ("传感器类型", "型号", "接口", "可用性", "校准 / 状态")
+        columns = ("传感器类型", "配置型号", "接口", "可用性", "校准 / 状态")
         self.tree = ttk.Treeview(page, columns=columns, show="headings", height=len(SENSORS), selectmode="browse")
-        for name, width in zip(columns, (190, 110, 85, 120, 150)):
+        for name, width in zip(columns, (155, 185, 100, 120, 190)):
             self.tree.heading(name, text=name)
             self.tree.column(name, width=width, anchor="center")
         for key, (name, model, bus, _) in SENSORS.items():
@@ -96,9 +122,13 @@ class SensorPanel:
         self.note = tk.StringVar()
         self.progress = tk.DoubleVar()
         ttk.Label(page, textvariable=self.note, wraplength=760, justify="left").pack(anchor="w", pady=(0, 12))
-        self.button = ttk.Button(page, text="校准所选传感器", command=station._sensor_action,
+        actions = ttk.Frame(page)
+        actions.pack(anchor="w")
+        self.button = ttk.Button(actions, text="校准所选传感器", command=station._sensor_action,
                                  style="Primary.TButton", state="disabled")
-        self.button.pack(anchor="w")
+        self.button.pack(side="left")
+        self.refresh_button = ttk.Button(actions, text="刷新状态", command=self.refresh, state="disabled")
+        self.refresh_button.pack(side="left", padx=10)
         ttk.Progressbar(page, variable=self.progress, maximum=100).pack(fill="x", pady=16)
         self.describe()
 
@@ -121,15 +151,21 @@ class SensorPanel:
         self.pending = not s.hitl
         self.reset("仿真模式" if s.hitl else "查询中" if s.connected and not s.reconnecting else "等待连接")
 
+    def refresh(self):
+        s = self.station
+        if (s.hitl or s.page != "校准" or not s.connected or s.reconnecting or self.pending
+                or s.sensor_calibration or s.gcs_pending or s.pending):
+            return
+        self.pending = True  # The existing request scheduler sends exactly one GCS TIMES.
+        self.gps_detail = ""
+        self.states = {key: ("查询中", "—") for key in SENSORS}
+        self.draw()
+        s._update_controls()
+
     def receive(self, times):
         s = self.station
         self.states = sensor_states(s.caps, times, s.data, {} if s.parameters_stale else s.parameters)
-        self.gps_detail = ""
-        if times.get("gps_online") and times.get("gps_valid"):
-            self.gps_detail = (f'纬度 {times["gps_lat_e7"] / 1e7:.7f}°    经度 {times["gps_lon_e7"] / 1e7:.7f}°    '
-                               f'海拔 {times["gps_msl"]:.2f} m    地速 {times["gps_speed"]:.2f} m/s\n')
-        if times.get("gps_online") and not times.get("gps_cfg"):
-            self.gps_detail += "已接收定位报文，配置尚未全部确认。\n"
+        self.gps_detail = gps_diagnostics(times) if s.caps.get("gps") == GPS_RECEIVER else ""
         self.draw()
 
     def available(self, key):
@@ -159,7 +195,7 @@ class SensorPanel:
         state = self.states.get(key, ("",))[0]
         if state == "未接线":
             note = "启动时未检测到传感器，请断电接好后重新上电。\n" + note
-        elif state in ("通讯中断", "数据异常", "采样异常"):
+        elif key != "GPS" and state in ("通讯中断", "数据异常", "采样异常"):
             note = "请检查供电和接线，重新进入本页可再次检测。\n" + note
         elif state in ("查询失败", "数据过期"):
             note = "请在连接恢复后重新进入本页获取传感器状态。\n" + note

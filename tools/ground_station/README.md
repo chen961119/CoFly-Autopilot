@@ -162,7 +162,7 @@ USB 的 CAPS/DATA 返回 TSV 的 `key=value` 字段，定义见 `station_protoco
 | `gyro_ms`、`accel_ms` | 陀螺仪和加速度计最近读到非空 FIFO 的时间 |
 | `airspeed_rx_ms`、`pressure_ms` | 空速计最近响应和最近完整新压力样本的时间，均不要求已校零 |
 | `imu_calibrated`、`airspeed_zeroed` | 飞控校验后的陀螺仪/加速度计校准标记和本次上电的空速校零标记 |
-| `gps_online`、`gps_valid`、`gps_sv`、`gps_fix` | M8N 报文是否在更新、定位质量是否达标、卫星数和定位类型。仅在查询 TIMES 时返回，[字段和诊断说明](../../src/gps/README.md) |
+| `gps_online`、`gps_valid`、`gps_sv`、`gps_fix` | CUAV NEO V2（M8N）报文是否更新、定位质量是否达标、参与解算的星数和定位类型。仅在查询 TIMES 时返回，[接线与诊断说明](../../src/gps/README.md) |
 | `mt_zero` | MT6701 当前零点角度，单位 °，与 EEPROM 的 `mt6701_zero` 一致 |
 | `left_ms`、`right_ms` | 本机收到左、右侧有效状态帧的时间。多级转发时无法得知远端各 IMU 的独立采样时刻 |
 | `parent_ms` | 从机收到校验通过且本机可解码的上级命令的时间。上级重复发送旧命令也会刷新接收时间 |
@@ -178,7 +178,9 @@ CAPS 的 `calibration=SUPPORTED` 表示支持校准。飞机必须锁定，存�
 
 `CALIBRATE` 和 `CAL_STATUS` 回复相同字段：`sensor=IMU|AIRSPEED|ROTATE|NONE`、`status=IDLE|RUNNING|APPLIED|FAILED`、整数 `progress=0..100`、`error=NONE|失败原因`、`storage=NONE|PENDING|SAVED|VOLATILE`。`APPLIED/PENDING` 表示已在 RAM 生效，实际写入仍需等待原有 `STORAGE` 通知；`SAVED` 表示已无待写参数，`VOLATILE` 表示本次上电有效。地面站显示进度和失败原因，收到 APPLIED 后自动读回参数，不自动重发校准指令。
 
-进入校准页时仅查询一次 `GCS TIMES`。切换选中行只改变本地说明。状态按飞控时钟计算，最近 250 ms 内有有效采样为正常，曾经有响应但现在没有为通讯中断。上电后未检测到响应显示“未接线”，也可能是供电或器件故障。MT6701 直接显示零点角度，0° 也可能是有效零点。重新进入页面只刷新状态。若启动时未检测到 MS4525 或 MT6701，飞控不会创建对应采集任务，需断电接好后重新上电。旧固件没有独立的压力响应时间，未校零时可能无法区分空速计缺失与未校零。
+进入校准页时查询一次 `GCS TIMES`，点击“刷新状态”可再查一次。切换选中行只改变本地说明。状态按飞控时钟计算，IMU、空速计和转角传感器最近 250 ms 内有有效采样为正常，曾经有响应但现在没有为通讯中断。上电后未检测到响应显示“未接线”，也可能是供电或器件故障。MT6701 直接显示零点角度，0° 也可能是有效零点。若启动时未检测到 MS4525 或 MT6701，飞控不会创建对应采集任务，需断电接好后重新上电。旧固件没有独立的压力响应时间，未校零时可能无法区分空速计缺失与未校零。
+
+“卫星定位”的配置型号为 CUAV NEO V2，使用飞控上报的 `gps=M8N` 能力。该字段不识别外壳品牌。页面显示接收机报文计数、配置应答、参与解算的星数和定位状态，GPS 不可校准。相隔 10 秒刷新两次，5 Hz 时应增加约 50 帧。串口错误是累计值，自动探测波特率时可能增长。关注配置确认后是否持续增加。接收机 1.2 秒无新报文时视为断流，刷新后隐藏失效坐标。
 
 参数协议和 SD 恢复见 [参数协议说明](PARAMETER_PROTOCOL.md)。[历史参数板上测试](BOARD_TEST_REPORT.md) 不代表本版地面站已完成板上验证。
 

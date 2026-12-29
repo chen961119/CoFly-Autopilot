@@ -29,6 +29,9 @@ extern float radio_channel1_normalized, radio_channel2_normalized, radio_channel
 extern float radio_channel5_normalized, radio_channel6_normalized, radio_channel7_normalized, radio_channel8_normalized;
 // A lost-frame flag alone does not invalidate otherwise usable SBUS channels.
 bool radioInputValid();
+// Read-only diagnostics for the display, independent of flight mode selection.
+enum class RadioInputStatus : uint8_t { Missing, Timeout, Failsafe, Invalid, Valid };
+RadioInputStatus radioInputStatus();
 bool readTuningChannel(unsigned channel, float &normalized);
 // Complete SBUS frames with bit 0x04 set since boot, including combined flags.
 uint32_t sbusLostFrameCount();

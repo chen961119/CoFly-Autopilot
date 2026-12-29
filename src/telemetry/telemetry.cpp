@@ -8,6 +8,7 @@
 #include "parameters/parameter_service.h"
 #include "system/device_reboot.h"
 #include "tasks/scheduler.h"
+#include "tasks/shared_state.h"
 #include "system/frame_rx.h"
 #include "tasks/storage_queue.h"
 #include "logger/logger.h"
@@ -80,6 +81,9 @@ public:
   void poll(uint32_t session, bool ready, uint32_t now);
   void serviceUsbDiagnostics(uint32_t now);
   uint32_t delayMs(uint32_t now) const;
+  GroundContact contact(uint32_t now) const {
+    return {contactSeen ? now - contactMs : UINT32_MAX, fileContact, stalled};
+  }
 
 private:
   Stream &port;
@@ -91,6 +95,14 @@ private:
   size_t used = 0;
   bool overflow = false, complete = false;
   uint32_t inputEpoch = 0, pingId = 0;
+  uint32_t contactMs = 0;
+  bool contactSeen = false, fileContact = false;
+  void noteContact(uint32_t now, bool file = false) {
+    SharedStateGuard guard;
+    contactMs = now;
+    fileContact = file;
+    contactSeen = true;
+  }
 
   // Hold one whole frame through partial writes. Parameter replies remain
   // in their owner's storage and are released only at a frame boundary.
@@ -162,6 +174,7 @@ bool Link::ping(uint32_t now) {
   // PING only controls the originating session. Never echo it to a new client.
   if (inputEpoch == epoch) {
     pingId = id;
+    noteContact(now);
     if (*p == '1') throttle(now);
   }
   return true;
@@ -185,6 +198,7 @@ void Link::receive(uint32_t now) {
   if (!usb && p[1]==X6::Ping) {
     if (used==9 && p[8]<=1) {
       pingId = X6::u32(p+4);
+      if (pingId) noteContact(now);
       if (p[8]) throttle(now);
     }
   } else if (!usb && p[1]==X6::Tuning && used==8) {
@@ -307,7 +321,14 @@ void Link::selectFrame(uint32_t now) {
   } else if (config.due(now, configPeriod, skipped)) {
     formatGroundConfiguration(0, frame, sizeof(frame));
   } else {
-    if (reply && !replyWait(now)) start(source.reply, reply, &source);
+    if (reply && !replyWait(now)) {
+      // The station suspends PING while browsing SD. Only count accepted SD replies.
+      if (&source == &usbFiles && reply > 8) {
+        const char *type = strchr(source.reply + 7, '\t'); // @COFLY<TAB>id<TAB>type
+        if (type && !strncmp(type, "\tSD_", 4)) noteContact(now, true);
+      }
+      start(source.reply, reply, &source);
+    }
     return;
   }
 
@@ -366,6 +387,7 @@ void Link::poll(uint32_t session, bool ready, uint32_t now) {
     borrowed = nullptr;
     congested = stalled = readingList = lowBandwidth = false;
     pingId = sequence = skipped = stalls = 0;
+    contactSeen = false;
     logErrorSent = false;
     epoch = session;
     channel.epoch.store(epoch);
@@ -436,6 +458,14 @@ void Link::serviceUsbDiagnostics(uint32_t now) {
   }
 }
 } // namespace
+
+GroundContact lastGroundContact() {
+  SharedStateGuard guard;
+  const uint32_t now = millis();
+  const auto usb = usbLink.contact(now), radio = x6Link.contact(now);
+  if (usb.online() && radio.online() && usb.stalled != radio.stalled) return usb.stalled ? radio : usb;
+  return usb.ageMs <= radio.ageMs ? usb : radio;
+}
 
 void beginTelemetryLink() {
   TelemetrySerial.addMemoryForWrite(transmitBuffer, sizeof(transmitBuffer));

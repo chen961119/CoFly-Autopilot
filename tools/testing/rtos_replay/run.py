@@ -70,7 +70,8 @@ subprocess.run([sd_files], check=True)
 calibration = work / "calibration.exe"
 subprocess.run([compiler, "-std=c++17", "-O2", "-ffast-math",
                 "-I", here / "stubs/panel", "-I", here / "stubs", "-I", src,
-                here / "calibration.cpp", src / "sensors/sensor_calibration.cpp", src / "hmi/human_interface.cpp",
+                "-I", root / "lib/Adafruit_GFX_Library",
+                here / "calibration.cpp", src / "sensors/sensor_calibration.cpp", *sorted((src / "hmi").glob("*.cpp")),
                 "-o", calibration], check=True)
 subprocess.run([calibration], check=True)
 

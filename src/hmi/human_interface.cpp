@@ -1,43 +1,27 @@
-#include "math/units.h"
 #include "config/aircraft_config.h"
 #include "config/serial_config.h"
 #include "hmi/human_interface.h"
+#include "hmi/status_menu.h"
 #include "tasks/shared_state.h"
 #include <Adafruit_SSD1306.h>
-#include "logger/logger.h"
 #include <Wire.h>
-#include "links/interaircraft_comm.h"
-#include "sensors/sensor_processing.h"
-#include "sensors/sensor_calibration.h"
-#include "system/flight_lock.h"
-#include "mixer/actuators/actuator_output.h"
-#include "parameters/parameter_service.h"
+#include <cstring>
 
 namespace {
-constexpr unsigned led1Pin = 33, led2Pin = 32; // 两灯均由低电平点亮。
-bool led2On = false; // 仅由 HMI 任务读写。
-const int DEBOUNCE_DELAY = 10;              // 消抖时间(ms)
-const unsigned long SHORT_PRESS_TIME = 50;  // 短按时间(ms)
-const unsigned long LONG_PRESS_TIME = 1000; // 长按时间(ms)
-struct Button {
-  bool raw = false, down = false, longPress = false;
-  uint32_t rawChanged = 0, pressedAt = 0;
-};
-Button modeButton, calibrationButton;
-struct {
-  bool visible = false;
-  const char *rejection = nullptr;
-  uint32_t lastRunningMs = 0;
-} calibrationNotice;
-bool displayReady = false, slicedRefresh = false;
-constexpr unsigned displayBytes = SCREEN_WIDTH * SCREEN_HEIGHT / 8;
-unsigned displayOffset = displayBytes;
-
-// OLED 显示器状态与初始化参数。
+constexpr unsigned led1Pin = 33, led2Pin = 32;
+bool led2On = false;
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire1, OLED_RESET);
 
-
-// 特殊图案
+// The installed panel faces the nose observer upside down. Reverse both axes
+// relative to the library's A1/C8 defaults, including direct framebuffer writes.
+FLASHMEM bool beginPanel() {
+  if (!display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS)) return false;
+  display.ssd1306_command(SSD1306_SEGREMAP);   // A0
+  display.ssd1306_command(SSD1306_COMSCANINC); // C0
+  return true;
+}
+#if !COFLY_BUILD_HIL
+bool displayReady = false;
 const unsigned char logo[] PROGMEM = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -82,16 +66,7 @@ const unsigned char logo[] PROGMEM = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-
-
-unsigned long lastdispTime = 0;
-unsigned int displayfreq = 10; // 显示屏帧率。
-
-void refreshDisplay() {
-  if (!displayReady) return;
-  if (slicedRefresh) displayOffset = 0;
-  else display.display();
-}
+#endif
 } // namespace
 
 void initializeFlightModeIndicators() {
@@ -110,327 +85,154 @@ void displayFlightModeIndicators(FlightMode mode) {
   led2On = manual;
 }
 
-// 初始化按键和 OLED。
-void initializeHumanInterface() {
-  pinMode(BoardPins::modeButton, INPUT_PULLUP);
-  pinMode(BoardPins::imuButton, INPUT_PULLUP);
-  displayReady = display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS);
+#if !COFLY_BUILD_HIL
+namespace {
+// Page windows are independent, so a single status change only sends its columns.
+constexpr int pages = SCREEN_HEIGHT / 8;
+struct Span {
+  uint8_t left, end;
+};
+Span dirty[pages];
+int page = pages;
+bool addressNeeded = true, synchronized = false;
+uint32_t retryAt = 0;
+Oled::View last{};
+
+void nextPage() {
+  while (page < pages && dirty[page].left == dirty[page].end) ++page;
+  addressNeeded = true;
+}
+
+void prepare(const Oled::View &v) {
+  // Scratch space is used only when visible content changed. No second heap buffer.
+  uint8_t before[SCREEN_BYTES];
+  auto *pixels = display.getBuffer();
+  if (synchronized) std::memcpy(before, pixels, sizeof(before));
+  Oled::draw(v, pixels);
+  for (int i = 0; i < pages; ++i) {
+    auto &part = dirty[i];
+    part = {0, SCREEN_WIDTH};
+    if (!synchronized) continue;
+    const int base = i * SCREEN_WIDTH;
+    while (part.left < part.end && before[base + part.left] == pixels[base + part.left]) ++part.left;
+    while (part.end > part.left && before[base + part.end - 1] == pixels[base + part.end - 1]) --part.end;
+  }
+  last = v;
+  page = 0;
+  nextPage();
+}
+
+bool sendChunk() {
+  auto &part = dirty[page];
+  if (addressNeeded) {
+    const uint8_t window[] = {
+        0,         SSD1306_PAGEADDR,     uint8_t(page), uint8_t(page), SSD1306_COLUMNADDR,
+        part.left, uint8_t(part.end - 1)};
+    Wire1.beginTransmission(SCREEN_ADDRESS);
+    Wire1.write(window, sizeof(window));
+    if (Wire1.endTransmission() != 0) return false;
+    addressNeeded = false;
+  }
+  const unsigned chunk = part.end - part.left > 16 ? 16 : part.end - part.left;
+  Wire1.beginTransmission(SCREEN_ADDRESS);
+  Wire1.write(static_cast<uint8_t>(0x40));
+  Wire1.write(display.getBuffer() + page * SCREEN_WIDTH + part.left, chunk);
+  if (Wire1.endTransmission() != 0) return false;
+  part.left += chunk;
+  if (part.left == part.end) {
+    ++page;
+    nextPage();
+  }
+  return true;
+}
+} // namespace
+
+FLASHMEM void initializeHumanInterface() {
+  pinMode(BoardPins::menuLeft, INPUT_PULLUP);
+  pinMode(BoardPins::menuRight, INPUT_PULLUP);
+  displayReady = beginPanel();
   if (!displayReady) {
     USBSerial.println(F("SSD1306 allocation failed"));
     return;
   }
   display.clearDisplay();
-  displaythumbsup();
-
+  // Keep the original 128x32 artwork. Each source row occupied two physical
+  // lines on this panel. beginPanel() already rotates the entire display.
+  constexpr int rowBytes = SCREEN_WIDTH / 8;
+  static_assert(sizeof(logo) * 2 == rowBytes * SCREEN_HEIGHT);
+  for (int y = 0; y < SCREEN_HEIGHT; ++y)
+    display.drawBitmap(0, y, logo + (y / 2) * rowBytes, SCREEN_WIDTH, 1, SSD1306_WHITE);
+  display.display();
 }
 
-// 按编译配置在 OLED 上显示本机 A～G 编号。
-void displayAircraftIdentity() {
-if ((aircraftId() == 1)) {
-  displayID("A");
-} else if ((aircraftId() == 2)) {
-  displayID("B");
-} else if ((aircraftId() == 3)) {
-  displayID("C");
-} else if ((aircraftId() == 4)) {
-  displayID("D");
-} else if ((aircraftId() == 5)) {
-  displayID("E");
-} else if ((aircraftId() == 6)) {
-  displayID("F");
-} else if ((aircraftId() == 7)) {
-  displayID("G");
-} else {
-  displayID("?");
-}
-  if (!imuCalibrationValid()) displayAttitude();
-}
-
-// 把传入的机体编号文字绘制到 OLED 指定位置并立即刷新。
-void displayID(const char *ss) {
+// Startup owns Wire1 until the HMI and Rotate tasks are running.
+FLASHMEM void displayAircraftIdentity() {
   if (!displayReady) return;
-  if (parameterRebootRequired()) { displayRebootRequired(); return; }
-  // display.clearDisplay();
-  display.setTextSize(2, 2);           // 使用双倍字体。
-  display.setTextColor(SSD1306_WHITE); // 白色文字。
-  display.setCursor(100, 12);          // 指定文本起点。
-  display.println(ss);                 // 直接用指针的形式。
-  refreshDisplay();
+  const auto initial = Oled::currentView(millis());
+  Oled::draw(initial, display.getBuffer());
+  display.display();
+  // The library does not report I2C errors. Verify a full transfer in HMI.
 }
 
-// 表头通过读回校验后才显示编号。右侧下方留给机号。
-static void drawLoggerStatus(LoggerStatus status) {
-  display.fillRect(100, 0, 28, 8, SSD1306_BLACK);
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE);
-  display.setCursor(100, 0);
-  switch (status) {
-    case LoggerStatus::NoCard:    display.print("MISS"); break;
-    case LoggerStatus::Checking:  display.print("CHK"); break;
-    case LoggerStatus::Paused:    display.print("PAUS"); break;
-    case LoggerStatus::Error:     display.print("ERR"); break;
-    case LoggerStatus::Recording: display.print(loggerFileNumber()); break;
-  }
-}
-
-void displayfilenum() {
+void servicePanel() {
   if (!displayReady) return;
-  if (parameterRebootRequired()) { displayRebootRequired(); return; }
-  drawLoggerStatus(loggerStatus());
-  refreshDisplay();
-}
-
-// 按显示频率刷新相对转角及姿态角；关闭显示时直接返回。
-void displayRebootRequired() {
-  if (!displayReady) return;
-  static bool shown = false;
-  if (shown) return;
-  display.clearDisplay();
-  display.setTextSize(2);
-  display.setTextColor(SSD1306_WHITE);
-  display.setCursor(28, 0);
-  display.print("REBOOT");
-  display.setCursor(16, 16);
-  display.print("REQUIRED");
-  refreshDisplay();
-  shown = true;
-}
-
-// 只覆盖左侧 16 列，保留右侧日志状态和机号。按键作业结束后再显示约 4 秒。
-static bool drawButtonCalibration() {
-  if (!calibrationNotice.visible) return false;
-  const auto state = sensorCalibrationSnapshot();
-  const auto now = millis();
-  const char *rejection = calibrationNotice.rejection;
-  const bool running = !rejection && state.fromButton && !strcmp(state.status, "RUNNING");
-  if (running) calibrationNotice.lastRunningMs = now;
-  if ((!rejection && !state.fromButton) || now - calibrationNotice.lastRunningMs >= 4000u) {
-    calibrationNotice.visible = false;
-    return false;
-  }
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE);
-  display.setCursor(0, 0);
-  if (rejection || !strcmp(state.status, "FAILED")) {
-    display.print(rejection ? "IMU CAL REJECTED" : "IMU CAL FAILED");
-    display.setCursor(0, 12);
-    display.print(rejection ? rejection : state.error);
-  } else if (running) {
-    display.print("IMU CAL ");
-    display.print(int(state.progress));
-    display.print('%');
-    display.setCursor(0, 12);
-    display.print("Keep flat/still");
-  } else {
-    display.print("IMU APPLIED");
-    display.setCursor(0, 12);
-    display.print(!strcmp(state.storage, "SAVED") ? "SAVED" : "SAVE PENDING");
-  }
-  return true;
-}
-
-void displayAttitude() {
-  if (!displayReady) return;
-  if (parameterRebootRequired()) { displayRebootRequired(); return; }
-  // Finish the current frame even when slow I2C transactions extend past 100 ms.
-  if (slicedRefresh && displayOffset < displayBytes) return;
-
-  static LoggerStatus lastStatus = LoggerStatus::NoCard;
-  const LoggerStatus status = loggerStatus();
-  if (!isFlightLocked()) {
-    // 解锁后仅在状态变化时刷新一次。
-    if (status != lastStatus) {
-      displayfilenum();
-      lastStatus = status;
-    }
-    return;
-  }
-  float invFreq = 1.0 / displayfreq * 1000000.0;
-  unsigned long checker = micros();
-
-  if (checker - lastdispTime < invFreq)
-    return;
-  lastdispTime = checker;
-
-  drawLoggerStatus(status);
-  lastStatus = status;
-  display.fillRect(0, 0, 96, 32, SSD1306_BLACK);
-  if (drawButtonCalibration()) {
-    refreshDisplay();
-    return;
-  }
-  if (!aircraftConfigurationValid()) {
-    display.setTextSize(1);
-    display.setTextColor(SSD1306_WHITE);
-    display.setCursor(0, 0);
-    display.print("SET ID / COUNT");
-    display.setCursor(0, 8);
-    display.print("USB CONFIG");
-    refreshDisplay();
-    return;
-  }
-  if (!imuCalibrationValid()) {
-    display.setTextSize(1);
-    display.setTextColor(SSD1306_WHITE);
-    display.setCursor(0, 0);
-    display.print("IMU CAL");
-    display.setCursor(0, 8);
-    display.print("REQUIRED");
-    display.setCursor(0, 16);
-    display.print("Keep flat/still");
-    refreshDisplay();
-    return;
-  }
-
-  float attitude[3], relative;
-  bool angleOk;
-  {
-    SharedStateGuard guard;
-    memcpy(attitude, att, sizeof(attitude));
-    relative = relativeAngle_ready;
-    angleOk = rotateSensorValid();
-  }
-  // 第一行：MT6701 减去零点后的相对角。
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE); // 白色文字。
-  display.fillRect(30, 0, 50, 8, SSD1306_BLACK);
-  display.setCursor(0, 0);
-  display.print("Relat: ");
-  if (angleOk) {
-    display.print(Units::toDegrees(relative), 1);
-    display.print((char)247); // 度符号°
-  } else {
-    display.print("--");
-  }
-
-  // 第二行：滚转角
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE); // 白色文字。
-  display.fillRect(30, 8, 50, 8, SSD1306_BLACK);
-  display.setCursor(0, 8);
-  display.print("Roll: ");
-  display.print(Units::toDegrees(attitude[0]), 1);
-  display.print((char)247); // 度符号°
-
-  // 第三行：俯仰角
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE); // 白色文字。
-  display.fillRect(30, 16, 50, 8, SSD1306_BLACK);
-  display.setCursor(0, 16);
-  display.print("Pitch:");
-  display.print(Units::toDegrees(attitude[1]), 1);
-  display.print((char)247);
-
-  // 第四行：偏航角速度
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE); // 白色文字。
-  display.fillRect(30, 24, 50, 8, SSD1306_BLACK);
-  display.setCursor(0, 24);
-  display.print("Yaw:  ");
-  display.print(Units::toDegrees(attitude[2]), 1);
-  display.print((char)247);
-
-  // 图形化指示（简易人工地平仪）
-  // drawArtificialHorizon(roll, pitch);
-
-  refreshDisplay();
-}
-
-// 显示启动位图，等待 1 秒后清空 OLED 缓冲区。
-void displaythumbsup() {
-  if (!displayReady) return;
-  if (parameterRebootRequired()) { displayRebootRequired(); return; }
-  display.drawBitmap(0,       // 居中X位置
-                     0,       // 居中Y位置
-                     logo,    // 位图数据
-                     128, 32, // 宽度和高度
-                     WHITE    // 颜色
-  );
-
-  // 显示绘制的内容
-  refreshDisplay();
-
-  // delay(1000);
-  display.clearDisplay();
-}
-
-// The MT6701 and OLED are both on Wire1. Send at most 16 data bytes between
-// sensor polls. A new frame starts with an explicit SSD1306 address window.
-void serviceDisplayTransfer() {
-  slicedRefresh = true;
-  if (!displayReady || displayOffset >= displayBytes) return;
-  Wire1.setClock(400000);
-  if (displayOffset == 0) {
-    const uint8_t window[] = {0, SSD1306_PAGEADDR, 0, SCREEN_HEIGHT / 8 - 1,
-                              SSD1306_COLUMNADDR, 0, SCREEN_WIDTH - 1};
-    Wire1.beginTransmission(SCREEN_ADDRESS);
-    Wire1.write(window, sizeof(window));
-    if (Wire1.endTransmission() != 0) displayOffset = displayBytes;
-  }
-  if (displayOffset < displayBytes) {
-    constexpr unsigned chunk = 16;
-    Wire1.beginTransmission(SCREEN_ADDRESS);
-    Wire1.write(static_cast<uint8_t>(0x40));
-    Wire1.write(display.getBuffer() + displayOffset, chunk);
-    displayOffset = Wire1.endTransmission() == 0 ? displayOffset + chunk : displayBytes;
-  }
-  Wire1.setClock(100000);
-}
-
-namespace {
-void pollButton(Button &button, unsigned pin, bool isModeButton) {
   const uint32_t now = millis();
-  const bool raw = digitalRead(pin) == LOW;
-  if (button.raw != raw) {
-    button.raw = raw;
-    button.rawChanged = now;
+  const auto key = Oled::pollKeys(now);
+  if (key != Oled::Key::None) Oled::navigate(key, now, synchronized && page == pages ? &last : nullptr);
+  if (page == pages) {
+    const bool retry = !synchronized && int32_t(now - retryAt) >= 0;
+    if (!Oled::updateDue(now) && !retry) return;
+    const auto visible = Oled::currentView(now);
+    if (!synchronized && !retry) return;
+    if (synchronized && std::memcmp(&visible, &last, sizeof(last)) == 0) return;
+    prepare(visible);
+    if (page == pages) return;
   }
-  if (button.down != raw && now - button.rawChanged >= DEBOUNCE_DELAY) {
-    button.down = raw;
-    if (raw) {
-      const char *message = isModeButton ? "按键按下\n" : "按键2按下\n";
-      queueUsbDiagnosticOutput(message, strlen(message));
-      button.pressedAt = button.rawChanged;
-      button.longPress = false;
-    } else {
-      const char *message = isModeButton ? "按键释放\n" : "按键2释放\n";
-      queueUsbDiagnosticOutput(message, strlen(message));
-      if (isModeButton && !button.longPress && button.rawChanged - button.pressedAt >= SHORT_PRESS_TIME)
-        startSensorCalibration("ROTATE");
-    }
+  // Do not acquire the sensor bus on an idle tick. Never redraw mid-transfer.
+  bool success;
+  {
+    Wire1Lock lock;
+    Wire1.setClock(400000);
+    success = sendChunk();
+    Wire1.setClock(100000);
   }
-  if (button.down && raw && !button.longPress && now - button.pressedAt >= LONG_PRESS_TIME) {
-    button.longPress = true;
-    if (isModeButton) {
-      constexpr char message[] = "长按一次\n";
-      queueUsbDiagnosticOutput(message, sizeof(message) - 1);
-      setFlightLocked(!isFlightLocked());
-    } else {
-      calibrationNotice = {true, requestButtonImuCalibration(), now};
-    }
-  }
+  if (!success) {
+    Oled::cancelConfirmation();
+    synchronized = false;
+    page = pages;
+    retryAt = now + 250;
+  } else if (page == pages)
+    synchronized = true;
 }
-}
-
-void ProcessButtonState() {
-  pollButton(modeButton, BoardPins::modeButton, true);
-  pollButton(calibrationButton, BoardPins::imuButton, false);
-}
+#endif
 
 #if COFLY_BUILD_HIL
-namespace { bool hilOledReady = false; }
+namespace {
+bool hilOledReady = false;
+}
 FLASHMEM void initializeHilIdentityDisplay() {
-  hilOledReady = display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS);
+  hilOledReady = beginPanel();
   if (!hilOledReady) USBSerial.println("[HIL] OLED unavailable; USB diagnostics remain available.");
 }
 FLASHMEM void displayHilIdentity(bool running, bool rebootRequired) {
   if (!hilOledReady) return;
-  display.clearDisplay(); display.setTextSize(1); display.setTextColor(SSD1306_WHITE);
-  display.setCursor(0,0); display.print("HIL-"); display.print(aircraftCount()); display.println(" LOCKSTEP");
-  display.print(aircraftName()); display.print(" ID:"); display.println(aircraftId());
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0, 4);
+  display.print("HIL-");
+  display.print(aircraftCount());
+  display.println(" LOCKSTEP");
+  display.setCursor(0, 20);
+  display.print(aircraftName());
+  display.print(" ID:");
+  display.println(aircraftId());
   // 物理输出始终禁用；运行时虚拟锁定由PC控制，固定画面不冒充动态状态。
+  display.setCursor(0, 36);
   display.println(running ? "PHYS:LOCK V:PC" : "PHYS:LOCK V:LOCK");
-  display.println(rebootRequired ? "REBOOT REQUIRED" : (running ? "RUN / SCREEN FROZEN" : "CONFIG / IDLE"));
+  display.setCursor(0, 52);
+  display.println(rebootRequired ? "REBOOT REQUIRED"
+                                 : (running ? "RUN / SCREEN FROZEN" : "CONFIG / IDLE"));
   display.display();
 }
 #endif

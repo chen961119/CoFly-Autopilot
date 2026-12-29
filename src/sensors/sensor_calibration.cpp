@@ -84,8 +84,7 @@ const char *startSensorCalibration(const char *sensor) {
 }
 
 const char *requestButtonImuCalibration() {
-  SharedStateGuard guard;
-  setFlightLocked(true);
+  // A menu request must never change the lock state as a side effect.
   const char *error = beginJob(Job::Imu, true);
   const char *notice = error ? "IMU calibration rejected\n" :
                                "IMU calibration started; keep level and still\n";

@@ -579,15 +579,18 @@ static void checkRadioAndImuTriggers() {
   radio_channel1_normalized = .8f;
   radio_channel3_normalized = 0;
   assert(!pollRadioInput() && !latchRadioInput() && !radioInputValid());
+  assert(radioInputStatus() == RadioInputStatus::Missing);
   updateFlightModeManager(false);
   assert(!processManual());
   radioFrame(1811, 1811, 8);
   assert(!radioInputValid() && radio_channel1_raw == 0 && radio_channel3_raw == 0);
+  assert(radioInputStatus() == RadioInputStatus::Failsafe);
   assert(radio_channel1_normalized == .8f && radio_channel3_normalized == 0);
   // A complete packet that was already stale when consumed cannot seed the filter.
   append(SbusSerial, sbusPacket(1811, 1811, 0));
   nowUs += 250001;
   assert(pollRadioInput() && !latchRadioInput() && !radioInputValid());
+  assert(radioInputStatus() == RadioInputStatus::Timeout);
   updateFlightModeManager(false);
   assert(!processManual());
   ControlParameters::flight_mode = 1;
@@ -607,6 +610,7 @@ static void checkRadioAndImuTriggers() {
          radio_channel3_raw == neutral && radio_channel4_raw == neutral);
   ControlSample old, next;
   assert(radioInputValid() && !mixLatestControls(old));
+  assert(radioInputStatus() == RadioInputStatus::Valid);
   assert(publishImuWork(41, nowUs) == ControlWork::Manual && processManual() && !processManual());
   assert(mixLatestControls(old) && old.sequence == 1);
   nowUs += 2000;

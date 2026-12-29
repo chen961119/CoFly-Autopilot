@@ -75,6 +75,13 @@ struct LinkReceiveTimes {
   uint32_t leftMs, rightMs, parentMs;
 };
 LinkReceiveTimes lastLinkReceiveTimes();
+// Display diagnostics only. Count distinct fresh peers, not aggregate frame traffic.
+struct CanDisplayStatus {
+  uint8_t fresh;
+  uint32_t commandAgeMs; // UINT32_MAX until a valid command addressed to this board
+  bool invalid = false;  // Relevant frames arrived but failed validation.
+};
+CanDisplayStatus canDisplayStatus();
 struct LinkFrameCounts {
   uint32_t leftRx, rightRx, parentRx;
   uint32_t stateTx, leftTx, rightTx;

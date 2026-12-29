@@ -1,5 +1,5 @@
 #pragma once
 
-// 上电锁定。A 机由显示键控制；从机可由上级命令同步锁定状态。
+// 各机独立上电锁定。本机菜单确认后才请求切换。
 bool isFlightLocked();
 void setFlightLocked(bool locked);

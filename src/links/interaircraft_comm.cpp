@@ -6,6 +6,7 @@
 #include "hil/hil_can_phase.h"
 #endif
 #include "telemetry/diagnostic_frame.h"
+#include "tasks/shared_state.h"
 #include <cstring>
 
 float att_B[3], att_C[3], att_D[3], att_E[3], att_F[3], att_G[3];
@@ -26,6 +27,10 @@ struct Session {
   uint32_t syncSequence = 0, syncSubmittedUs = 0;
   bool active = false, retry = false;
   LinkFrameCounts counters{};
+  uint32_t peerMs[CanFdDriver::txCount]{}, commandMs = 0;
+  uint32_t rejectedMs = 0;
+  uint8_t seen = 0;
+  bool hasCommand = false, hasRejected = false;
   LinkLogTimes timestamps{};
 } bus;
 
@@ -83,6 +88,18 @@ int32_t &commandLinkDebugSetting() { return commandLinkDebug; }
 int32_t &sensorLinkDebugSetting() { return sensorLinkDebug; }
 LinkLogTimes lastLinkLogTimes() { return bus.timestamps; }
 
+CanDisplayStatus canDisplayStatus() {
+  // Links is the sole writer. HMI runs at a lower priority on the same core.
+  SharedStateGuard guard;
+  const uint32_t now = interaircraftClockMs();
+  CanDisplayStatus status{0, bus.hasCommand ? now - bus.commandMs : UINT32_MAX,
+                          bus.hasRejected && now - bus.rejectedMs <= AircraftSensorLink::FRESH_INTERVAL_MS};
+  for (unsigned i = 0; i < childCount; ++i)
+    if ((bus.seen & (1u << i)) && now - bus.peerMs[i] <= AircraftSensorLink::FRESH_INTERVAL_MS)
+      ++status.fresh;
+  return status;
+}
+
 bool AircraftCommandLink::setCommandLink(unsigned slot, const SlaveCommand &command, Frame &frame) {
   if (slot >= childCount || !validCommand(command)) return false;
   const auto &u = command.masterContribution;
@@ -138,6 +155,8 @@ namespace {
 bool acceptCommand(LinkReception &rx, const Frame &frame) {
   if (!AircraftCommandLink::getCommandLink(frame, rx.parent)) return false;
   rx.parentMs = interaircraftClockMs();
+  bus.commandMs = rx.parentMs;
+  bus.hasCommand = true;
   ++bus.counters.parentRx;
   (aircraftIsLeft() ? bus.timestamps.right : bus.timestamps.left).localReceiveUs = interaircraftClockUs();
   if (commandLinkDebugSetting() && rx.parentMs - bus.commandDebugMs >= 100) {
@@ -157,6 +176,8 @@ uint8_t acceptState(LinkReception &rx, unsigned slot, const Frame &frame) {
   const unsigned side = slot % 2;
   ++(side ? bus.counters.rightRx : bus.counters.leftRx);
   const uint32_t now = interaircraftClockMs();
+  bus.peerMs[slot] = now;
+  bus.seen |= 1u << slot;
   // 地面站的左右状态时标仍对应紧邻下游。外侧更新不刷新 B/C 的有效时间。
   const bool adjacent = aircraftId() == 1 ? slot < 2 : slot == unsigned(aircraftId());
   if (adjacent) {
@@ -215,6 +236,11 @@ uint8_t receive(LinkReception &rx, uint8_t work) {
         updated |= side;
         accepted = side != 0;
       }
+    }
+    // Invalid traffic is diagnostic only. Never refresh the valid sample or its timestamp.
+    if (!accepted && frame.id == filters[mb] && (mb == 0 || aircraftId() == 1)) {
+      bus.hasRejected = true;
+      bus.rejectedMs = interaircraftClockMs();
     }
 #if COFLY_BUILD_HIL
     Hil::recordCanFrame(false, mb ? mb - 1 : aircraftId() - 2, frame, accepted);

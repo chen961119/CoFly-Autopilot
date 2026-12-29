@@ -44,7 +44,7 @@ AirSensor → Airspeed → 更新 Mixer 可用的基础油门
 | [Mixer](tasks/mixer_task.cpp#L16) | `FlightTasks::mixer()` | 控制结果或锁定请求 | 混控、映射、写执行器，按需下发指令 | [mix_controls.cpp](mixer/mix_controls.cpp) |
 | [Rotate](tasks/rotate_task.cpp#L8) | `FlightTasks::rotate()` | 每 2 ms | 采集转角、处理归零 | [sensor_processing.cpp](sensors/sensor_processing.cpp) |
 | [GPS](tasks/gps_task.cpp) | `FlightTasks::gps()` | 串口接收或配置、断流时限 | 识别 M8N、解析 NAV-PVT、检查质量和滤波 | [驱动](gps/gps.cpp)、[滤波](gps/gps_filter.cpp) |
-| [HMI](tasks/hmi_task.cpp#L10) | `FlightTasks::hmi()` | 每 2 ms | 处理按键、模式灯和 OLED 分段传输 | [human_interface.cpp](hmi/human_interface.cpp) |
+| [HMI](tasks/hmi_task.cpp#L10) | `FlightTasks::hmi()` | 每 2 ms | 双键菜单、模式灯和 OLED 按需传输 | [按键与菜单](hmi/status_menu.cpp)、[显示值](hmi/status_page.cpp)、[绘制](hmi/oled_view.cpp)、[分段传输](hmi/human_interface.cpp) |
 | [Telemetry](tasks/telemetry_task.cpp#L9) | `FlightTasks::telemetry()` | 收发事件或发送时限 | 处理 USB、X6 通讯与诊断输出 | [telemetry.cpp](telemetry/telemetry.cpp) |
 | [Parameters](tasks/parameters_task.cpp#L9) | `FlightTasks::parameters()` | 收到请求 | 处理内存参数、标定提交与遥控调参 | [parameter_service.cpp](parameters/parameter_service.cpp) |
 | [Logger](tasks/logger_task.cpp#L16) | `FlightTasks::logger()` | 每 20 ms | 采集快照，按需将样本送入日志队列 | [flight_service_sample.cpp](logger/flight_service_sample.cpp) |

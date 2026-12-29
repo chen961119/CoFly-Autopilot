@@ -91,10 +91,14 @@ int main() {
   Serial7.freeBytes = 128;
   const auto search = service(10);
   expectTx({0xb5, 0x62, 0x06, 0x00, 0, 0, 0x06, 0x18});
-  assert(!Gps::read().online && diagnostics().baud == 38400);
-  service(search);
-  expectTx(ubx(6, 0, {}));
-  assert(diagnostics().baud == 115200);
+  assert(!Gps::read().online && diagnostics().baud == 9600);
+  // A preconfigured module can be at any supported rate. A full pass must
+  // return to the M8N factory baud before this simulated receiver responds.
+  for (unsigned baud : {38400u, 115200u, 57600u, 19200u, 230400u, 460800u, 921600u, 9600u}) {
+    service(search);
+    expectTx(ubx(6, 0, {}));
+    assert(diagnostics().baud == baud && !diagnostics().configured);
+  }
   const char nmea[] = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n";
   Bytes sentence(nmea, nmea + sizeof(nmea) - 1);
   auto bad = sentence;
@@ -110,7 +114,7 @@ int main() {
   }
   Bytes port(20);
   port[0] = 1;
-  word(port, 4, 0x08d0); word(port, 8, 115200);
+  word(port, 4, 0x08d0); word(port, 8, 9600);
   port[12] = 3; port[14] = 1;
   const auto retry = service(1);
   expectTx(ubx(6, 0, port));

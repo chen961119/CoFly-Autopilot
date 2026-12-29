@@ -4,19 +4,14 @@
 
 // OLED 屏幕参数和人机接口函数；按键与显示状态均由实现文件维护。
 constexpr int SCREEN_WIDTH = 128;
-constexpr int SCREEN_HEIGHT = 32;
+constexpr int SCREEN_HEIGHT = 64;
+constexpr int SCREEN_BYTES = SCREEN_WIDTH * (SCREEN_HEIGHT / 8);
 constexpr int OLED_RESET = -1;
 constexpr int SCREEN_ADDRESS = 0x3C;
 
 void initializeHumanInterface();
 void displayAircraftIdentity();
-void ProcessButtonState();
-void serviceDisplayTransfer();
-void displaythumbsup();
-void displayID(const char *ss);
-void displayfilenum();
-void displayAttitude();
-void displayRebootRequired();
+void servicePanel();
 // 模式灯 GPIO 仅由 HMI 任务初始化和更新。
 void initializeFlightModeIndicators();
 void displayFlightModeIndicators(FlightMode mode);

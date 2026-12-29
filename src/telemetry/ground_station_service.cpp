@@ -177,7 +177,8 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
 #if COFLY_BUILD_HIL
     const char *stream = "";
 #elif USE_GPS_M8N
-    const char *stream = "\tstream=1\tgps=M8N";
+    // 保留旧地面站使用的接收机系列。模块型号表示板级配置，在线状态由 TIMES 报告。
+    const char *stream = "\tstream=1\tgps=M8N\tgps_module=CUAV_NEO_V2";
 #else
     const char *stream = "\tstream=1";
 #endif

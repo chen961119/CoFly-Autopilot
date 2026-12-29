@@ -16,4 +16,5 @@ inline void digitalWrite(int pin, int value) {
 inline int digitalRead(int pin) { return levels[pin]; }
 inline void delay(unsigned ms) { nowUs += ms * 1000; }
 #define PROGMEM
+#define FLASHMEM
 #define F(text) text

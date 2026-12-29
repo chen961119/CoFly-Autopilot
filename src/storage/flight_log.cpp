@@ -17,6 +17,7 @@ namespace
   bool sdReady = false;
   std::atomic<LoggerStatus> status{LoggerStatus::NoCard};
   unsigned int fileNumber = 0;
+  uint32_t cardMiB = 0;
   unsigned long fileCycle = 0;
   String dataString = "";
   bool headerWritten = false;
@@ -130,6 +131,7 @@ void initializeLogger()
   }
   else
   {
+    cardMiB = uint32_t(SD.totalSize() >> 20);
     USBSerial.println("card initialized.");
   }
   if (!findNextFileNumber()) {
@@ -174,6 +176,7 @@ void flushLogger()
 }
 
 unsigned int loggerFileNumber() { return fileNumber; }
+uint32_t loggerCardMiB() { return cardMiB; }
 uint16_t failedLogNumber() {
   return status.load() == LoggerStatus::Error && filename_sd[0] ? fileNumber : 0;
 }

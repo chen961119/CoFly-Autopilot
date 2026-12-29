@@ -14,6 +14,7 @@ constexpr unsigned long TELEMETRY_BAUD = 115200;
 namespace BoardPins {
 constexpr unsigned imuButton = 41, modeButton = 36;    // 新板 HAPS50-CAN，D31 接 CAN TX
 // constexpr unsigned imuButton = 31, modeButton = 36; // 旧板 HAPS50-3imuindi
+constexpr unsigned menuLeft = imuButton, menuRight = modeButton; // SW1 选择/返回，SW3 确认
 }
 
 

@@ -17,7 +17,7 @@
 
 #define USE_SBUS_RX
 
-// 实飞 M8N 串口定位。只记录和显示，不使用磁力计，不参与姿态或控制。
+// CUAV NEO V2 标准版，5GTR7 四线连接。只记录和显示 M8N，不启用 IST8310。
 #ifndef USE_GPS_M8N
 #define USE_GPS_M8N 1
 #endif

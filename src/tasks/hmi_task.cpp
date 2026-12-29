@@ -8,7 +8,7 @@
 
 // 模式灯、按键不占用显示总线。
 void FlightTasks::hmi(const ControlSample &mixedInput) {
-  ProcessButtonState();
+  servicePanel();
   if (aircraftConfigurationValid()) {
     FlightMode mode;
     {
@@ -17,10 +17,5 @@ void FlightTasks::hmi(const ControlSample &mixedInput) {
     }
     displayFlightModeIndicators(mode);
   }
-  {
-    Wire1Lock lock;
-    serviceDisplayTransfer();
-  }
-  displayAttitude();
 }
 #endif

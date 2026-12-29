@@ -9,6 +9,7 @@ bool loggerSdReady();
 LoggerStatus loggerStatus();
 void flushLogger();
 unsigned int loggerFileNumber();
+uint32_t loggerCardMiB(); // Cached at mount, no card I/O in HMI.
 // Nonzero only after an unrecoverable failure of this boot's log.
 uint16_t failedLogNumber();
 uint32_t droppedFlightLogSamples();
