@@ -2,10 +2,16 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "config/hil_config.h"
+#include "config/flight_config.h"
 
 #if !COFLY_BUILD_HIL
 namespace FrameRx {
-enum class Source : uint8_t { Radio, X6, Usb, Can };
+// Usb 之前的每个端口都有独立 UART DMA 环。
+enum class Source : uint8_t { Radio, X6,
+#if USE_GPS_M8N
+  Gps,
+#endif
+  Usb, Can };
 constexpr unsigned SbusSize = 25;
 
 void enableNotifications();

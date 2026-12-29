@@ -471,6 +471,7 @@ int main() {
     if (t == 750) inject(Serial8, request(X6::Ping, 3));
     if (t == 1250) inject(Serial8, request(X6::Ping, 4, 1));
     if (t == 1550) inject(Serial, "GCS DATA 31\n");
+    if (t == 2500) inject(Serial, "GCS TIMES 33\n");
     if (t == 14100) inject(Serial8, request(X6::Set, 5, 2));
     if (t == 14500) inject(Serial8, request(X6::Repeat, 77));
     if (t == 14600) inject(Serial8, request(X6::Config, 6));
@@ -481,6 +482,7 @@ int main() {
     if (t == 15300) inject(Serial8, expired.substr(0, 6));
     if (t == 17500) inject(Serial8, expired.substr(6));
     if (t == 17900) inject(Serial8, request(X6::Caps, 8));
+    if (t == 18400) inject(Serial8, request(X6::Times, 9));
     // Drain at the configured 8N1 baud and force a stall longer than a stream period.
     auto drained = [](uint64_t ms) { return ms * TELEMETRY_BAUD / 10000; };
     if (t >= 16000 && t < 17700) Serial8.freeBytes = 0;
@@ -506,6 +508,9 @@ int main() {
   assert(usb.find("@COFLY\t30\tCAPS") != std::string::npos);
   assert(usb.find("@COFLY\t32\tSD_KEEP\n") != std::string::npos);
   assert(usb.find("@COFLY\t31\tDATA") != std::string::npos);
+#if USE_GPS_M8N
+  assert(usb.find("@COFLY\t33\tTIMES") != std::string::npos && usb.find("gps_online=0") != std::string::npos);
+#endif
   assert(usb.find("@COFLY\t2\tVALUE") == std::string::npos);
   auto end = Serial8.tx.size();
   while (end && Serial8.tx[end-1] != 0) --end;

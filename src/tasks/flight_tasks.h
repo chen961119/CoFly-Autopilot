@@ -20,6 +20,7 @@ bool airspeed(const AirspeedSample &sample);
 void mixer(ControlSample &mixedInput, uint32_t &lastRevision, bool mix, bool lockRequested);
 void links(AircraftPeerState &peers);
 void radio();
+uint32_t gps();
 void flightModeManager();
 void parameters();
 uint32_t telemetry(uint32_t &debugDue);

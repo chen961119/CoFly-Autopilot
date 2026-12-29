@@ -70,6 +70,9 @@ void captureFlightServices(FlightServiceSample &s, const ControlSample *mixed) {
   s.rightFresh = isSensorDataFresh(false);
   s.airspeedStatus = airspeedDiagnostics();
   s.linkTimes = lastLinkLogTimes();
+#if USE_GPS_M8N && !COFLY_BUILD_HIL
+  s.gps = Gps::read();
+#endif
   const int raw[] = {radio_channel1_raw, radio_channel2_raw, radio_channel3_raw, radio_channel4_raw,
                      radio_channel5_raw, radio_channel6_raw, radio_channel7_raw, radio_channel8_raw};
   const float normalized[] = {radio_channel1_normalized, radio_channel2_normalized, radio_channel3_normalized, radio_channel4_normalized,

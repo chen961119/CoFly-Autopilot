@@ -7,6 +7,7 @@
 #define SbusSerial Serial1    // 5GTR1，RX1 = D0
 // #define SbusSerial Serial2 // 原 H1 第 6 路信号，RX2 = D7
 #define TelemetrySerial Serial8
+#define GpsSerial Serial7     // 5GTR7，RX7 = D28，TX7 = D29
 // X6 / LR900 透明串口，8N1，无硬件流控。高速双工、自动频点时单向约 2100 B/s。
 constexpr unsigned long TELEMETRY_BAUD = 115200;
 

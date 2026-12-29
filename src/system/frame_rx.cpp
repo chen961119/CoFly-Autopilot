@@ -5,6 +5,7 @@
 #include "config/serial_config.h"
 #include "config/flight_config.h"
 #include "tasks/shared_state.h"
+#include "gps/gps.h"
 #include <atomic>
 #include <cstring>
 
@@ -33,7 +34,7 @@ struct Inbox {
 };
 static_assert(std::atomic<uint32_t>::is_always_lock_free, "ISR counters must be lock free");
 std::atomic<bool> enabled{false};
-// Single-core: the two UART interrupt sources use the same, RTOS-safe priority.
+// Single-core: the UART interrupt sources use the same, RTOS-safe priority.
 // USB can run above the RTOS ceiling and never accesses these two variables.
 volatile unsigned controlDepth = 0, deferred = 0;
 std::atomic<uint32_t> usbEpoch{0};
@@ -146,6 +147,9 @@ ControlWindow::~ControlWindow() {
   if (ready & (1u << unsigned(Source::Radio))) notifyAfterControl(Source::Radio);
   if (ready & (1u << unsigned(Source::Can))) notifyAfterControl(Source::Can);
   if (ready & (1u << unsigned(Source::X6))) notifyAfterControl(Source::X6);
+#if USE_GPS_M8N
+  if (ready & (1u << unsigned(Source::Gps))) notifyAfterControl(Source::Gps);
+#endif
 }
 
 void receivedFromISR(Source source) {
@@ -161,6 +165,12 @@ void receivedFromISR(Source source) {
 // telemetry command. DMA progress alone must not cut a line in half.
 unsigned consume(Source source, const uint8_t *bytes, unsigned size, uint32_t us, uint32_t ms,
                  bool idle, bool damaged) {
+#if USE_GPS_M8N
+  if (source == Source::Gps) {
+    Gps::receive(bytes, size, ms, damaged);
+    return size;
+  }
+#endif
   if (source == Source::Radio) {
     // The 64-byte progress threshold never splits a normal 25-byte SBUS burst.
     // A truncated burst cannot borrow the start of the next one.

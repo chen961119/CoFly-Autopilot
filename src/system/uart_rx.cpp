@@ -1,6 +1,7 @@
 #include "system/uart_rx.h"
 #if !COFLY_BUILD_HIL
 #include "config/serial_config.h"
+#include "gps/gps.h"
 #include "tasks/shared_state.h"
 #include <atomic>
 #include <cstring>
@@ -126,6 +127,13 @@ bool start(IMXRT_LPUART_t &uart, IRQ_NUMBER_t irq, uint8_t request) {
 bool begin(bool master) {
   static_assert(&TelemetrySerial == &Serial8);
   if (!start<Source::X6>(IMXRT_LPUART5, IRQ_LPUART5, DMAMUX_SOURCE_LPUART5_RX)) return false;
+#if USE_GPS_M8N
+  static_assert(&GpsSerial == &Serial7);
+  static uint8_t gpsTx[64]; // CFG-NAV5 一帧 44 B，超过默认串口可用的 39 B。
+  GpsSerial.begin(Gps::initialBaud);
+  GpsSerial.addMemoryForWrite(gpsTx, sizeof(gpsTx));
+  if (!start<Source::Gps>(IMXRT_LPUART7, IRQ_LPUART7, DMAMUX_SOURCE_LPUART7_RX)) return false;
+#endif
 #if defined(USE_SBUS_RX)
   static_assert(&SbusSerial == &Serial1 || &SbusSerial == &Serial2,
                 "Select Serial1 (5GTR1) or Serial2 (H1) for SBUS in serial_config.h");
@@ -139,6 +147,26 @@ bool begin(bool master) {
   return true;
 }
 
+#if USE_GPS_M8N
+// 只改 UART7 分频，保留 DMA、IRQ 和环形缓冲区。与 Teensy 4.x 内核相同的 24 MHz 时钟。
+void setGpsBaud(uint32_t baud) {
+  const uint32_t osr = baud <= 38400 ? 25u : 13u;
+  const uint32_t divisor = (24000000u + baud * osr / 2) / (baud * osr);
+  auto &rx = receivers[unsigned(Source::Gps)];
+  auto &uart = *rx.uart;
+  SharedStateGuard guard;
+  const uint32_t control = uart.CTRL;
+  uart.CTRL = control & ~(LPUART_CTRL_RE | LPUART_CTRL_TE);
+  uart.BAUD = LPUART_BAUD_RDMAE | LPUART_BAUD_OSR(osr - 1) | LPUART_BAUD_SBR(divisor);
+  uart.FIFO |= LPUART_FIFO_RXFLUSH;
+  uart.STAT = errorsMask | LPUART_STAT_IDLE;
+  rx.tail = rx.head;
+  rx.written = rx.liveEnd();
+  rx.open = rx.damaged = rx.discontinuity = false;
+  uart.CTRL = control;
+}
+#endif
+
 void pendUsbWake() {
   usbWake.store(true, std::memory_order_release);
   NVIC_SET_PENDING(IRQ_LPUART5);
@@ -147,6 +175,9 @@ void pendUsbWake() {
 extern "C" void coflyUartDmaIrq(void *serial) {
   Source source;
   if (serial == &TelemetrySerial) source = Source::X6;
+#if USE_GPS_M8N
+  else if (serial == &GpsSerial) source = Source::Gps;
+#endif
   else if (serial == &SbusSerial) source = Source::Radio;
   else return;
   auto &rx = receivers[unsigned(source)];
@@ -162,6 +193,9 @@ extern "C" void coflyUartDmaIrq(void *serial) {
     FrameRx::receivedFromISR(Source::X6);
 }
 #else
+#if USE_GPS_M8N
+void setGpsBaud(uint32_t baud) { GpsSerial.begin(baud); }
+#endif
 void inject(Source source, const uint8_t *data, unsigned count, bool idle, bool error) {
   auto &rx = receivers[unsigned(source)];
   for (unsigned i = 0; i < count; ++i) {

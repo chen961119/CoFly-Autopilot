@@ -16,3 +16,8 @@
 #endif
 
 #define USE_SBUS_RX
+
+// 实飞 M8N 串口定位。只记录和显示，不使用磁力计，不参与姿态或控制。
+#ifndef USE_GPS_M8N
+#define USE_GPS_M8N 1
+#endif

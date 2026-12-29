@@ -97,6 +97,7 @@ SW1（BTN4）用于 IMU 标定。HAPS50-CAN 接 U20 第 16 脚 D41，D31 留给 
 | `USBSerial` | `Serial` | 地面站、参数与调试 |
 | 机间通信 | CAN3（D31 TX、D30 RX） | HAPS50-CAN 底板 U17、U18，共用 CAN FD 总线 |
 | `SbusSerial` | `Serial1`（默认）或 `Serial2` | 主机 SBUS，5GTR1 / D0 或原 H1 第 6 路 / D7 |
+| `GpsSerial` | `Serial7` | [M8N 卫星定位](../src/gps/README.md)，5GTR7，TX=D29、RX=D28，自动识别波特率，8N1 |
 | `TelemetrySerial` | `Serial8` | 3DR X6 双向地面站，115200 / 8N1，无流控（TX=35、RX=34） |
 
 同一编队按[机间接口](../src/links/README.md)连接 CAN 总线，单机不启动 CAN。6 号口现用于空速计 Wire2，不得同时启用 Serial6。

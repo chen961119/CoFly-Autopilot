@@ -50,7 +50,12 @@ with tempfile.TemporaryDirectory(dir=work) as include:
                         "-o", exe], check=True)
         subprocess.run([exe], check=True)
 
-rx_sources = ["-DCOFLY_RX_REPLAY", src / "system/frame_rx.cpp", src / "system/uart_rx.cpp"]
+rx_sources = ["-DCOFLY_RX_REPLAY", src / "system/frame_rx.cpp", src / "system/uart_rx.cpp",
+              *sorted((src / "gps").glob("*.cpp"))]
+gps = work / "gps.exe"
+subprocess.run([compiler, "-std=c++17", "-O2", "-ffast-math", "-I", here / "stubs", "-I", src,
+                here / "gps.cpp", src / "tasks/gps_task.cpp", *rx_sources, "-o", gps], check=True)
+subprocess.run([gps], check=True)
 uart = work / "uart_rx.exe"
 subprocess.run([compiler, "-std=c++17", "-O2", "-I", here / "stubs", "-I", src,
                 here / "uart_rx.cpp", *rx_sources, "-o", uart], check=True)

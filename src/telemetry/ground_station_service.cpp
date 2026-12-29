@@ -176,6 +176,8 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
 #endif
 #if COFLY_BUILD_HIL
     const char *stream = "";
+#elif USE_GPS_M8N
+    const char *stream = "\tstream=1\tgps=M8N";
 #else
     const char *stream = "\tstream=1";
 #endif
@@ -189,18 +191,34 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
     const auto aux = lastAuxiliarySampleTimes();
     const auto links = lastLinkReceiveTimes();
     const auto imu = imuPipelineStats();
+    const char *extra = "";
+#if USE_GPS_M8N && !COFLY_BUILD_HIL
+    char gpsInfo[352];
+    Gps::Diagnostics diag;
+    const auto gps = Gps::read(&diag);
+    snprintf(gpsInfo, sizeof(gpsInfo),
+      "\tgps_online=%d\tgps_valid=%d\tgps_fix=%u\tgps_sv=%u\tgps_frames=%lu\tgps_baud=%lu\tgps_cfg=%d"
+      "\tgps_ck=%lu\tgps_uart=%lu\tgps_order=%lu\tgps_cfg_err=%lu"
+      "\tgps_lat_e7=%ld\tgps_lon_e7=%ld\tgps_msl=%.2f\tgps_speed=%.2f",
+      int(gps.online), int(gps.valid), unsigned(gps.raw.fixType), unsigned(gps.raw.satellites),
+      static_cast<unsigned long>(diag.frames), static_cast<unsigned long>(diag.baud), int(diag.configured),
+      static_cast<unsigned long>(diag.checksumErrors), static_cast<unsigned long>(diag.uartErrors),
+      static_cast<unsigned long>(diag.outOfOrder), static_cast<unsigned long>(diag.configErrors),
+      static_cast<long>(gps.raw.latE7), static_cast<long>(gps.raw.lonE7), gps.hMsl, gps.groundSpeed);
+    extra = gpsInfo;
+#endif
     const int written = snprintf(response, capacity,
       "@COFLY\t%lu\tTIMES\tms=%lu\tairspeed_ms=%lu\trotate_ms=%lu"
       "\tleft_ms=%lu\tright_ms=%lu\tparent_ms=%lu\tsbus_lost_frames=%lu"
       "\tgyro_ms=%lu\taccel_ms=%lu\tairspeed_rx_ms=%lu\tpressure_ms=%lu"
-      "\tairspeed_zeroed=%d\timu_calibrated=%d\tmt_zero=%.9g\n",
+      "\tairspeed_zeroed=%d\timu_calibrated=%d\tmt_zero=%.9g%s\n",
       static_cast<unsigned long>(id), static_cast<unsigned long>(millis()),
       static_cast<unsigned long>(aux.airspeedMs), static_cast<unsigned long>(aux.rotateMs),
       static_cast<unsigned long>(links.leftMs), static_cast<unsigned long>(links.rightMs),
       static_cast<unsigned long>(links.parentMs), static_cast<unsigned long>(sbusLostFrameCount()),
       static_cast<unsigned long>(imu.gyroMs), static_cast<unsigned long>(imu.accelMs),
       static_cast<unsigned long>(aux.airspeedRxMs), static_cast<unsigned long>(aux.pressureMs),
-      int(aux.airspeedZeroed), int(imuCalibrationValid()), aux.rotateZero);
+      int(aux.airspeedZeroed), int(imuCalibrationValid()), aux.rotateZero, extra);
     if (written < 0 || static_cast<size_t>(written) >= capacity)
       snprintf(response, capacity, "@COFLY\t%lu\tERROR\tDATA_TOO_LONG\tTimestamps exceed frame capacity\n",
                static_cast<unsigned long>(id));

@@ -82,6 +82,11 @@ TaskHandle_t loggerHandle, parameterHandle, telemetryHandle;
 DMAMEM StackType_t airSensorStack[1024], rotateStack[768], hmiStack[1536];
 StaticTask_t airSensorTcb, rotateTcb;
 TaskHandle_t airSensorHandle, rotateHandle;
+#if USE_GPS_M8N
+DMAMEM StackType_t gpsStack[768];
+StaticTask_t gpsTcb;
+TaskHandle_t gpsHandle;
+#endif
 StaticSemaphore_t wire1MutexStorage;
 SemaphoreHandle_t wire1Mutex;
 // Mixer 在两次等待之间不阻塞。低优先级 Logger 和 HMI 在临界区读取已输出的这一拍。
@@ -207,6 +212,15 @@ void radioTask(void *) {
 #endif
   }
 }
+
+#if USE_GPS_M8N
+void gpsTask(void *) {
+  for (;;) {
+    const uint32_t wait = FlightTasks::gps();
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait));
+  }
+}
+#endif
 
 void flightModeManagerTask(void *) {
   for (;;) {
@@ -385,8 +399,14 @@ void startupTask(void *) {
   telemetryHandle = startTask(telemetryTask, "Telemetry", 2, telemetryStack, telemetryTcb);
   if (sensors.rotate)
     rotateHandle = startTask(rotateTask, "Rotate", sensorPriority, rotateStack, rotateTcb);
+#if USE_GPS_M8N
+  gpsHandle = startTask(gpsTask, "GPS", sensorPriority, gpsStack, gpsTcb);
+  const bool gpsReady = gpsHandle != nullptr;
+#else
+  const bool gpsReady = true;
+#endif
   loggerHandle = startTask(loggerTask, "Logger", 3, loggerStack, loggerTcb);
-  const bool servicesReady = parameterHandle && telemetryHandle && loggerHandle &&
+  const bool servicesReady = gpsReady && parameterHandle && telemetryHandle && loggerHandle &&
       (!sensors.rotate || rotateHandle);
 #endif
 
@@ -486,6 +506,9 @@ void notifyControllers(uint32_t work) { dispatchControl(work); }
 
 static TaskHandle_t receiveTask(FrameRx::Source source) {
   using FrameRx::Source;
+#if USE_GPS_M8N
+  if (source == Source::Gps) return gpsHandle;
+#endif
   return source == Source::Radio ? radioHandle :
       source == Source::Can ? linksHandle : telemetryHandle;
 }
@@ -537,7 +560,12 @@ FlightStackMargins flightStackMargins() {
     radioHandle ? uxTaskGetStackHighWaterMark(radioHandle) : 0u,
     flightModeManagerHandle ? uxTaskGetStackHighWaterMark(flightModeManagerHandle) : 0u,
     uxTaskGetStackHighWaterMark(telemetryHandle),
-    uxTaskGetStackHighWaterMark(loggerHandle)
+    uxTaskGetStackHighWaterMark(loggerHandle),
+#if USE_GPS_M8N
+    uxTaskGetStackHighWaterMark(gpsHandle)
+#else
+    0
+#endif
   };
 }
 

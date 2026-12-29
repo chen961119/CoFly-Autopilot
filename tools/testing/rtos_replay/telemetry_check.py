@@ -28,6 +28,17 @@ def check_telemetry(exe):
                     replies.append(message)
         assert radio.bad == 0 and not radio.buf
     by_id = [(rid, kind) for rid, kind, _ in replies]
+    times = decode_fields("TIMES", replies[by_id.index((9, "TIMES"))][2])
+    caps = decode_fields("CAPS", replies[by_id.index((1, "CAPS"))][2])
+    if caps.get("gps") == "M8N":
+        from sensor_panel import sensor_states
+        def state(**gps):
+            return sensor_states(caps, dict(times, **gps), {}, {})["GPS"][0]
+        assert state() == "等待数据"
+        assert state(gps_frames=12) == "通讯中断"
+        assert state(gps_online=1) == "等待定位"
+        assert state(gps_online=1, gps_fix=3) == "质量不足"
+        assert state(gps_online=1, gps_fix=3, gps_valid=1) == "定位有效"
     for pair in [(1, "CAPS"), (2, "BEGIN"), (2, "END"), (3, "PING"), (4, "PING"),
                  (5, "OK"), (6, "CONFIG"), (7, "CAPS"), (8, "CAPS")]:
         assert by_id.count(pair) == 1, pair
@@ -94,6 +105,20 @@ def check_ui(replies):
         station.worker = MagicMock()
         station.connected = True
         station.auto_probe = False
+        # A queried GPS snapshot is informational, never a calibration target.
+        caps = decode_fields("CAPS", next(f for r, k, f in replies if r == 1 and k == "CAPS"))
+        if caps.get("gps") == "M8N":
+            times = decode_fields("TIMES", next(f for r, k, f in replies if r == 9 and k == "TIMES"))
+            station.caps = caps
+            station.sensors.tree.selection_set("GPS")
+            station.sensors.receive(dict(times, gps_online=1, gps_valid=1, gps_fix=3,
+                                         gps_sv=11, gps_lat_e7=345678912, gps_lon_e7=-1081234567))
+            assert not station.sensors.available("GPS")
+            assert "-108.1234567" in station.sensors.note.get()
+            station.sensors.receive(dict(times, gps_frames=12))
+            assert "-108.1234567" not in station.sensors.note.get()
+            station.sensors.tree.selection_set("IMU")
+            station.caps = {}
         # Page changes alone never issue READ. The initial CAPS queues one refresh.
         for page in ("参数", "遥控器", "飞行"):
             station.show_page(page)

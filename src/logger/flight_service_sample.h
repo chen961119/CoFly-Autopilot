@@ -2,6 +2,7 @@
 
 #include "links/interaircraft_comm.h"
 #include "sensors/sensor_processing.h"
+#include "gps/gps.h"
 
 // Logger 的 50 Hz 快照。无新混控时保留命令，更新测量并置 dt = 0。
 struct FlightServiceSample {
@@ -28,6 +29,9 @@ struct FlightServiceSample {
   ConfigurationControlOutput configurationControlOutput;
   ActuatorCommand local;
   LinkLogTimes linkTimes;
+#if USE_GPS_M8N && !COFLY_BUILD_HIL
+  Gps::Sample gps;
+#endif
 };
 
 void copyFlightServiceSample(FlightServiceSample &destination);

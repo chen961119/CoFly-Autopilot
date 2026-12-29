@@ -309,6 +309,9 @@ void printLoopRate(int enabled) {
   output.print(stacks.flightModeManager); output.print('/');
   output.print(stacks.telemetry); output.print('/');
   output.print(stacks.logger);
+#if USE_GPS_M8N && !COFLY_BUILD_HIL
+  output.print(F(" stack_words.gps:")); output.print(stacks.gps);
+#endif
   const auto pipe = imuPipelineStats();
   const auto sensors = detectedAuxiliarySensors();
   output.print(F(" aux(air/rotate):"));

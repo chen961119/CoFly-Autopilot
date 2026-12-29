@@ -10,6 +10,7 @@ SENSORS = {
                  "保持空速管两端无压差，避开气流约 2 秒。零点仅本次上电有效，开机时会自动校零。"),
     "ROTATE": ("转角传感器", "MT6701", "Wire1",
                "把关节放在机械零位并保持不动。校准会把当前位置保存为零点。"),
+    "GPS": ("卫星定位", "M8N", "Serial7", "GPS 无需校准。天线朝上，在室外开阔处搜星。重新进入本页刷新。"),
 }
 
 
@@ -21,6 +22,7 @@ def sensor_states(caps, times, data, parameters):
             "IMU": ("姿态和角速度已注入" if current else "等待仿真", "—"),
             "AIRSPEED": ("空速已注入" if current else "等待仿真", "—"),
             "ROTATE": ("未注入", "—"),
+            "GPS": ("未注入", "—"),
         }
 
     def recent(key):
@@ -58,11 +60,19 @@ def sensor_states(caps, times, data, parameters):
         air = "未启用"
     rotate = connected("rotate_ms") if caps.get("rotate") == "MT6701" else "未启用"
     zero = times.get("mt_zero", parameter("mt6701_zero"))
+    gps = ("未启用", "—")
+    if caps.get("gps") == "M8N" and "gps_online" in times:
+        if not times["gps_online"]:
+            gps = ("通讯中断" if times["gps_frames"] else "等待数据", "—")
+        else:
+            state = "定位有效" if times["gps_valid"] else "质量不足" if times["gps_fix"] in (3, 4) else "等待定位"
+            gps = (state, f'{times["gps_sv"]} 星 · {times["gps_baud"]} bps')
     # Like myw, the device stores an angle, not a separate calibration marker.
     return {
         "IMU": (imu, imu_cal if imu != "未启用" else "—"),
         "AIRSPEED": (air, ("已校零" if zeroed else "未校零") if air not in ("未接线", "未启用") else "—"),
         "ROTATE": (rotate, f"零点 {zero:.2f}°" if zero is not None and rotate == "正常" else "—"),
+        "GPS": gps,
     }
 
 
@@ -72,8 +82,9 @@ class SensorPanel:
         self.pending = False
         self.states = {}
         self.results = {}
-        columns = ("传感器类型", "型号", "接口", "可用性", "校准状态")
-        self.tree = ttk.Treeview(page, columns=columns, show="headings", height=3, selectmode="browse")
+        self.gps_detail = ""
+        columns = ("传感器类型", "型号", "接口", "可用性", "校准 / 状态")
+        self.tree = ttk.Treeview(page, columns=columns, show="headings", height=len(SENSORS), selectmode="browse")
         for name, width in zip(columns, (190, 110, 85, 120, 150)):
             self.tree.heading(name, text=name)
             self.tree.column(name, width=width, anchor="center")
@@ -100,6 +111,7 @@ class SensorPanel:
         self.station._update_controls()
 
     def reset(self, state):
+        self.gps_detail = ""
         self.states = {key: (state, "—") for key in SENSORS}
         self.results.clear()
         self.draw()
@@ -112,10 +124,16 @@ class SensorPanel:
     def receive(self, times):
         s = self.station
         self.states = sensor_states(s.caps, times, s.data, {} if s.parameters_stale else s.parameters)
+        self.gps_detail = ""
+        if times.get("gps_online") and times.get("gps_valid"):
+            self.gps_detail = (f'纬度 {times["gps_lat_e7"] / 1e7:.7f}°    经度 {times["gps_lon_e7"] / 1e7:.7f}°    '
+                               f'海拔 {times["gps_msl"]:.2f} m    地速 {times["gps_speed"]:.2f} m/s\n')
+        if times.get("gps_online") and not times.get("gps_cfg"):
+            self.gps_detail += "已接收定位报文，配置尚未全部确认。\n"
         self.draw()
 
     def available(self, key):
-        return self.states.get(key, ("",))[0] in ("正常", "有数据")
+        return key != "GPS" and self.states.get(key, ("",))[0] in ("正常", "有数据")
 
     def result(self, key, status, progress, text):
         if key in SENSORS:
@@ -136,6 +154,8 @@ class SensorPanel:
             self.progress.set(0)
             return
         note = SENSORS[key][3]
+        if key == "GPS":
+            note = self.gps_detail + note
         state = self.states.get(key, ("",))[0]
         if state == "未接线":
             note = "启动时未检测到传感器，请断电接好后重新上电。\n" + note

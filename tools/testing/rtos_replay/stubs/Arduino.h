@@ -46,4 +46,4 @@ struct Stream {
 using HardwareSerial = Stream;
 constexpr unsigned SERIAL_8E2_RXINV_TXINV = 0;
 constexpr unsigned SERIAL_8N1 = 1;
-inline Stream Serial, Serial1, Serial2, Serial8;
+inline Stream Serial, Serial1, Serial2, Serial7, Serial8;

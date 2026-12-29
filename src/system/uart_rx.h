@@ -7,6 +7,9 @@ constexpr uint8_t irqPriority = 64;
 using FrameRx::Source;
 // After Serial.begin(), before the flight workers start. USB CDC has its own endpoint.
 bool begin(bool master);
+#if USE_GPS_M8N
+void setGpsBaud(uint32_t baud);
+#endif
 void drain(Source source);
 void pendUsbWake();
 uint32_t errors(Source source);

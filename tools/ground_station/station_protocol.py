@@ -51,6 +51,15 @@ def decode_fields(kind, fields):
         keys = ("ms", "airspeed_ms", "rotate_ms", "left_ms", "right_ms", "parent_ms")
         if "sbus_lost_frames" in result:
             keys += ("sbus_lost_frames",)
+        if "gps_online" in result:
+            keys += ("gps_online", "gps_valid", "gps_fix", "gps_sv", "gps_frames", "gps_baud",
+                     "gps_cfg", "gps_ck", "gps_uart", "gps_order", "gps_cfg_err")
+            for key in ("gps_lat_e7", "gps_lon_e7"):
+                result[key] = int(result.get(key, ""))
+            for key in ("gps_msl", "gps_speed"):
+                result[key] = float(result.get(key, "nan"))
+                if not math.isfinite(result[key]):
+                    raise ValueError("GPS 数据无效")
         extra = ("gyro_ms", "accel_ms", "airspeed_rx_ms", "pressure_ms", "airspeed_zeroed", "imu_calibrated")
         if any(key in result for key in (*extra, "mt_zero")):
             keys += extra
@@ -60,7 +69,7 @@ def decode_fields(kind, fields):
             result["mt_zero"] = zero
         for key in keys:
             _uint32(result, key)
-        if any(result.get(key, 0) > 1 for key in ("airspeed_zeroed", "imu_calibrated")):
+        if any(result.get(key, 0) > 1 for key in ("airspeed_zeroed", "imu_calibrated", "gps_online", "gps_valid", "gps_cfg")):
             raise ValueError("传感器校准状态无效")
     elif kind == "DATA":
         numeric = NUMERIC if result.get("binary") == "2" else (*NUMERIC, "angle", "angle_valid")

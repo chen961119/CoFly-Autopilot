@@ -225,6 +225,36 @@ namespace
 #include "logger/flight_log_fields.inc"
     LOG_U32(linkTimes.canSync.id)
     LOG_U32(linkTimes.canSync.localUs)
+#if USE_GPS_M8N && !COFLY_BUILD_HIL
+    // 实体 GPS 独有，按 receivedMs / towMs 去重。与 HIL 线上固定报文分开。
+    LOG_INT(gps.online)
+    LOG_INT(gps.valid)
+    LOG_U32(gps.receivedMs)
+    LOG_U32(gps.lastValidMs)
+    LOG_U32(gps.raw.towMs)
+    LOG_INT(gps.raw.utcValid)
+    LOG_U32(gps.raw.utcDate)
+    LOG_U32(gps.raw.utcHms)
+    LOG_INT(gps.raw.nano)
+    LOG_INT(gps.raw.fixType)
+    LOG_INT(gps.raw.fixOk)
+    LOG_INT(gps.raw.satellites)
+    LOG_INT(gps.raw.latE7)
+    LOG_INT(gps.raw.lonE7)
+    LOG_FIELD(gps.raw.hMsl)
+    LOG_ARRAY(gps.raw.velocity, 3)
+    LOG_FIELD(gps.raw.groundSpeed)
+    LOG_INT(gps.raw.courseValid)
+    LOG_FIELD(gps.raw.course)
+    LOG_FIELD(gps.raw.courseAcc)
+    LOG_FIELD(gps.raw.hAcc)
+    LOG_FIELD(gps.raw.vAcc)
+    LOG_FIELD(gps.raw.sAcc)
+    LOG_FIELD(gps.raw.pdop)
+    LOG_FIELD(gps.hMsl)
+    LOG_ARRAY(gps.velocity, 3)
+    LOG_FIELD(gps.groundSpeed)
+#endif
 #undef LOG_NAMED
 #undef LOG_INT
 #undef LOG_U32
