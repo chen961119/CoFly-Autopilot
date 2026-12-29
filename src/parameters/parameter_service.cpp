@@ -137,6 +137,21 @@ void formatValue(size_t index, double value, char *text, size_t capacity) {
 
 #if !COFLY_BUILD_HIL
 bool tuningPending = false;
+int32_t pendingPitchController = -1;
+
+void servicePitchControllerSync() {
+  int32_t value;
+  {
+    SharedStateGuard guard;
+    value = pendingPitchController;
+  }
+  if (value < 0) return;
+  if (value != ControlParameters::pitch_controller)
+    saveParameterValue("pitch_controller", value);
+  // 提交期间 Links 可能已收到反向切换，保留新请求及其唤醒通知。
+  SharedStateGuard guard;
+  if (pendingPitchController == value) pendingPitchController = -1;
+}
 
 bool affectsFlightMode(const FlightParameter &p) {
   using namespace ControlParameters;
@@ -672,6 +687,17 @@ bool initializeHilParameterProfile(bool sdReady, HilParameterInitReport &report)
 #endif
 
 #if !COFLY_BUILD_HIL
+void requestPitchControllerSync(int32_t value) {
+  if (aircraftId() < 2 || (value != 0 && value != 1)) return;
+  {
+    SharedStateGuard guard;
+    if (pendingPitchController == value ||
+        (pendingPitchController < 0 && ControlParameters::pitch_controller == value)) return;
+    pendingPitchController = value;
+  }
+  notifyParameterTask();
+}
+
 bool requestRadioTuning() {
   SharedStateGuard guard;
   if (tuningPending) return true;
@@ -1011,6 +1037,7 @@ void ParameterSession::service(ParameterChannel &channel) {
 #if !COFLY_BUILD_HIL
 void pollParameterService() {
   collectStorageResults();
+  servicePitchControllerSync();
   usbSession.service(usbParameters);
   radioSession.service(x6Parameters);
   if (deviceRebootPending()) confirmRebootReplyQueued();

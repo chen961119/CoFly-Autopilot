@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 
 // 数值同时用于机间控制帧。
 enum FlightMode {
@@ -116,6 +117,7 @@ struct SlaveCommand {
   FlightMode mode = MANUAL_MODE;
   SlaveControlTargets target;
   ActuatorCommand masterContribution; // 上级已换算的执行器贡献；手动为全量，增稳升降舵为前馈。融合不再缩放，elevator 下偏为正。
+  std::optional<PitchController> pitchController; // 首帧前或旧版主机未下发时沿用本机参数。
 };
 
 struct ControlCycleOutput {

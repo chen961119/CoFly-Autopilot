@@ -4,6 +4,8 @@
 #include "hil/hil_clock.h"
 #if COFLY_BUILD_HIL
 #include "hil/hil_can_phase.h"
+#else
+#include "parameters/parameter_service.h"
 #endif
 #include "telemetry/diagnostic_frame.h"
 #include "tasks/shared_state.h"
@@ -15,6 +17,7 @@ float ang_vel_B[3], ang_vel_C[3], ang_vel_D[3], ang_vel_E[3], ang_vel_F[3], ang_
 namespace {
 using CanFdDriver::Frame;
 constexpr uint16_t commandBase = 0x100, stateBase = 0x180;
+constexpr uint8_t pitchPresent = 0x80; // 区分显式选择 PID 与旧帧的零填充。
 constexpr unsigned childCount = aircraftCount() - 1;
 static_assert(childCount <= CanFdDriver::txCount && childCount <= CONTROL_AIRCRAFT_SLOTS);
 static_assert(sizeof(float) == 4);
@@ -79,6 +82,8 @@ bool validState(const LocalLinkState &state) {
 bool validCommand(const SlaveCommand &command) {
   const auto &u = command.masterContribution;
   return (command.mode == MANUAL_MODE || command.mode == STABILIZE_MODE) &&
+         (!command.pitchController || command.pitchController == PitchController::PID ||
+          command.pitchController == PitchController::INDI) &&
          isFinite(command.target.pitch) && isFinite(u.aileron1) && isFinite(u.aileron2) &&
          isFinite(u.throttle) && isFinite(u.rudder) && isFinite(u.elevator);
 }
@@ -103,8 +108,9 @@ CanDisplayStatus canDisplayStatus() {
 bool AircraftCommandLink::setCommandLink(unsigned slot, const SlaveCommand &command, Frame &frame) {
   if (slot >= childCount || !validCommand(command)) return false;
   const auto &u = command.masterContribution;
+  const uint8_t pitch = command.pitchController ? pitchPresent | uint8_t(*command.pitchController) : 0;
   const CommandPayload payload{uint8_t(command.mode),
-      {u.aileron1, u.aileron2, u.throttle, u.rudder, u.elevator}, command.target.pitch, {}};
+      {u.aileron1, u.aileron2, u.throttle, u.rudder, u.elevator}, command.target.pitch, pitch, {}};
   frame.id = commandBase + slot + 2;
   frame.length = sizeof(payload);
   std::memcpy(frame.data, &payload, sizeof(payload));
@@ -121,8 +127,12 @@ bool AircraftCommandLink::getCommandLink(const Frame &frame, SlaveCommand &comma
   // 线上 float 从字节 1 开始，先复制到对齐的局部数组。
   float u[5];
   std::memcpy(u, payload.controlOutputs, sizeof(u));
-  const SlaveCommand decoded{FlightMode(payload.controlMode), {payload.pitchAngle},
-                             {u[0], u[1], u[4], u[2], u[3]}};
+  SlaveCommand decoded{FlightMode(payload.controlMode), {payload.pitchAngle},
+                       {u[0], u[1], u[4], u[2], u[3]}, {}};
+  if (payload.pitchController) {
+    if (!(payload.pitchController & pitchPresent)) return false;
+    decoded.pitchController = PitchController(payload.pitchController & ~pitchPresent);
+  }
   if (!validCommand(decoded)) return false;
   command = decoded;
   return true;
@@ -163,8 +173,9 @@ bool acceptCommand(LinkReception &rx, const Frame &frame) {
     bus.commandDebugMs = rx.parentMs;
     const auto &u = rx.parent.masterContribution;
     DiagnosticFrame out;
-    out.printf("CAN FD A -> %s mode:%u pitch:%.3f L/R/T/Rud/E:%.4f %.4f %.4f %.4f %.4f\n",
-               aircraftName(), unsigned(rx.parent.mode), rx.parent.target.pitch,
+    out.printf("CAN FD A -> %s mode:%u pitchCtl:%d pitch:%.3f L/R/T/Rud/E:%.4f %.4f %.4f %.4f %.4f\n",
+               aircraftName(), unsigned(rx.parent.mode),
+               rx.parent.pitchController ? int(*rx.parent.pitchController) : -1, rx.parent.target.pitch,
                u.aileron1, u.aileron2, u.throttle, u.rudder, u.elevator);
     out.send();
   }
@@ -222,6 +233,7 @@ uint8_t receive(LinkReception &rx, uint8_t work) {
 #if !COFLY_BUILD_HIL
   CanFdDriver::SyncEvent sync;
   if (CanFdDriver::beginRead(sync)) recordSync(sync);
+  bool commandReceived = false;
 #endif
   uint8_t updated = 0;
   for (unsigned mb = 0; mb < CanFdDriver::rxCount; ++mb) {
@@ -244,9 +256,15 @@ uint8_t receive(LinkReception &rx, uint8_t work) {
     }
 #if COFLY_BUILD_HIL
     Hil::recordCanFrame(false, mb ? mb - 1 : aircraftId() - 2, frame, accepted);
+#else
+    if (mb == 0) commandReceived = accepted;
 #endif
   }
   CanFdDriver::resume();
+#if !COFLY_BUILD_HIL
+  if (commandReceived && rx.parent.pitchController)
+    requestPitchControllerSync(int32_t(*rx.parent.pitchController));
+#endif
   return updated;
 }
 

@@ -32,6 +32,7 @@ static bool paramReady, storageReadyEvent, onStorage, fileActive;
 static bool failSD, failEEPROM, editDuringWrite;
 static unsigned saves, eeSaves;
 static double written;
+static int writtenPitch = -1;
 void notifyParameterTask() { paramReady = true; }
 void wakeStorage() { storageReadyEvent = true; }
 bool runStorageOperation(StorageOperation op, void *arg) {
@@ -55,6 +56,8 @@ bool save(const double *values, bool) {
     tryUnlock = false;
   }
   written = values[12];
+  const auto pitchIndex = findParameterIndex(table, count, "pitch_controller");
+  if (pitchIndex < count) writtenPitch = int(values[pitchIndex]);
   if (editDuringWrite) {
     editDuringWrite = false;
     assert(saveParameterValue("value_10", 6));
@@ -341,6 +344,61 @@ static void checkModeManager(std::vector<FlightParameter> &registry) {
   fprintf(stderr, "OK RC_MAP lock through SD success/failure, atomic tuning, Flight Mode Manager notifications\n");
 }
 
+static void checkPitchSync(std::vector<FlightParameter> &registry) {
+  using namespace ControlParameters;
+  constexpr auto sd = ParameterStorage::SD;
+  registry.emplace_back("pitch_controller", &pitch_controller, 0, 1, "Control", "Pitch", sd);
+  registry.emplace_back("roll_controller", &roll_controller, 0, 1, "Control", "Roll", sd);
+  table = registry.data();
+  count = registry.size();
+  ParameterStore::initialize(table, count);
+  ParameterSD::saveEnabled = 1;
+  pitch_controller = 0;
+  roll_controller = 1;
+  setFlightLocked(false);
+  assert(!isFlightLocked());
+  const unsigned before = saves;
+  paramReady = false;
+  aircraftIdParameter = 1;
+  activateAircraftConfiguration();
+  requestPitchControllerSync(1);
+  assert(!paramReady);
+  aircraftIdParameter = 2;
+  activateAircraftConfiguration();
+  requestPitchControllerSync(2);
+  requestPitchControllerSync(0);
+  assert(!paramReady && !ParameterStore::dirty(sd));
+  // 两个相反的指令都在 Parameters 得到调度之前到达。
+  requestPitchControllerSync(1);
+  requestPitchControllerSync(0);
+  assert(paramReady);
+  pollParameterService();
+  assert(!pitch_controller && !ParameterStore::dirty(sd));
+  for (int target : {1, 0}) {
+    paramReady = false;
+    requestPitchControllerSync(target);
+    assert(paramReady && pitch_controller != target);
+    paramReady = false;
+    requestPitchControllerSync(target);
+    assert(!paramReady);
+    pollParameterService();
+    assert(pitch_controller == target && roll_controller == 1 && ParameterStore::dirty(sd));
+    const auto version = ParameterStore::currentVersion(sd);
+    const auto prior = saves;
+    paramReady = false;
+    for (int i = 0; i < 1000; ++i) {
+      nowUs += 2000;
+      requestPitchControllerSync(target);
+      assert(!paramReady && saves == prior);
+      runStorage();
+    }
+    assert(writtenPitch == target && saves == prior + 1 && ParameterStore::saved(version));
+    assert(!ParameterStore::dirty(sd) && !ParameterStore::dirty(ParameterStorage::EEPROM));
+  }
+  assert(saves == before + 2 && !criticalDepth);
+  fprintf(stderr, "OK pitch sync: unlocked PID/INDI, newest request, 500 Hz repeats and delayed SD snapshots\n");
+}
+
 static void checkUsbReconnect(float &gain) {
   auto session = [](bool open) {
     Serial.connected = open;
@@ -522,5 +580,6 @@ int main() {
   auto end = Serial8.tx.size();
   while (end && Serial8.tx[end-1] != 0) --end;
   checkUsbReconnect(gains[10]);
+  checkPitchSync(registry);
   std::fwrite(Serial8.tx.data(), 1, end, stdout);
 }

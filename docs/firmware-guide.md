@@ -10,7 +10,7 @@
 | 组合数量 | `src/config/aircraft_config.h` 中 `COFLY_AIRCRAFT_COUNT`，默认 3，支持 1/3/5/7 |
 | 单机/多机 | 由 `COFLY_AIRCRAFT_COUNT` 决定。数量 1 为单机，身份设为 A |
 | IMU 与接收机 | `src/config/flight_config.h` 默认启用 `USE_BMI088_SPI` 和 `USE_SBUS_RX` |
-| 俯仰与积分 | 本机 `pitch_controller=0` 选 PID，设为 1 选 INDI。把[相应增益](control-architecture.md#各环积分增益)设为 0 可关闭该环积分 |
+| 俯仰与积分 | 在 A 上设 `pitch_controller=0` 选 PID，设为 1 选 INDI。[从机自动跟随并保存](../src/links/README.md)，升级时先刷从机再刷主机。把[相应增益](control-architecture.md#各环积分增益)设为 0 可关闭该环积分 |
 | 特定机型宏 | `expensive` 当前注释停用，硬件配置以 `flight_config.h` 为准 |
 
 同一数量和硬件配置的 A～G 共用固件，逐机设置身份并重启。改变数量需重新构建；已有参数不会因数量改变自动换成另一套增益。控制模式与策略入口见 [控制架构](control-architecture.md#模式策略和状态)。

@@ -30,7 +30,8 @@ private:
     uint8_t controlMode;
     float controlOutputs[5]; // 左副翼、右副翼、油门、方向舵、升降舵
     float pitchAngle;        // rad
-    uint8_t padding[7];       // 25 B 就近补至 CAN FD 的 32 B 档
+    uint8_t pitchController; // 0 旧帧，0x80 PID，0x81 INDI
+    uint8_t padding[6];
   };
 #pragma pack(pop)
   static_assert(sizeof(CommandPayload) == 32);

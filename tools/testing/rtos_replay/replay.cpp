@@ -16,6 +16,7 @@
 #include "control/control_pipeline.h"
 #include "control/control_snapshots.h"
 #include "mixer/mix_controls.h"
+#include "mixer/command_generation.h"
 #include "control/control_output.h"
 #include "links/interaircraft_comm.h"
 #include "parameters/control_parameters.h"
@@ -292,6 +293,7 @@ static void master() {
 static void slave(bool left) {
   SlaveCommand cmd;
   cmd.mode = STABILIZE_MODE;
+  cmd.pitchController = PitchController::INDI;
   cmd.target.pitch = .1234567f;
   auto send = [&] {
     assert(AircraftCommandLink::setCommandLink(aircraftId()-2, cmd, CanFdDriver::incoming[0]));
@@ -311,7 +313,7 @@ static void slave(bool left) {
   pollFlightLinks(peers);
   assert(latestParentCommand().target.pitch == cmd.target.pitch);
   assert(linkFrameCounts().stateTx == 500);
-  ControlParameters::pitch_controller = 1;
+  assert(ControlParameters::pitch_controller == 0); // 参数任务尚未运行，本拍已按主机选择控制。
   assert(publishStep(1, nowUs) == ControlWork::Stabilize);
   ControlSample frame;
   finishLocal(frame);
@@ -795,6 +797,8 @@ static void checkPitchTransitions() {
   assert(equivalentRollControlOutput.pidOutput == roll && configurationControlOutput.pidOutputs[0] == joint);
   for (int i = 0; i < 50; ++i) {
     assert(step(-.2f) == 0 && pitchIndiControlOutput.isValid);
+    for (int slot = 0; slot < aircraftCount() - 1; ++slot)
+      assert(slaveCommands[slot].pitchController == PitchController::INDI);
     assert(frame.modeEpoch == before.modeEpoch && frame.pitchEpoch != before.pitchEpoch);
     assert(equivalentRollControlOutput.pidOutput != 0 && yawRateControlOutput.pidOutput != 0);
     if (!aircraftIsSingle()) assert(configurationControlOutput.pidOutputs[0] != 0);
@@ -803,6 +807,8 @@ static void checkPitchTransitions() {
   updateFlightModeManager();
   assert(mixLatestControls(frame) && pitchIndiControlOutput.isValid);
   assert(std::fabs(step(-.2f) - .063f) < 1.e-6f); // back from INDI
+  for (int slot = 0; slot < aircraftCount() - 1; ++slot)
+    assert(slaveCommands[slot].pitchController == PitchController::PID);
   assert(std::fabs(step(-.1f) - (.0315f - .9f)) < 1.e-5f); // normal D resumes
   flight_mode = 0;
   updateFlightModeManager();

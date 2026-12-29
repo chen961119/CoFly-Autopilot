@@ -1,6 +1,6 @@
 # 无中心迎角的分段滚转 PID
 
-主机在增稳模式按 `roll_controller` 选择反馈方式。默认 0 保留整机等效 PID，1 启用相邻分段 PID。三机实验选择 **`roll_controller=1`、`configurationControlScale=0`、`pitch_controller=0`**。俯仰参数由各机独立读取。构型控制默认关，旧 SD 卡保存的值优先，特别要核对原来的 `configurationControlScale=1`。
+主机在增稳模式按 `roll_controller` 选择反馈方式。默认 0 保留整机等效 PID，1 启用相邻分段 PID。三机实验选择 **`roll_controller=1`、`configurationControlScale=0`、`pitch_controller=0`**。俯仰算法跟随 A，俯仰增益由各机独立读取。构型控制默认关，旧 SD 卡保存的值优先，特别要核对原来的 `configurationControlScale=1`。
 
 ## 从一套增益到 n−1 路输出
 

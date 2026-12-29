@@ -6,6 +6,8 @@
 #include "links/interaircraft_comm.h"
 #include "links/can_fd_driver.h"
 #include "mixer/command_generation.h"
+#include "parameters/control_parameters.h"
+#include "parameters/parameter_service.h"
 #include "tasks/flight_tasks.h"
 #include <Arduino.h>
 #include <cassert>
@@ -15,6 +17,12 @@
 #include <limits>
 
 using CanFdDriver::Frame;
+static int32_t requestedPitch = -1;
+void requestPitchControllerSync(int32_t value) {
+  assert(aircraftId() >= 2 && !criticalDepth);
+  requestedPitch = value;
+}
+
 namespace CanFdDriver {
 uint16_t filters[rxCount]{};
 Frame incoming[rxCount]{}, outgoing[txCount]{};
@@ -80,6 +88,7 @@ void start(int id) {
   activateAircraftConfiguration();
   resetInteraircraftLinks();
   resetControlPipeline();
+  requestedPitch = -1;
   peers = {};
   for (auto &mb : incoming) mb = {};
   for (auto &mb : outgoing) mb = {};
@@ -202,6 +211,7 @@ void checkCommands() {
   for (int id = 2; id <= aircraftCount(); ++id) {
     auto &c = slaveCommands[id-2];
     c.mode = STABILIZE_MODE;
+    c.pitchController = PitchController::INDI;
     c.target.pitch = -.05012345f * id;
     c.masterContribution = {id * .125f, -.5f, .125f, .75f, -.25f};
   }
@@ -234,7 +244,8 @@ void checkCommands() {
     assert(f.data[0] == STABILIZE_MODE);
     const float expected[] = {(i+2)*.125f, -.5f, .75f, -.25f, .125f, -.05012345f * (i+2)};
     assert(!std::memcmp(f.data+1, expected, sizeof(expected)));
-    for (unsigned j = 25; j < 32; ++j) assert(!f.data[j]);
+    assert(f.data[25] == 0x81);
+    for (unsigned j = 26; j < 32; ++j) assert(!f.data[j]);
     frames[i] = f;
   }
   // B 的无效值不影响其余飞机。最后一架持续忙时只重试最新版本。
@@ -259,11 +270,17 @@ void checkCommands() {
   for (int id = 2; id <= aircraftCount(); ++id) {
     start(id);
     const auto &f = frames[id-2];
+    ControlParameters::pitch_controller = 0;
+    assert(imu().sample.intent.pitch == PitchController::PID && requestedPitch == -1);
     incoming[0] = f;
     FlightTasks::links(peers);
     const auto command = latestParentCommand();
     assert(canDisplayStatus().commandAgeMs == 0);
     assert(command.mode == STABILIZE_MODE && command.target.pitch == -.05012345f * id);
+    assert(command.pitchController == PitchController::INDI && requestedPitch == 1);
+    const auto indi = imu().sample;
+    assert(indi.intent.pitch == PitchController::INDI);
+    requestedPitch = -1;
     const auto &u = command.masterContribution;
     assert(u.aileron1 == id * .125f && u.aileron2 == -.5f && u.throttle == .75f);
     assert(u.rudder == -.25f && u.elevator == .125f);
@@ -274,7 +291,7 @@ void checkCommands() {
       incoming[0] = frames[i];
       FlightTasks::links(peers);
     }
-    for (int fault = 0; fault < 12; ++fault) {
+    for (int fault = 0; fault < 14; ++fault) {
       incoming[0] = f;
       if (fault == 0) incoming[0].data[0] = 2;
       if (fault == 1) incoming[0].data[25] = 2;
@@ -282,15 +299,38 @@ void checkCommands() {
       if (fault == 3) incoming[0].length = 20;
       if (fault == 4) incoming[0].id = 0x100;
       if (fault == 5) incoming[0].id = 0x101;
-      if (fault >= 6) {
+      if (fault == 12) incoming[0].data[25] = 0x82;
+      if (fault == 13) incoming[0].data[26] = 1;
+      if (fault >= 6 && fault < 12) {
         const uint32_t inf = 0x7f800000;
         std::memcpy(incoming[0].data + 1 + (fault-6)*4, &inf, 4);
       }
       FlightTasks::links(peers);
     }
     assert(linkFrameCounts().parentRx == 1 && lastLinkReceiveTimes().parentMs == received);
-    assert(canDisplayStatus().commandAgeMs == 2 && canDisplayStatus().invalid);
+    assert(canDisplayStatus().commandAgeMs == 4 && canDisplayStatus().invalid);
     assert(near(latestParentCommand().target.pitch, command.target.pitch));
+    assert(requestedPitch == -1 && imu().sample.pitchEpoch == indi.pitchEpoch);
+    // 旧版 A 的零填充不能误触发 PID，也不能写参数。
+    ControlParameters::pitch_controller = 1;
+    incoming[0] = f;
+    incoming[0].data[25] = 0;
+    FlightTasks::links(peers);
+    assert(!latestParentCommand().pitchController && requestedPitch == -1);
+    assert(imu().sample.intent.pitch == PitchController::INDI);
+    auto pid = command;
+    pid.pitchController = PitchController::PID;
+    assert(AircraftCommandLink::setCommandLink(id-2, pid, incoming[0]));
+    assert(incoming[0].data[25] == 0x80);
+    FlightTasks::links(peers);
+    const auto switched = imu().sample;
+    assert(requestedPitch == 0 && switched.intent.pitch == PitchController::PID);
+    assert(switched.pitchEpoch == indi.pitchEpoch + 1 && switched.rollEpoch == indi.rollEpoch);
+    pid.mode = MANUAL_MODE;
+    pid.pitchController = PitchController::INDI;
+    assert(AircraftCommandLink::setCommandLink(id-2, pid, incoming[0]));
+    FlightTasks::links(peers);
+    assert(requestedPitch == 1 && imu().sample.intent.mode == MANUAL_MODE);
     for (auto count : sends) assert(!count);
   }
 }

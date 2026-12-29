@@ -222,7 +222,7 @@ const FlightParameter *flightParameterTable(size_t &count) {
       {"pwm_channel5_mode", &pwm_channel5_mode, 0, 1, "Actuator",
        "0: -1..1 via min/trim/max; 1: 0..1 via min/max; trim always safe PWM"},
       {"pitch_controller", &pitch_controller, 0, 1, "Control",
-       "Local pitch: 0 PID, 1 INDI (stabilized mode)", ParameterStorage::SD,
+       "Pitch: 0 PID, 1 INDI (followers sync from A)", ParameterStorage::SD,
        ParameterEffect::Immediate},
       {"V_cruise", &V_cruise, 0.1f, 100.0f, "Control",
        "Cruise airspeed for coordinated yaw (m/s)", ParameterStorage::SD,

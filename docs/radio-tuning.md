@@ -14,7 +14,7 @@
 | --- | --- | ---: | ---: | ---: | --- |
 | `flight_mode` | int | 0 | 0 | 1 | 主机飞行模式，0 手动，1 增稳。从机跟随主机命令 |
 | `roll_controller` | int | 0 | 0 | 1 | 主机滚转，0 等效 PID，1 分段 PID |
-| `pitch_controller` | int | 0 | 0 | 1 | 本机增稳俯仰，0 PID，1 INDI |
+| `pitch_controller` | int | 0 | 0 | 1 | 增稳俯仰，0 PID，1 INDI，多机跟随 A |
 | `brake_enabled` | int | 0 | 0 | 1 | 主机副翼刹车，0 关闭，1 开启 |
 | `airspeed_control_enabled` | int | 0 | 0 | 1 | 增稳油门，0 直通，1 空速 PI |
 

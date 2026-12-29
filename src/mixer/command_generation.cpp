@@ -72,6 +72,7 @@ void generateSlaveCommand() {
   }
   for (unsigned i = 0; i < CONTROL_AIRCRAFT_SLOTS; ++i) {
     slaveCommands[i].mode = currentFlightMode;
+    slaveCommands[i].pitchController = activePitchController;
     slaveCommands[i].target = slaveTargets[i];
     slaveCommands[i].masterContribution = commands.slaves[i];
   }

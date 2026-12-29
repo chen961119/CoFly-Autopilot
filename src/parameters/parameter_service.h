@@ -7,6 +7,8 @@ void initializeParameterService(bool sdReady);
 // Event-driven RAM transactions. Durable commands require Storage's acknowledgement.
 void pollParameterService();
 #if !COFLY_BUILD_HIL
+// Links 只提交最新有效选择，Parameters 负责校验、修改和延迟保存。
+void requestPitchControllerSync(int32_t value);
 // Flight Mode Manager 在映射待提交时保留新帧，Parameters 完成后再次通知。
 bool requestRadioTuning();
 void serviceRadioTuning(bool enabled);

@@ -53,7 +53,7 @@ Control 完成 → Mixer
 | `targets.configuration[6]` | 相邻机身滚转角差目标，rad，顺序 AB、AC、BD、CE、DF、EG |
 | `slaveTargets[0..5]` | B～G 的俯仰角目标，始终为 rad；A 单独存储 |
 | `commands.local` / `commands.slaves[0..5]` | 本机和 B～G 的 `ActuatorCommand`，五路逻辑控制偏移 |
-| `slaveCommands[]` / `slaveCommand` | 待发送/接收的模式、俯仰目标及 `masterContribution` |
+| `slaveCommands[]` / `slaveCommand` | 待发送/接收的模式、俯仰算法、俯仰目标及 `masterContribution` |
 | `ActuatorOutput[0..4]` | 最终物理 PWM，顺序为副翼1、副翼2、升降舵、油门、方向舵 |
 
 `ControlTargets` 只保存目标；模式、策略和刹车开关独立存储。主机分配完成后，`generateSlaveCommand()` 才初始化当周期从机俯仰目标、叠加滚转/构型策略修正，并原位叠加从机刹车偏置、整理发送命令，不使用上一周期分配。旧的手动副翼到升降舵反向交联已停用。
@@ -68,7 +68,7 @@ Control 完成 → Mixer
 
 固件默认关闭空速闭环。启用 `airspeed_control_enabled` 后，A 主机在增稳模式下使用空速低通与 PI 调节基础油门，油门杆映射目标空速。手动模式直通。原始 `airspeed` 保留，反馈有效性、参数、最低杆处理和回退行为见 [简单空速控制](airspeed-control.md)。从机继续使用主机分配的油门。
 
-仅有手动（通信编码 0）和增稳（编码 1）两种模式。主机使用参数 `flight_mode`，从机使用接收的 `mode`。本机 SD 参数 `pitch_controller` 选择增稳俯仰算法：0 为默认 PID，1 为 INDI。各机独立配置，下一周期生效，不通过机间帧同步算法。
+仅有手动（通信编码 0）和增稳（编码 1）两种模式。主机使用参数 `flight_mode`，从机使用接收的 `mode`。主机 SD 参数 `pitch_controller` 选择增稳俯仰算法，0 为默认 PID，1 为 INDI。两种模式都随[机间指令](../src/links/README.md)同步选择。从机在本机 IMU 发布时一并锁存算法、模式和目标。首次收到选择前沿用本机参数。实飞参数保存异步执行。
 
 ### 各环积分增益
 

@@ -69,8 +69,9 @@ ControlIntent readControlIntent(const SlaveCommand &parent, bool haveRadio) {
       intent.targets.configuration[s] = offset; // 独立构型 PID 跟踪子机减父机的角差。
     }
   } else {
-    // 从机：由所在侧命令链发布模式、俯仰目标和上级作动器贡献。
+    // 与模式和目标同拍锁存，实飞参数任务在后台保存选择。
     intent.mode = intent.parent.mode;
+    if (parent.pitchController) intent.pitch = *parent.pitchController;
     intent.targets.pitch = intent.parent.target.pitch;
   }
   return intent;

@@ -48,7 +48,9 @@ EEPROM 参数 `sd_param_save_enabled` 默认 1。设为 0 时照常加载 SD 参
 
 五路执行器软件限幅为整数 SD 参数 `pwm_servo1_min_us/max_us` 至 `pwm_servo5_min_us/max_us`。五路均默认为 1000～2000 μs，配平默认 1500 μs。`pwm_channel1_mode` 至 `pwm_channel5_mode` 默认均为 0：模式 0 接收 -1～1，按 min/绝对 trim/max 三点插值；模式 1 接收 0～1，按 min/max 两点插值。五路统一调用 `actuatorCommandToPwm`，调用方负责匹配范围；当前舵面应使用 mode=0，油门必须设置并保存 mode=1，不再有油门专用转换函数。模式 0 要求 min<=trim<=max，模式 1 的 trim 仅为安全位置、可在解锁范围外（仍需在驱动范围内）。锁定或解锁时均可修改并立即生效，最后变动满 2 秒后保存；行程每周期使用当前参数，不缓存。各路锁定输出均直接使用本机绝对 trim。普通单向电调可设置油门 mode=1、trim=1000。旧 SD 文件缺少模式时补默认 0，因此油门模式须核对；已存上下限倒置或模式 0 中位越界时，按统一默认值修复问题通道的行程或中位，并迁移保存。旧相对偏置 trim 须按 1500+旧值手动转换后保存，不自动迁移。
 
-本机俯仰算法由整数 SD 参数 `pitch_controller` 选择：0 为默认 PID，1 为 INDI。增稳模式使用此选择，修改下一周期生效。各机独立设置，原 `TESTINDI` 宏已移除。控制历史状态由 `control/` 下各控制器对象持有，模式切换由 `flight_mode_manager/control_modes.cpp` 管理。
+整数 SD 参数 `pitch_controller` 选择增稳俯仰算法，0 为默认 PID，1 为 INDI。单机使用本机设置。多机在 A 上修改，手动和增稳模式都通过 [CAN FD 指令](../links/README.md)同步。实飞从机首次收到有效选择或重连时也跟随 A，单独修改从机的值会被主机覆盖。俯仰增益和 `roll_controller` 不随此参数同步。
+
+从机的 Links 任务只提交最新选择。Parameters 在值变化时调用 `saveParameterValue("pitch_controller", value)`，锁定和解锁时均可修改。SD 卡可写且 `sd_param_save_enabled=1` 时，Storage 在最后一次 SD 参数变化约 2 秒后自动保存。相同指令不重启计时。
 
 `V_cruise` 为 float32 SD 参数，默认 13 m/s，允许范围 0.1～100 m/s。偏航协调转弯计算直接读取该参数，修改后下一控制周期生效；通过现有参数保存/加载流程持久化，旧文件缺少该项时保留默认值。
 
