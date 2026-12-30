@@ -302,6 +302,10 @@ const FlightParameter *flightParameterTable(size_t &count) {
       {"mt6701_zero", &relativeAngle_offset, 0, 359.99999, "Sensors",
        "MT6701 measurement zero (deg)", ParameterStorage::EEPROM, ParameterEffect::Immediate,
        false},
+      {"ibs_roll_increment_gain", &ibs_roll_increment_gain, 0, 1, "IBS",
+       "Roll increment gain for BA and AC (3-aircraft master, default 0.2)"},
+      {"indi_pitch_increment_gain", &indi_pitch_increment_gain, 0, 1, "INDI",
+       "Local elevator increment gain (default 0.7)"},
   };
   count = sizeof(parameters) / sizeof(parameters[0]);
   return parameters;

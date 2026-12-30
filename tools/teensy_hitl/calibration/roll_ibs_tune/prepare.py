@@ -9,7 +9,8 @@ import build
 from profiles import patched, read
 # k1, k2, angle acceleration, TD horizon, jerk, common, opposing, outer boards only
 BASE=[.5,6,6,.14,130,.20,.10,0]
-TRIALS={'pid':BASE,'base':BASE,'two':BASE[:-1]+[1],
+TRIALS={'stock24':[.5,24,6,.14,130,.20,.20,0],
+        'pid':BASE,'base':BASE,'two':BASE[:-1]+[1],
         'k':[3,10,6,.14,130,.20,.10,0],
         'td':[.5,6,10,.10,180,.20,.10,0],
         'fast':[3,10,10,.10,180,.20,.10,0],
@@ -41,7 +42,7 @@ def compile_nodes(compiler, *, current_allocator=False):
     dst.mkdir(exist_ok=True,parents=True)
     sources=list(build.sources())
     mapping={}
-    specs={'roll_ibs_controller.cpp':[('constexpr float k1 = 0.5f, k2 = 6.0f;', 'const float k1 = trial(0), k2 = trial(1);')],
+    specs={'roll_ibs_controller.cpp':[('constexpr float k1 = 0.5f, k2 = 24.0f;', 'const float k1 = trial(0), k2 = trial(1);')],
     'roll_command_model.cpp':[('constexpr float maxAcceleration = 6.0f;', 'const float maxAcceleration = trial(2);'),('constexpr float filterTime = 0.14f;', 'const float filterTime = trial(3);'),('constexpr float maxJerk = 130.0f;', 'const float maxJerk = trial(4);')],
     }
     if not current_allocator:

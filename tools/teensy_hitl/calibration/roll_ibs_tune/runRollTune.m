@@ -48,8 +48,17 @@ for j=1:numel(names)
         setenv(keys{k},num2str(x(ii(k)),12));
     end
     setenv('COFLY_SIL_IBS',sprintf('%.9g,%.9g,0',x(6:7)));
-    if useStock,setenv('COFLY_SIL_IBS','');end
     [params,files]=coflyReadFlightParams(src,3);
+    if useStock
+        % A stock DLL ignores the trial TD and feedback settings. Do not
+        % silently label a k2=24 run with an archived profile's k2=6.
+        if params.A.roll_controller==2
+            g=params.A.ibs_roll_increment_gain;
+            assert(all(abs(x(:)'-[.5 24 6 .14 130 g g 0])<1e-6), ...
+                'Stock IBS uses k2=24 and a uniform gain. Use trial nodes for archived gains.')
+        end
+        setenv('COFLY_SIL_IBS','');
+    end
     [vars,model]=coflyRtInitWorkspace(cfg);
     if j==1,cleanup=onCleanup(@() close_system(model,0));end
     if ~useStock

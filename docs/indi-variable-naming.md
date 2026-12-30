@@ -46,7 +46,7 @@ denominator      = clamp(cos(phi), 0.5, 1)
 q_ref            = clamp((theta_dot_cmd + r_f*sin(phi))/denominator, -Units::toRadians(120.0f), Units::toRadians(120.0f))
 q_dot_ref        = K_q * (q_ref - q_f)
 G_qe             = valid_airspeed ? G_15 * (clamp(V, 10, 20) / 15)^2 : G_15
-delta_delta_e    = 0.7 * (q_dot_ref - q_dot_meas) / G_qe
+delta_delta_e    = indi_pitch_increment_gain * (q_dot_ref - q_dot_meas) / G_qe
 delta_e_cmd      = delta_e_hat + delta_delta_e
 ```
 
@@ -82,7 +82,7 @@ delta_e_cmd      = delta_e_hat + delta_delta_e
 
 ### 与建库代码的对应关系
 
-初始提交 `c937f38` 的 `src/main.cpp::PITCH_INDI_control()` 在函数中按度计算增量反演，先对称限制舵角到 ±20°，再用固定斜率 0.090909°/μs 和截距 −136.3636° 换成 PWM，内部脉宽限制为 1100～1920 μs。按该公式，±20° 约对应 1280～1720 μs。当前控制器沿用 0.7 倍增量、舵偏限速、命令低通、纯延迟和一阶舵机模型。它从传感器层接收弧度制反馈，使用本机通道 3 的三点标定，将归一化俯仰控制量交给现有混控器。最终 PWM 受本机通道软件行程约束。
+初始提交 `c937f38` 的 `src/main.cpp::PITCH_INDI_control()` 在函数中按度计算增量反演，先对称限制舵角到 ±20°，再用固定斜率 0.090909°/μs 和截距 −136.3636° 换成 PWM，内部脉宽限制为 1100～1920 μs。按该公式，±20° 约对应 1280～1720 μs。当前控制器使用本机参数 `indi_pitch_increment_gain`（默认 0.7）缩放增量，保留舵偏限速、命令低通、纯延迟和一阶舵机模型。它从传感器层接收弧度制反馈，使用本机通道 3 的三点标定，将归一化俯仰控制量交给现有混控器。最终 PWM 受本机通道软件行程约束。
 
 ## 状态与延迟模型
 

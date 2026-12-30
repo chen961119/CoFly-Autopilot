@@ -12,7 +12,7 @@ void RollIbsController::update(const ControlSample &input, const RollFeedback &r
   if (first) allocator = {};
   const float dt = input.imu.dt;
   // TonyFlight/attitude_control/phi_ctl：g=I，dh/du=I，滑模项关闭。
-  constexpr float k1 = 0.5f, k2 = 6.0f;
+  constexpr float k1 = 0.5f, k2 = 24.0f;
   for (int i = 0; i < 2; ++i) {
     auto &model = commands[i];
     if (first) model.reset(out.angleMean[i], out.rateMean[i]);

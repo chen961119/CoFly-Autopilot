@@ -43,7 +43,7 @@ def pair(sc,old,new):
 def make(sc,sets):
     fig,axs=plt.subplots(6,2,figsize=(15,14),sharex=True,sharey='row')
     for col,rows in enumerate(sets):
-        axs[0,col].set_title(['飞控当前增益  k2 = 6','上轮候选增益  k2 = 24'][col],fontsize=12)
+        axs[0,col].set_title(['历史对照  k2 = 6','对照组  k2 = 24'][col],fontsize=12)
         for i,(m,steps,tr,x,d,h) in enumerate(rows):
             c,ls=[(fg.orange,'-'),(fg.blue,'--')][i]
             t=tr[:,0];ti=x[:,0];T=len(ti)/500
@@ -61,8 +61,11 @@ def make(sc,sets):
 
 def main():
     fg.O=OUT
-    for f in (WORK/'screen/angle6').glob('*.csv'):
-        if f.name!='metrics.csv':assert f.read_bytes()==(WORK/'screen/angle6_stock'/f.name).read_bytes()
+    # Old stock nodes used k2=6. New comparisons use isolated trial nodes for k2=6.
+    six='angle6' if (WORK/'low/angle6/complete.txt').is_file() else 'angle6_stock'
+    if (WORK/'screen/angle6_stock/complete.txt').is_file():
+        for f in (WORK/'screen/angle6').glob('*.csv'):
+            if f.name!='metrics.csv':assert f.read_bytes()==(WORK/'screen/angle6_stock'/f.name).read_bytes()
     manifest=json.loads((OLD/'build/sha256.json').read_text())
     current=json.loads((WORK/'build/sha256.json').read_text())
     changed=[k for k in manifest.keys()&current.keys() if manifest[k]!=current[k]]
@@ -74,7 +77,7 @@ def main():
     <p>新分配在控制器内部约束每架机同向副翼的 IBS 角度，后续的俯仰交联和 PWM 量化不计入零和。t90 为指令阶跃到到达实际指令变化量 90% 的平均时间。超调取各阶跃的最大角度。尾段 p、q 取末两秒三机标准差的最大值。主机舵角命令与估计按 50 Hz 记录，三机真实舵面与角速度按 500 Hz 仿真采样。点表内链接可看完整曲线。</p>''']
     allm=[];alls=[]
     for sc in ['low','challenge','high','screen']:
-        sets=[pair(sc,'base','angle6_stock'),pair(sc,'c24','angle24')]
+        sets=[pair(sc,'base',six),pair(sc,'c24','angle24')]
         make(sc,sets)
         cmd=np.loadtxt(WORK/sc/'angle24/command.csv',delimiter=',')
         out.append('<h2>'+fg.titles[sc]+'</h2><p>时刻 s / 滚转 ° / 俯仰 ° / 油门<br>'+'　'.join(' / '.join(f'{a:g}' for a in row[:4]) for row in cmd)+'</p>')

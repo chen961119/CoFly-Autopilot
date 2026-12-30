@@ -54,7 +54,7 @@ SIL_API int sil_descriptor(unsigned index,char *out,unsigned capacity){
 SIL_API int sil_ibs_trial(float common,float opposing,int localDamping){
     if(session || aircraftCount()!=3 || !(common>=0 && common<=1 && opposing>=0 && opposing<=1)
        || (localDamping!=0 && localDamping!=1))return 0;
-    ibsAllocationSettings={common,opposing,localDamping==0};
+    ibsAllocationSettings={localDamping==0,true,common,opposing};
     return 1;
 }
 SIL_API int sil_init(int id,int count){

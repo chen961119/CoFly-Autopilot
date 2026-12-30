@@ -100,14 +100,14 @@ void PitchIndiController::updateRate(const ImuFeedback &imu, uint32_t sampleUs, 
   out.isValid = true;
   // 6. INDI 核心：用实测角加速度作为当前响应，求“还差多少舵偏”。
   //    局部增量模型：q_dot_new ~= q_dot_meas + G_qe*(delta_e_new-delta_e_hat)。
-  //    反演得到：delta_delta_e = (q_dot_ref-q_dot_meas)/G_qe；代码取其 70%。
+  //    反演得到：delta_delta_e = (q_dot_ref-q_dot_meas)/G_qe；默认取其 70%。
   //    imu.ang_acc[1] 已由传感器层差分、滤波，不是在这里对 q_ref 求导。
   //    delta_e_hat_rad 是舵机模型的实际舵偏估计，不是上次发出的目标舵偏。
   //    例：希望增加正俯仰角加速度、且当前响应不足，误差为正；
   //    G 为负，求得负舵偏增量，即升降舵向上修正，方向为抬头。
-  //    0.7 是修正幅度系数，不是积分开关，也不是低通截止频率。
+  //    indi_pitch_increment_gain 仅缩放本拍的舵偏增量。
   const float g_qe = pitchEffectiveness(imu.localAirspeed);
-  const float delta_delta_e_rad = 0.7f * (q_dot_ref_rad_s2 - imu.ang_acc[1]) / g_qe;
+  const float delta_delta_e_rad = indi_pitch_increment_gain * (q_dot_ref_rad_s2 - imu.ang_acc[1]) / g_qe;
   float delta_e_cmd_rad = delta_e_hat_rad + delta_delta_e_rad;
   // 7. 约束舵面命令。先相对“上次最终命令”按 rad/s 限速，
   //    防止反演误差一次生成过大的动作。delta_e_step_max_rad=rad/s*秒，单位 rad。

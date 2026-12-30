@@ -4,8 +4,11 @@
 #include "mixer/common_master_mixer.h"
 
 struct IbsAllocationSettings {
-  float common = 0.20f, opposing = 0.10f;
   bool suppressLocalDamping = true;
+#if defined(COFLY_BUILD_SIL) && COFLY_BUILD_SIL
+  bool trial = false;
+  float common = 0, opposing = 0;
+#endif
 };
 #if defined(COFLY_BUILD_SIL) && COFLY_BUILD_SIL
 inline IbsAllocationSettings ibsAllocationSettings{}; // Set once before starting a local SIL node.

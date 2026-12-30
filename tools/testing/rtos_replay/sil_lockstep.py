@@ -163,6 +163,33 @@ def check_integral_migration(nodes, steps):
     print('OK flexible profiles: legacy on matches current, off matches six zero gains')
 
 
+def check_increment_gains(nodes, steps):
+    # Drive the real parameter reader and compare only PWM, not metadata or logs.
+    def trial(session, roll=2, pitch=1, ibs=.2, indi=.7):
+        profiles = []
+        values = {b'roll_controller:int': roll, b'pitch_controller:int': pitch,
+                  b'ibs_roll_increment_gain:float': ibs, b'indi_pitch_increment_gain:float': indi}
+        for name in 'ABC':
+            raw = (root / 'plants/flexible/params' / name / 'params.cfg').read_bytes()
+            rows = raw.splitlines()[:-1]
+            for key, value in values.items():
+                index, = [i for i, row in enumerate(rows) if row.startswith(key + b'=')]
+                rows[index] = key + b'=' + str(value).encode()
+            body = b'\n'.join(rows) + b'\n'
+            profiles.append(body + b'CRC32=%08x\n' % crc32(body))
+        return [struct.unpack('<5H', row[:10]) for row in replay(nodes, session, steps, profiles)]
+
+    baseline = trial(129)
+    roll = trial(130, ibs=.1)
+    pitch = trial(131, indi=.05)
+    assert any(a[:2] != b[:2] for a, b in zip(baseline, roll))
+    assert any(a[2] != b[2] for a, b in zip(baseline, pitch))
+    assert baseline == trial(132)
+    for mode in (0, 1):
+        assert trial(133 + 2*mode, mode, 0) == trial(134 + 2*mode, mode, 0, .1, .35)
+    print('OK SIL parameter import: IBS and INDI change PWM, both PID modes unchanged')
+
+
 def check(directory, count, steps=100):
     nodes = [Board(directory, i, count) for i in range(1, count + 1)]
     for b in nodes:
@@ -173,6 +200,7 @@ def check(directory, count, steps=100):
     assert first == replay(nodes, 124, steps)
     if count == 3:
         check_integral_migration(nodes, steps)
+        check_increment_gains(nodes, steps)
     print(f'OK SIL count={count}: 2 sessions x {steps} steps, identical PWM and no duplicate runs')
 
 

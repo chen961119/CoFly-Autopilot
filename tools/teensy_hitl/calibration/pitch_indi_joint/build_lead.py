@@ -70,8 +70,8 @@ float testReferenceLimit(){
     }
   }
   out.q_dot_ref = q_dot_ref_rad_s2;''')
-                assert text.count('0.7f * (q_dot_ref_rad_s2 - imu.ang_acc[1])')==1
-                text=text.replace('0.7f * (q_dot_ref_rad_s2 - imu.ang_acc[1])','kacc * (q_dot_ref_rad_s2 - imu.ang_acc[1])')
+                assert text.count('indi_pitch_increment_gain * (q_dot_ref_rad_s2 - imu.ang_acc[1])')==1
+                text=text.replace('indi_pitch_increment_gain * (q_dot_ref_rad_s2 - imu.ang_acc[1])','kacc * (q_dot_ref_rad_s2 - imu.ang_acc[1])')
                 assert text.count('  delta_e_step_rad = constrain(')==1
                 text=text.replace('  delta_e_step_rad = constrain(','''  if (nTrace < 25000) {
     float *row=traceData[nTrace++];

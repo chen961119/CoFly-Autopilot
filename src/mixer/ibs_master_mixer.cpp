@@ -1,6 +1,7 @@
 #include "mixer/ibs_master_mixer.h"
 #include "control/roll_common/roll_feedback.h"
 #include "math/units.h"
+#include "parameters/control_parameters.h"
 #include <Arduino.h>
 #include <cmath>
 
@@ -18,20 +19,25 @@ static_assert(invSum != 0, "Singular three-aircraft IBS allocation");
 
 void IbsAllocator::update(const ControlSample &sample, RollIbsControlOutput &out) {
   // BA、AC 从左向右。aA-aB=left，aC-aA=right，三机 IBS 舵角增量之和为零。
-  // 同相需求驱动整机滚转。反相需求主要激励机翼弯曲，降低该方向的单拍修正量。
   const float u = out.increment[0], vAC = out.increment[1];
-  const float kc = ibsAllocationSettings.common, kd = ibsAllocationSettings.opposing;
-  // Equal gains give the direct segment path (kc=kd=1 passes raw increments).
-  float left, right;
-  if (kc == kd) {
-    left = 1.5f * (kc * u);
-    right = 1.5f * (kc * vAC);
-  } else {
-    const float common = 0.5f * kc * (u + vAC);
-    const float bending = 0.5f * kd * (u - vAC);
-    left = 1.5f * (common + bending);
-    right = 1.5f * (common - bending);
+  const float gain = ControlParameters::ibs_roll_increment_gain;
+  float left = 1.5f * (gain * u);
+  float right = 1.5f * (gain * vAC);
+#if defined(COFLY_BUILD_SIL) && COFLY_BUILD_SIL
+  // Only explicit SIL trials can override the uniform gain for historical comparisons.
+  if (ibsAllocationSettings.trial) {
+    const float kc = ibsAllocationSettings.common, kd = ibsAllocationSettings.opposing;
+    if (kc == kd) {
+      left = 1.5f * (kc * u);
+      right = 1.5f * (kc * vAC);
+    } else {
+      const float common = 0.5f * kc * (u + vAC);
+      const float bending = 0.5f * kd * (u - vAC);
+      left = 1.5f * (common + bending);
+      right = 1.5f * (common - bending);
+    }
   }
+#endif
   // a_i = G_i * Δδ_i。两段加速度差保持不变，只用第三个方程确定公共分量。
   const float center = (left * invB - right * invC) / invSum;
   const float v = sample.rollAirspeed;

@@ -879,6 +879,19 @@ static void checkControllerHistory() {
     indi.updateRate(imu, 4000, out);
     near(out.q_ref, sign * (1.505f + Units::toRadians(10.f)));
   }
+  // At the reference airspeed the first small increment is not slew limited.
+  assert(indi_pitch_increment_gain == .7f);
+  for (float gain : {0.f, .35f, .7f, 1.f}) {
+    indi_pitch_increment_gain = gain;
+    imu.localAirspeed = 15.f;
+    imu.ang_acc[1] = 1.f;
+    indi.updateAttitude(0, imu, true);
+    indi.updateRate(imu, 2000, out);
+    near(out.delta_e_hat, 0);
+    near(out.delta_e_cmd, -gain / indi_pitch_effectiveness);
+  }
+  indi_pitch_increment_gain = .7f;
+  imu = {};
   if (aircraftIsSingle()) return;
 
   RollFeedback feedback;
@@ -1421,17 +1434,39 @@ static void checkRollIbs() {
   assert(sample.intent.roll == RollController::Ibs);
   // Invert the first unbounded step. Test both nonzero segment demands and
   // zero-sum servo angles with unequal control effectiveness.
-  IbsAllocator allocator{};
-  RollIbsControlOutput demand{};
-  demand.increment[0] = 1;
-  demand.increment[1] = -.5f;
-  allocator.update(sample,demand);
-  const float a = -103.85833f*demand.deflectionRad[0];
-  const float b = -100.39639f*demand.deflectionRad[1];
-  const float c = -100.39639f*demand.deflectionRad[2];
-  assert(std::fabs(demand.deflectionRad[0]+demand.deflectionRad[1]+demand.deflectionRad[2])<1e-7f);
-  assert(std::fabs(a-b - 1.5f*(0.0500f+.075f))<1e-6f);
-  assert(std::fabs(c-a - 1.5f*(0.0500f-.075f))<1e-6f);
+  using ControlParameters::ibs_roll_increment_gain;
+  assert(ibs_roll_increment_gain == .2f);
+  for (float gain : {0.f, .2f, .4f, 1.f}) {
+    ibs_roll_increment_gain = gain;
+    IbsAllocator allocator{};
+    RollIbsControlOutput demand{};
+    demand.increment[0] = 1;
+    demand.increment[1] = -.5f;
+    allocator.update(sample,demand);
+    const float a = -103.85833f*demand.deflectionRad[0];
+    const float b = -100.39639f*demand.deflectionRad[1];
+    const float c = -100.39639f*demand.deflectionRad[2];
+    assert(std::fabs(demand.deflectionRad[0]+demand.deflectionRad[1]+demand.deflectionRad[2])<1e-7f);
+    assert(std::fabs(a-b - 1.5f*gain)<1e-6f);
+    assert(std::fabs(c-a + .75f*gain)<1e-6f);
+  }
+  ibs_roll_increment_gain = .2f;
+  // With both references at rest, isolate the rate-error term before allocation.
+  {
+    RollIbsController rateCheck;
+    RollIbsControlOutput result;
+    auto input = sample;
+    for (auto &d : input.peers.dynamics) d = {0,0,input.linkUs,true};
+    auto zero = readRollFeedback(input.imu, input.peers);
+    rateCheck.update(input,zero,true,result);
+    assert(result.valid && result.increment[0]==0);
+    input.linkUs += 2000;
+    input.sampleUs += 2000;
+    for (float &rate : zero.rate) rate = .1f;
+    rateCheck.update(input,zero,false,result);
+    assert(result.valid);
+    for (float delta : result.increment) assert(std::fabs(delta + 2.4f)<1e-6f);
+  }
   sample.intent.targets.segmentedRoll[0] = sample.intent.targets.segmentedRoll[1] = .1f;
   RollIbsController ibs;
   RollIbsControlOutput out;
