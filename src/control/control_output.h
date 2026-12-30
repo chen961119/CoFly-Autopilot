@@ -3,6 +3,7 @@
 
 extern EquivalentRollControlOutput equivalentRollControlOutput;
 extern SegmentedRollControlOutput segmentedRollControlOutput;
+extern RollIbsControlOutput rollIbsControlOutput;
 extern PitchPidControlOutput pitchPidControlOutput;
 extern IndiPitchControlOutput pitchIndiControlOutput;
 extern RollDampingControlOutput rollDampingControlOutput;

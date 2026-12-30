@@ -3,6 +3,7 @@
 #include "control/control_output.h"
 #include "mixer/command_generation.h"
 #include "mixer/mix_controls.h"
+#include "mixer/ibs_master_mixer.h"
 #include "control/master_controller.h"
 #include "flight_mode_manager/control_modes.h"
 #include "control/controller_instances.h"
@@ -42,9 +43,16 @@ void runRateLoops(const Inputs &in, bool modeChanged, Outputs &out) {
   if (aircraftId() == 1) runYawController(input, modeChanged, out.yaw);
 }
 
-// 两种模式都计算本机滚转阻尼。从机同时记录关节角。
+// 只抑制三机 IBS 的本机差动项。B/C 依据本拍锁存的上级命令，保留本机俯仰交联。
 void updateLocalFeedback(const Inputs &in, Outputs &out) {
-  controlControllers().rollDamping.update(in.sample.imu, out.damping);
+  const auto &intent = in.sample.intent;
+  const bool suppress = aircraftCount() == 3 && intent.mode == STABILIZE_MODE &&
+      (aircraftId() == 1 ? out.roll.ibs.selected && ibsAllocationSettings.suppressLocalDamping
+                         : intent.parent.suppressRollDamping);
+  if (suppress)
+    out.damping = {};
+  else
+    controlControllers().rollDamping.update(in.sample.imu, out.damping);
   if (aircraftId() != 1 && in.sides)
     EquivalentRollController::measureConfiguration(in.sample.imu, in.sample.peers, out.roll.configuration);
 }

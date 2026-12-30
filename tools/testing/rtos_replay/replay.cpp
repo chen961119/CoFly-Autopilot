@@ -16,6 +16,7 @@
 #include "control/control_pipeline.h"
 #include "control/control_snapshots.h"
 #include "mixer/mix_controls.h"
+#include "mixer/command_generation.h"
 #include "control/control_output.h"
 #include "links/interaircraft_comm.h"
 #include "parameters/control_parameters.h"
@@ -424,18 +425,24 @@ static void slave(bool left) {
   finishLocal(frame);
   assert(pitchIndiControlOutput.isValid);
   const auto sameImu = frame.sequence;
+  assert(rollDampingControlOutput.dampingCommand != 0);
+  cmd.suppressRollDamping = true;
   cmd.masterContribution.throttle = .375f;
   source.tx.clear();
   assert(sender.setCommandLink(0, cmd));
+  for (unsigned slot : {1u, 2u}) assert(sender.setCommandLink(slot, cmd));
   sender.sendPreparedChildCommands(2);
   append(parent, source.tx);
   pollFlightLinks(peers);
   assert(mixLatestControls(frame) && frame.sequence == sameImu);
+  assert(rollDampingControlOutput.dampingCommand != 0); // still the previous IMU snapshot
   assert(commands.local.throttle == 0 && !processStabilize() && !processManual());
   nowUs += 2000;
   assert(publishImuWork(2, nowUs) == ControlWork::Stabilize);
   finishLocal(frame);
   assert(std::fabs(commands.local.throttle - .375f) < .001f);
+  assert(frame.intent.parent.suppressRollDamping == (aircraftCount()==3));
+  assert((rollDampingControlOutput.dampingCommand == 0) == (aircraftCount()==3));
   cmd.mode = MANUAL_MODE;
   cmd.masterContribution.elevator = -.25f;
   source.tx.clear();
@@ -447,6 +454,7 @@ static void slave(bool left) {
   nowUs += 2000;
   assert(publishImuWork(3, nowUs) == ControlWork::Manual);
   assert(processManual() && mixLatestControls(frame) && currentFlightMode == MANUAL_MODE);
+  assert(!frame.intent.parent.suppressRollDamping && rollDampingControlOutput.dampingCommand != 0);
   assert(std::fabs(commands.local.elevator + .25f) < .001f);
 }
 
@@ -1546,6 +1554,105 @@ static void checkLinkStartup(bool left) {
   assert(std::fabs(configurationControlOutput.measuredRates[slot+2] - .5f) < 1e-6f);
 }
 
+static void checkRollIbs() {
+  // TD returns its old state. Under a constant step r=0.1, the first two
+  // integration steps have a known solution for both sample periods.
+  for (const float dt : {0.002f, 0.005f}) {
+    TrackingDifferentiator td;
+    auto first = td.step(.2f, .1f, dt);
+    assert(first.value == 0 && first.derivative == 0);
+    auto second = td.step(.2f, .1f, dt);
+    assert(second.value == 0 && std::fabs(second.derivative - .1f*dt) < 1e-8f);
+    auto third = td.step(.2f, .1f, dt);
+    assert(std::fabs(third.value - .1f*dt*dt) < 1e-10f);
+    for (int k=0; k<2000; ++k) td.step(.2f, .1f, dt);
+    assert(std::fabs(td.value()-.2f)<1e-6f);
+
+    // In fhan's linear region the initial acceleration is error/h^2.
+    // Both states still advance by dt, independent of the prediction horizon.
+    td.reset(0);
+    td.step(.01f, 5.0f, dt, .1f);
+    const auto next = td.step(.01f, 5.0f, dt, .1f);
+    assert(std::fabs(next.derivative-dt)<1e-8f);
+    assert(std::fabs(td.value()-dt*dt)<1e-10f);
+    for (int k=0; k<1000; ++k) td.step(.01f, 5.0f, dt, .1f);
+    assert(std::fabs(td.value()-.01f)<1e-6f);
+  }
+
+  ControlParameters::roll_controller = 2;
+  ControlParameters::flight_mode = 1;
+  if (aircraftCount() != 3) {
+    assert(readControlIntent({},true).roll == RollController::EquivalentPid);
+    return;
+  }
+  ControlSample sample{};
+  sample.intent = readControlIntent({},true);
+  assert(sample.intent.roll == RollController::Ibs);
+  // Invert the first unbounded step. Test both nonzero segment demands and
+  // zero-sum acceleration, not zero-sum servo angles (different effectiveness).
+  IbsAllocator allocator{};
+  RollIbsControlOutput demand{};
+  demand.increment[0] = 1;
+  demand.increment[1] = -.5f;
+  allocator.update(sample,demand);
+  const float a = -103.85833f*demand.deflectionRad[0];
+  const float b = -100.39639f*demand.deflectionRad[1];
+  const float c = -100.39639f*demand.deflectionRad[2];
+  assert(std::fabs(a+b+c)<1e-6f);
+  assert(std::fabs(a-b - 1.5f*(0.0500f+.075f))<1e-6f);
+  assert(std::fabs(c-a - 1.5f*(0.0500f-.075f))<1e-6f);
+  sample.intent.targets.segmentedRoll[0] = sample.intent.targets.segmentedRoll[1] = .1f;
+  RollIbsController ibs;
+  RollIbsControlOutput out;
+  const auto feedback = readRollFeedback(sample.imu, sample.peers);
+  ibs.update(sample,feedback,true,out);
+  assert(out.selected && !out.valid); // legacy state frame
+  for (int k=0; k<100; ++k) {
+    sample.sampleUs = sample.linkUs = 0xfffff000u + k*2000u;
+    for (auto &d : sample.peers.dynamics) d = {0,0,sample.linkUs,true};
+    ibs.update(sample,feedback,false,out);
+    assert(out.valid);
+    if (k==0) assert(out.deflectionRad[0]==0 && out.deflectionRad[1]==0);
+  }
+  auto roll = mixIbsRoll(out);
+  assert(roll.aircraft[1].left > 0 && roll.aircraft[2].left < 0);
+  assert(roll.aircraft[1].left == roll.aircraft[1].right);
+  assert(std::fabs(roll.aircraft[0].left)<1e-6f);
+  assert(out.estimatedRad[1] > 0 && out.estimatedRad[2] < 0);
+  sample.peers.dynamics[0].receivedUs -= 10001;
+  ibs.update(sample,feedback,false,out);
+  assert(!out.valid && out.selected && mixIbsRoll(out).aircraft[1].left == 0);
+  sample.peers.dynamics[0].receivedUs = sample.linkUs;
+  ibs.update(sample,feedback,false,out);
+  assert(out.valid && out.angleRef[0] == 0 && out.estimatedRad[1] == 0);
+  sample.imu.dt = 0;
+  ibs.update(sample,feedback,false,out);
+  assert(!out.valid);
+
+  // The 1 -> 2 -> 1 transitions must restart both controller histories.
+  resetControlPipeline();
+  AircraftPeerState peers{};
+  ControlSample frame{};
+  uint32_t epoch = 0;
+  for (int mode : {1,2,1,2,0}) {
+    nowUs += 2000;
+    ang_vel_filtered[0] = .25f;
+    for (auto &d : peers.dynamics) d = {0,0,nowUs,true};
+    publishPeerSamples(LinkSide::Both,peers);
+    ControlParameters::roll_controller = mode;
+    assert(publishStep(0,nowUs)==ControlWork::Stabilize && processStabilize());
+    assert(mixLatestControls(frame) && frame.rollEpoch != epoch);
+    epoch = frame.rollEpoch;
+    assert(rollIbsControlOutput.selected == (mode==2));
+    assert(rollIbsControlOutput.valid == (mode==2));
+    assert((rollDampingControlOutput.dampingCommand==0) == (mode==2));
+    for (int i : {0,1}) assert(slaveCommands[i].suppressRollDamping == (mode==2));
+    assert(segmentedRollControlOutput.selected == (mode==1));
+    if (mode==2) assert(equivalentRollControlOutput.pidOutput==0);
+  }
+  std::puts("OK three-aircraft IBS: TD, allocation, freshness, rollover, reset and switching");
+}
+
 int main(int argc, char **argv) {
   checkFlexibleServoDelay();
   checkFlexibleThrottle();
@@ -1590,6 +1697,7 @@ int main(int argc, char **argv) {
     checkAirspeedFilter();
     checkMissingPressure();
     checkThrottleHandover();
+    checkRollIbs();
   }
   assert(!criticalDepth);
   std::printf("OK count=%d role=%s\n", aircraftCount(), argv[1]);

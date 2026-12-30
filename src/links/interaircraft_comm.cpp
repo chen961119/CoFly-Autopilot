@@ -1,4 +1,5 @@
 #include "hil/hil_clock.h"
+#include "control/roll_common/roll_feedback.h"
 #if COFLY_BUILD_HIL
 #include "hil/hil_serial_hooks.h"
 #endif
@@ -82,8 +83,12 @@ bool AircraftCommandLink::setCommandLink(unsigned int index, const SlaveCommand 
   for (unsigned field = 0; field < 5; ++field)
     commandPayload.controlOutputs[offset + field] = encode(values[field]);
   const float scaledPitch = command.target.pitch * CommandPayload::ANGLE_SCALE;
-  commandPayload.pitchAngles[index] = static_cast<int16_t>(
-      scaledPitch + (scaledPitch >= 0.0f ? 0.5f : -0.5f));
+  if (aircraftCount() != 3 || index != 2)
+    commandPayload.pitchAngles[index] = static_cast<int16_t>(
+        scaledPitch + (scaledPitch >= 0.0f ? 0.5f : -0.5f));
+  if (aircraftCount() == 3 && index == 0)
+    commandPayload.pitchAngles[2] = command.mode == STABILIZE_MODE && command.suppressRollDamping
+        ? CommandPayload::NO_LOCAL_DAMPING : 0;
   commandPayload.controlMode = static_cast<uint8_t>(command.mode);
   return true;
 }
@@ -201,6 +206,8 @@ const SlaveCommand &AircraftCommandLink::getCommandLink() {
   const unsigned offset = localSlot * 5;
   SlaveCommand command;
   command.mode = static_cast<FlightMode>(commandPayload.controlMode);
+  command.suppressRollDamping = aircraftCount() == 3 && localSlot == 0 && command.mode == STABILIZE_MODE &&
+      commandPayload.pitchAngles[2] == CommandPayload::NO_LOCAL_DAMPING;
   command.target.pitch = commandPayload.pitchAngles[localSlot] / CommandPayload::ANGLE_SCALE;
   command.masterContribution.aileron1 = commandPayload.controlOutputs[offset] / CONTROL_OUTPUT_SCALE;
   command.masterContribution.aileron2 = commandPayload.controlOutputs[offset + 1] / CONTROL_OUTPUT_SCALE;
@@ -227,8 +234,10 @@ void AircraftCommandLink::printReceivedData(int enabled) {
   output.print("controlOutputs ([-1,1]): ");
   for (int16_t value : commandPayload.controlOutputs) output.printf("%d ", static_cast<int>(value/CONTROL_OUTPUT_SCALE));
   output.print("\npitchAngles (deg): ");
-  for (int16_t value : commandPayload.pitchAngles)
-    output.printf("%.3f ", Units::toDegrees(value / CommandPayload::ANGLE_SCALE));
+  for (unsigned i = 0; i < (aircraftCount() == 3 ? 1u : CHILD_COUNT); ++i)
+    output.printf("%.3f ", Units::toDegrees(commandPayload.pitchAngles[i] / CommandPayload::ANGLE_SCALE));
+  if (aircraftCount() == 3)
+    output.printf("suppressRollDamping=%d", parsedCommand.suppressRollDamping);
   output.println("\n=============");
   output.send();
 }
@@ -295,6 +304,13 @@ bool AircraftSensorLink::receiveSensorData(AircraftPeerState &peers, int debug) 
     std::memcpy(&sensorPayload, receiveBuffer + HEADER_SIZE, sizeof(sensorPayload));
     recordReception(receivePort, receivedUs, sensorPayload.sendTimeUs, sensorPayload.receiveTimeUs);
     getSensorLink(peers);
+    if (aircraftCount() == 3) {
+      auto &d = peers.dynamics[expectedLeft ? 0 : 1];
+      d.valid = sensorPayload.relativeAngles[0] == SensorPayload::IBS_V1;
+      d.acceleration = sensorPayload.relativeAngles[1] / 500.0f;
+      d.coupling = sensorPayload.relativeAngles[2] / 10000.0f;
+      d.receivedUs = receivedUs;
+    }
     updated = dataReceived = true;
     receivedFrameCount = sequence;
     lastReceiveTimeMs = receivedMs;
@@ -321,9 +337,14 @@ void AircraftSensorLink::printReceivedData(int enabled) {
   output.printf("\n=== Sensor frame #%lu ===\n",
                    static_cast<unsigned long>(receivedFrameCount));
   output.printf("isLeft: %u\n", sensorPayload.isLeft ? 1u : 0u);
-  output.print("relativeAngles (deg): ");
-  for (int16_t value : sensorPayload.relativeAngles)
-    output.printf("%.3f ", Units::toDegrees(value / SensorPayload::ANGLE_SCALE));
+  if (aircraftCount() == 3 && sensorPayload.relativeAngles[0] == SensorPayload::IBS_V1) {
+    output.printf("IBS p_dot (rad/s^2): %.3f, phi_dot-p (rad/s): %.4f",
+                  sensorPayload.relativeAngles[1] / 500.0f, sensorPayload.relativeAngles[2] / 10000.0f);
+  } else {
+    output.print("relativeAngles (deg): ");
+    for (int16_t value : sensorPayload.relativeAngles)
+      output.printf("%.3f ", Units::toDegrees(value / SensorPayload::ANGLE_SCALE));
+  }
   output.print("\nrollRates (deg/s): ");
   for (int16_t value : sensorPayload.rollRates)
     output.printf("%.3f ", Units::toDegrees(value / SensorPayload::ANGLE_SCALE));
@@ -381,6 +402,14 @@ void AircraftSensorLink::setSensorLink(const LocalLinkState &local, const Aircra
     sensorPayload.rollAngles[index] = encode(roll);
     sensorPayload.pitchAngles[index] = encode(pitch);
     sensorPayload.yawAngles[index] = encode(yaw);
+  }
+  if (aircraftCount() == 3 && finiteRollValue(local.rollAcceleration) &&
+      finiteRollValue(local.rollCoupling) && finiteRollValue(local.attitude[0]) &&
+      finiteRollValue(local.rollRate) && fabsf(local.rollCoupling) <= 3.2767f &&
+      fabsf(local.rollAcceleration) <= 65.534f) {
+    sensorPayload.relativeAngles[0] = SensorPayload::IBS_V1;
+    sensorPayload.relativeAngles[1] = encode(0.5f * local.rollAcceleration);
+    sensorPayload.relativeAngles[2] = encode(10.0f * local.rollCoupling);
   }
 }
 

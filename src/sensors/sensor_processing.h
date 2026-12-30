@@ -39,6 +39,7 @@ struct AuxiliarySampleTimes {
   float rotateZero = 0;
 };
 AuxiliarySampleTimes lastAuxiliarySampleTimes();
+float freshLocalAirspeed(); // 本机最近一次有效测量，超时返回负值。
 // 统一测量接口：三轴顺序 X/Y/Z；角速度 rad/s、角加速度 rad/s²、加速度 m/s²。
 // X 轴方向与原控制/日志使用方向一致；安装轴映射在传感器层完成。
 extern float ang_vel[3];

@@ -1,0 +1,2 @@
+# Preserve CRC32 of the saved three-board parameter profiles on checkout.
+**/params.cfg -text

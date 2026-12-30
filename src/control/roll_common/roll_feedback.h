@@ -2,7 +2,7 @@
 #include "config/aircraft_config.h"
 #include <cstring>
 
-// 每拍只采集一次 A、B、C… 的滚转角和机体 p，两种控制器只读同一份数据。
+// 每拍只采集一次 A、B、C… 的滚转角和机体 p，各控制器只读同一份数据。
 struct RollFeedback {
   float angle[aircraftCount()]{}; // rad
   float rate[aircraftCount()]{};  // rad/s

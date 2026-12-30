@@ -37,7 +37,30 @@ TonyAircraft::TonyAircraft(const std::string& path){
     geometry();
     simpleFEM();
     V raw(n); read(raw.data(),n);x0=pack(raw);read(raw.data(),n);dx0=pack(raw);
+    // Three-aircraft flight fit. Apply after FEM assembly, before constructing
+    // gravity loads. Do not apply this airframe fit to the five-aircraft case.
+    if(count==3){
+        double fit[2]; read(fit,2);
+        redistributeMass(fit[0],fit[1]);
+    }
     require(file.peek()==EOF,"Invalid case length");
+}
+void TonyAircraft::redistributeMass(double tailDeltaKg,double centerInertia){
+    require(count==3 && centerInertia>=0,"Invalid three-aircraft inertia correction");
+    for(int i=0;i<count;++i){
+        auto& m=mass[engine(i)];
+        m.topLeftCorner<3,3>()-=tailDeltaKg*R::Identity();
+        // Local axes at the spar are span, forward, up.
+        m(3,3)+=centerInertia;
+        m(5,5)+=centerInertia;
+        require(m.llt().info()==Success,"Invalid center mass");
+        const int first=4*count+1+6*i;
+        double total=0;
+        for(int j=first;j<first+6;++j)total+=mass[j](0,0);
+        require(total>0 && total+tailDeltaKg>0,"Invalid tail mass");
+        const double scale=1+tailDeltaKg/total;
+        for(int j=first;j<first+6;++j)mass[j]*=scale;
+    }
 }
 int TonyAircraft::external(int j)const {
     int a=6*(ng+ne),i=j-a;

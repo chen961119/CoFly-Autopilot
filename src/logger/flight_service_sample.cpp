@@ -56,6 +56,7 @@ void captureFlightServices(FlightServiceSample &s, const ControlSample *mixed) {
   s.targets = targets;
   s.equivalentRollControlOutput = equivalentRollControlOutput;
   s.segmentedRollControlOutput = segmentedRollControlOutput;
+  s.rollIbsControlOutput = rollIbsControlOutput;
   s.pitchPidControlOutput = pitchPidControlOutput;
   s.pitchIndiControlOutput = pitchIndiControlOutput;
   s.rollDampingControlOutput = rollDampingControlOutput;

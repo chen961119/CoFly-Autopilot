@@ -1,4 +1,5 @@
 #pragma once
+#include <stdint.h>
 
 // 数值同时用于机间控制帧。
 enum FlightMode {
@@ -7,6 +8,7 @@ enum FlightMode {
 };
 
 enum class PitchController { PID = 0, INDI = 1 };
+enum class RollController { EquivalentPid = 0, SegmentedPid = 1, Ibs = 2 };
 
 // 所有模式：roll/pitch 为角度（rad），yawRate 为偏航角速度（rad/s），throttle 为 0～1。
 // 从机接收的 pitch 同样为 rad；主机遥控直通量另存于 manual_input。
@@ -27,6 +29,12 @@ constexpr unsigned CONTROL_AIRCRAFT_SLOTS = 6;
 struct AircraftPeerState {
   float attitude[CONTROL_AIRCRAFT_SLOTS][3]{};
   float rollRate[CONTROL_AIRCRAFT_SLOTS]{};
+  // 三机 B、C 的附加反馈。时间戳使用主机本地接收时钟。
+  struct RollDynamics {
+    float acceleration, coupling;
+    uint32_t receivedUs;
+    bool valid;
+  } dynamics[2]{};
 };
 
 struct IndiPitchControlOutput {
@@ -73,6 +81,15 @@ struct SegmentedRollControlOutput {
   float pidOutputs[CONTROL_AIRCRAFT_SLOTS] = {}; // 与原滚转 PID 同尺度
 };
 
+struct RollIbsControlOutput {
+  bool selected = false, valid = false;
+  // BA、AC，单位 rad、rad/s、rad/s²。
+  float angleMean[2]{}, angleRef[2]{}, rateMean[2]{}, rateRef[2]{};
+  float acceleration[2]{}, accelerationRef[2]{}, increment[2]{};
+  // A、B、C，各机同向副翼，配平相对量，下偏为正。
+  float deflectionRad[3]{}, estimatedRad[3]{};
+};
+
 struct YawRateControlOutput {
   float pidOutput = 0; // 偏航角速度 PID 控制量，供后续混控分配（当前实际执行器为油门差动）。
   // 已乘对应增益的控制分量；四项之和等于 pidOutput，未启用时均为 0。
@@ -114,6 +131,7 @@ struct SlaveCommand {
   FlightMode mode = MANUAL_MODE;
   SlaveControlTargets target;
   ActuatorCommand masterContribution; // 上级已换算的执行器贡献；手动为全量，增稳升降舵为前馈。融合不再缩放，elevator 下偏为正。
+  bool suppressRollDamping = false; // 三机 IBS，随主机同一拍的舵令锁存。
 };
 
 struct ControlCycleOutput {

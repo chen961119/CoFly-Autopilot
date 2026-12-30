@@ -24,6 +24,7 @@ def sources():
         'tasks': 'control_task airspeed_task',
         'airspeed': 'throttle_controller',
         'mixer': ('common_master_mixer equivalent_master_mixer segmented_master_mixer '
+                        'ibs_master_mixer aileron_actuator_model '
                         'slave_mixer command_fusion command_generation mix_controls'),
         'config': 'aircraft_config',
         'mixer/actuators': 'actuator_output',

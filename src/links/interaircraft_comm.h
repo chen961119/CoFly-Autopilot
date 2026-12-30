@@ -45,6 +45,7 @@ private:
 #pragma pack(push, 1)
   struct CommandPayload {
     static constexpr float ANGLE_SCALE = 1000.0f;
+    static constexpr int16_t NO_LOCAL_DAMPING = 0x4944; // 三机专用，复用空闲的 pitchAngles[2]。
     uint8_t controlMode = MANUAL_MODE;
     // 每槽位依次为副翼1、副翼2、油门、方向舵、升降舵，int16 定点逻辑量（真实值 ×4096）；副翼和升降舵均下偏为正。
     // 原构造函数的低油门默认值移到载荷初始化，不在构造函数中处理协议。
@@ -83,6 +84,7 @@ void initializeCommandLinks();
 struct LocalLinkState {
   float attitude[3]{};
   float rollRate = 0;
+  float rollAcceleration = 0, rollCoupling = 0;
 };
 
 // 每个对象管理一条状态链；A 使用 left/right，从机只使用所在侧对象。
@@ -109,6 +111,8 @@ private:
 #pragma pack(push, 1)
   struct SensorPayload {
     static constexpr float ANGLE_SCALE = 1000.0f;
+    // 仅三机：三个无需转发关节差的槽位保存标记、p_dot 和 phi_dot-p。
+    static constexpr int16_t IBS_V1 = 0x4941;
     bool isLeft = false; // 左链 true（B/D/F），右链 false（C/E/G）。
     int16_t relativeAngles[CHILD_COUNT] = {}; // 0.001 rad，相邻 IMU 滚转角差。
     int16_t rollRates[CHILD_COUNT] = {};      // 各发送机滤波后的滚转角速度，0.001 rad/s。

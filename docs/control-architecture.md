@@ -1,5 +1,7 @@
 # 控制架构
 
+三机主机还可选择 `roll_controller=2` 使用[分段增量式反步法](roll-ibs.md)。[指令模型](../src/control/command_model/) 独立于 [IBS 控制器](../src/control/roll_ibs/)，后者每拍完成两个区段的角度、速率和增量计算，交给[专用分配器](../src/mixer/ibs_master_mixer.cpp)转换为三机同向副翼贡献。
+
 多机增稳默认使用等效滚转 PID。主机选择 `roll_controller=1` 时，[分段滚转 PID](segmented-roll.md) 复用原增益，每段独立计算。每段的 PID 输出只分配给该段两端机身的四片副翼，共享机身逐片叠加两段贡献。分段模式下各机跟踪共同俯仰指令。
 
 [Control](../src/control/) 的顶层保留计算流程、快照、控制器实例和公共数据类型。模式选择见 [Flight Mode Manager](../src/flight_mode_manager/)，油门计算见 [Airspeed](../src/airspeed/)。控制器按功能放在 `equivalent_roll/`、`segmented_roll/`、`roll_damping/`、`pitch_pid/`、`pitch_indi/`和 `yaw_rate_pid/`。`roll_common/` 提供滚转反馈和滚转输出滤波。俯仰 PID 和各路滚转 PID 复用 [CascadePid](../src/control/cascade_pid.h)，俯仰 PID 和 INDI 复用 [机体角速度换算](../src/control/pitch_common/pitch_kinematics.h)。等效滚转控制器内部计算构型，保留单独的构型参数、输出字段和日志。分段模式仅替换滚转算法。

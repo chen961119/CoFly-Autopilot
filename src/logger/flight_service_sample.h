@@ -20,6 +20,7 @@ struct FlightServiceSample {
   ControlTargets targets;
   EquivalentRollControlOutput equivalentRollControlOutput;
   SegmentedRollControlOutput segmentedRollControlOutput;
+  RollIbsControlOutput rollIbsControlOutput;
   PitchPidControlOutput pitchPidControlOutput;
   IndiPitchControlOutput pitchIndiControlOutput;
   RollDampingControlOutput rollDampingControlOutput;

@@ -1,0 +1,264 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>三机 SIL 全程曲线与条件对比</title>
+<style>__CSS__
+body{max-width:1290px;padding:16px 3.2% 5em}h1{font-size:1.7em;margin:.35em 0}.bar{background:#edf5f6;gap:1em;padding:.65em 1em}.bar select{width:100%;padding:.38em;font-size:.94em}nav{display:flex;gap:1.4em;flex-wrap:wrap;font-size:.94em}#choices{display:flex;gap:.38em;flex-wrap:wrap;margin:.9em 0}button{color:#184053;background:#eff4f7;border:1px solid #dae3e8;padding:.42em .72em;margin:0;font-weight:600;font-size:.91em;line-height:1.35}button:hover{border-color:#126473}button.sel{background:#135563;color:white;border-color:#135563}#toolbar{display:flex;gap:.5em;flex-wrap:wrap;align-items:center;margin:0 0 .65em}#toolbar label{font-size:14px}.row{margin:.5em 0 1.5em}.row h3,.rh{margin:0;font-size:16px}.rh,.status{display:flex;justify-content:space-between;align-items:center;gap:.7em;flex-wrap:wrap}.rh{border-bottom:1px solid #dae5eb;padding:6px 0}.plots{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1.4em}.plots.single{grid-template-columns:minmax(0,1fr)}canvas{display:block;touch-action:pan-y;width:100%;height:198px;cursor:crosshair;background:white;user-select:none}.line-panel{position:relative;min-width:0}.readout{font:14px/1.4 "Segoe UI","Microsoft YaHei",sans-serif;min-height:22px;font-variant-numeric:tabular-nums}.cursor{position:absolute;top:8px;height:153px;pointer-events:none;border-left:1px solid #374f5e}.brush{background:#197c961c;border:1px solid #2b779980;height:152px;position:absolute;top:8px;pointer-events:none}.rh span{font-size:14px}.key{display:inline-block;padding-left:1em;font-weight:600}.label{font-weight:700;font-size:15px;line-height:1.35}.status{font-size:14px;color:#4b6471}.status button{background:white}.files{font-size:14px;margin-top:.18em}.files a{margin-left:.5em}#alert{color:#92400e;background:#fff5e1;padding:5px 10px;margin:6px 0}#alert:empty{display:none}#top{position:sticky;z-index:5;top:0;background:#fff;border-bottom:1px solid #cad8e1;padding:8px 0}#grid td{font-size:14px}#hint{margin:7px 0 5px;color:#44606d;font-size:.89em}.note{margin-top:4px;font-size:.88em;color:#4c6674}#clockval{font-variant-numeric:tabular-nums;color:#075763;font-weight:700}.fallback{display:grid;grid-template-columns:1fr 1fr;gap:12px}#loading{padding:.5em;color:#436273}a{cursor:pointer}#top .titles{display:grid;grid-template-columns:1fr 1fr;gap:1em;margin-top:.4em}.title{padding:.4em .6em;background:#f3f7f9;border-left:4px solid #2563a6}.title:last-child{border-color:#bc4323}
+@media(max-width:720px){.plots{grid-template-columns:1fr;gap:8px}.bar{display:flex;flex-direction:column;font-size:14px}#top{position:static}#top .titles{display:none}.label{font-size:14px}.readout:before{content:attr(data-tag);font-weight:bold}button{font-size:.83em}}
+@media print{#top{position:static}canvas{width:100%;height:auto}.row{break-inside:avoid}.status,#toolbar,#hint,#choices,.bar{display:none}}
+</style></head><body>
+<nav><a href="Report.html">七组对照报告</a><a href="Gallery.html">93 张全程原图</a><a href="#conditions">条件与指标</a><a href="tables/conditions.csv">逐次条件 CSV</a></nav>
+<h1>三机 SIL 全程曲线</h1>
+<div id="choices"></div><div class="bar"><label>左侧试验<select id="l"></select></label><label>右侧试验<select id="r"></select></label></div>
+<div id="alert"></div>
+<p id="hint">默认显示首拍到末拍。左右拖动选择时间段，双击恢复全程。移动光标查看各图同一时刻的读数，按各自采样率取最近一拍。</p>
+<div id="top">
+<div id="toolbar"><button id="both" class="sel">双栏原始波形</button><button id="overlay">同一信号叠加</button><label id="splitCtl"><input type="checkbox" id="independent"> 左右纵轴独立</label>
+<label><input type="checkbox" id="zero"> 只看舵面</label>
+<button id="reset">恢复全程</button><span id="range"></span> <span id="clockval"></span></div>
+<div class="titles"><div id="infoL" class="title"></div><div id="infoR" class="title"></div></div>
+</div>
+<details id="matlab"><summary style="cursor:pointer;color:#006c79;margin:.5em 0;font-weight:600">并排看本组两张 MATLAB 全程图，点击可看原尺寸</summary><div class="fallback"><a id="linkL" target="_blank"><img id="matL" loading="lazy" alt="左侧完整时程"></a><a id="linkR" target="_blank"><img id="matR" loading="lazy" alt="右侧完整时程"></a></div></details>
+<div id="loading">正在载入时程…</div><div id="charts"></div>
+<div class="note">图中每条线按原始时序逐点绘制，无滑动平均或峰值提取。网页读数中角速度保留 3～4 位小数，其余角度和空速保留 4 位，完整精度见 CSV 和 FIG。实线为响应，虚线为指令。两次时长不同时，较短的曲线在末拍处结束。舵面余量为距最近 PWM 端点的距离，零表示到达端点。</div>
+<h2 id="conditions">条件与结果</h2><label><input type="checkbox" id="diff"> 只看差异</label>　
+<a href="#l">返回曲线选择</a><table id="grid"></table>
+<p>共用条件为校正后的柔性三机模型，初始空速 10 m/s，三机增稳。50 Hz 采样帧统计与 500 Hz 触限拍分开，详见<a href="tables/runs.csv">时序统计</a>。首轮的参数文件为载入前基表，模式按试验编号在内存切换。部分试验未单独记录升降舵实角，相应曲线留空。</p>
+__BLOBS__
+<script>
+const rows=__ROWS__;
+const E=id=>document.getElementById(id);
+const data=new Map(rows.map(x=>[+x['编号'],x]));
+const options=[[76,77,'01 换回刚性内环'],[82,86,'02 只恢复 Kp'],[32,82,'03 升降舵延迟'],[15,20,'04 分段 PID'],[3,4,'05 统一与分解'],[35,36,'06 同相增益'],[23,26,'07 PID 与 INDI']];
+const L=E('l'),R=E('r');
+for(const row of rows) for(const s of [L,R])s.add(new Option([row.编号,row.场景,row.方案,row.时序].join('  ·  '),Number(row.编号)));
+function table(){
+const a=data.get(+L.value),b=data.get(+R.value), tbl=E('grid');
+tbl.replaceChildren();
+const head=(k,x,y)=>{const r=tbl.insertRow();for(const v of [k,x,y]){const th=document.createElement('th');th.textContent=v;r.appendChild(th)}};
+E('alert').textContent= a.场景!=b.场景 || a.油门!=b.油门 || ((a.时序=='early')!=(b.时序=='early')) ? '注意，两侧场景、油门模式或飞控版本有差别，无法直接归因于单一参数。':'';
+const result=['Vmin_m_s','Vmax_m_s','副翼触限拍','升降舵触限拍','总拍数','滚转RMSE_deg','俯仰RMSE_deg'];
+for (const [title,keys] of [['条件',Object.keys(a).filter(k=>![...result,'数据文件','参数目录','编号'].includes(k))],['结果',result],['来源',['数据文件','参数目录']]]){
+head(title,'试验 '+a.编号,'试验 '+b.编号);
+for (const k of keys){
+const different=a[k]!==b[k];
+if(!different&&(E('diff').checked||a[k]==''))continue;
+const tr=tbl.insertRow();if(different)tr.className='diff';tr.insertCell().textContent=k.replaceAll('_',' ');
+for (const x of [a,b]){const cell=tr.insertCell();if(k=='数据文件'||k=='参数目录'){const link=document.createElement('a');link.href=x[k]+(k=='参数目录'?'/A/params.cfg':'');link.textContent=k=='数据文件'?'原始时序 CSV':'A 机参数表';cell.appendChild(link)}else cell.textContent=x[k]||'—'}
+}}}
+
+const colors=['#214e76','#c64e24','#008474','#3e4f5b'];
+const groups=[
+ ['整机滚转角','°',['phi','ref'],['滚转响应','指令']],
+ ['三机俯仰角','°',['thetaA','thetaB','thetaC','thetaRef'],['A','B','C','指令']],
+ ['三机滚转角速度 p','°/s',['pA','pB','pC'],['A','B','C']],
+ ['三机俯仰角速度 q','°/s',['qA','qB','qC'],['A','B','C']],
+ ['A 机空速','m/s',['air'],['空速']],
+ ['升降舵实际角度相对初始配平的变化','°',['deA','deB','deC'],['A','B','C']],
+ ['副翼和升降舵 PWM 最小余量','μs',['ail','ele'],['副翼','升降舵']],
+ ['滚转反相分量 (pB−pC)/4','°/s',['pDiff'],['反相角速度']],
+ ['俯仰反相分量 (qB−qC)/2','°/s',['qDiff'],['反相角速度']]
+];
+const splitSignals=[
+ ['整机滚转角','°','phi','ref'],['A 机俯仰角','°','thetaA','thetaRef'],
+ ['B 机俯仰角','°','thetaB','thetaRef'],['C 机俯仰角','°','thetaC','thetaRef'],
+ ['B、C 俯仰角差','°','thetaSpan'],['滚转反相分量 (pB−pC)/4','°/s','pDiff'],
+ ['俯仰反相分量 (qB−qC)/2','°/s','qDiff'],['A 机空速','m/s','air'],
+ ['副翼 PWM 最小余量','μs','ail'],['升降舵 PWM 最小余量','μs','ele'],
+ ['B 机升降舵相对配平角','°','deB'],['C 机升降舵相对配平角','°','deC']
+];
+let loaded=[],ids=[],generation=0,plots=[],start=0,end=1,total=1,single=false,anchor=null;
+const cache=new Map();
+async function curves(id){
+ if(cache.has(id))return cache.get(id);
+ const src=atob(E('raw'+id).textContent.trim());
+ const bytes=new Uint8Array(src.length);for(let i=0;i<src.length;i++)bytes[i]=src.charCodeAt(i);
+ const unpacked=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+ const result=await new Response(unpacked).json();
+ if(cache.size>=4)cache.delete(cache.keys().next().value);
+ cache.set(id,result);return result;
+}
+const make=(name,cls,target)=>{const e=document.createElement(name);e.className=cls;target.append(e);return e};
+const fmt=(v,n=3)=>Number(v.toFixed(n)).toString();
+const file=(id,ext)=>'original/'+id+'.'+ext;
+function header(id,element){
+ const m=data.get(+id);
+ element.innerHTML='<div class="label">'+id+'　'+m.滚转+' + '+m.俯仰+'　'+m.方案+'　'+m.时长_s+' s</div>'+
+ '<div class="files">升降舵 '+m.升降舵纯延迟_ms+' ms · '+m.舵面更新_Hz+' Hz'+
+ '　<a target="_blank" href="'+file(id,'png')+'">PNG 原图</a><a href="'+file(id,'fig')+'">MATLAB FIG</a></div>';
+}
+function series(side,key,label,c,dashed=false){
+ const array=loaded[side][key];
+ if(!array||!array.length)return null;
+ return {array,hz:array.length / (+data.get(+ids[side]).时长_s),key,label,c,dashed};
+}
+function range(ss){
+ let lo=Infinity,hi=-Infinity;
+ for(const s of ss){
+  const endIndex=Math.min(s.array.length,Math.floor(end*s.hz)+1);
+  for(let i=Math.max(0,Math.floor(start*s.hz));i<endIndex;i++){
+   const v=s.array[i];if(v<lo)lo=v;if(v>hi)hi=v;
+  }
+ }
+ if(!Number.isFinite(lo))return [-1,1];
+ const pad=Math.max(.0005,(hi-lo)*.09);
+ if(hi-lo<.0001)return [lo-.01,hi+.01];
+ return [lo-pad,hi+pad];
+}
+function limits(full){
+ const a=full[0],b=full[1],ideal=(b-a)/4;
+ const base=Math.pow(10,Math.floor(Math.log10(ideal)));
+ const step=[1,2,2.5,5,10].find(v=>v*base>=ideal)*base;
+ const ticks=[];
+ for(let v=Math.ceil(a/step)*step;v<=b+step*1e-6;v+=step)ticks.push(fmt(v,5));
+ return ticks;
+}
+function paint(p){
+ const canvas=p.canvas,w=canvas.clientWidth,h=canvas.clientHeight;
+ if(!w)return;
+ const dpr=Math.min(3,Math.max(1.5,window.devicePixelRatio||1));
+ canvas.width=Math.ceil(w*dpr);canvas.height=Math.ceil(h*dpr);
+ const g=canvas.getContext('2d');
+ g.scale(dpr,dpr);g.font='12px "Segoe UI", sans-serif';
+ const [low,high]=p.bounds,ticks=limits(p.bounds);
+ const l=Math.max(42,...ticks.map(x=>g.measureText(x).width+13)), r=w-23;
+ const y0=8,y1=h-34;
+ const X=t=>l+(t-start)*(r-l)/(end-start),Y=v=>y1-(v-low)*(y1-y0)/(high-low);
+ p.X=X;p.left=l;p.right=r;
+ g.fillStyle='#fff';g.fillRect(0,0,w,h);g.lineWidth=1;
+ const rule=(x1,y1,x2,y2,color)=>{g.strokeStyle=color;g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke()};
+ g.fillStyle='#486371';g.textAlign='right';
+ for(const s of ticks){let y=Y(+s);rule(l,y,r,y,+s===0?'#b2c3cd':'#dce6eb');g.fillText(s,l-8,y+4)}
+ const n=Math.max(2,Math.min(10,Math.floor((r-l)/79)));
+ g.textAlign='center';
+ for(let i=0;i<=n;i++){
+  const t=start+(end-start)*i/n,x=X(t);rule(x,y0,x,y1,'#e3eaef');g.fillText(fmt(t,3),x,y1+16)
+ }
+ g.fillText('时间 (s)',(r+l)/2,h-2);
+ g.save();g.beginPath();g.rect(l,y0,r-l,y1-y0);g.clip();
+ let has=false;
+ for(const s of p.ss){
+  const a=Math.max(0,Math.floor(start*s.hz)),b=Math.min(s.array.length-1,Math.ceil(end*s.hz));
+  if(b<a)continue;
+  has=true;g.beginPath();g.setLineDash(s.dashed?[6,4]:[]);g.strokeStyle=s.c;g.lineWidth=s.dashed?1.45:1.6;g.lineJoin='round';
+  for(let i=a;i<=b;i++){
+   const x=X(i/s.hz),y=Y(s.array[i]);
+   if(i===a)g.moveTo(x,y);
+   else{if(s.dashed)g.lineTo(x,Y(s.array[i-1]));g.lineTo(x,y)}
+  }
+  g.stroke();
+  if((end-start)*s.hz<80){g.fillStyle=s.c;for(let i=a;i<=b;i++){g.beginPath();g.arc(X(i/s.hz),Y(s.array[i]),2,0,Math.PI*2);g.fill()}}
+ }
+ g.restore();
+ if(!has)g.fillText(p.ss.length?'该次试验已结束':'该次试验未记录这项信号',(r+l)/2,h/2)
+}
+function pointer(p,e){
+ const x=e.clientX-p.canvas.getBoundingClientRect().left;
+ return start+(end-start)*Math.max(0,Math.min(1,(x-p.left)/(p.right-p.left)));
+}
+function point(t){
+ E('clockval').textContent='t = '+t.toFixed(3)+' s';
+ for (const p of plots) {
+  p.cursor.hidden=false;p.cursor.style.left=p.X(t)+'px';
+  p.read.innerHTML=p.ss.map(s=>{
+   const i=Math.min(s.array.length-1,Math.round(t*s.hz));
+   const show=t<=s.array.length/s.hz+1e-6;
+   return '<span style="color:'+s.c+'">'+s.label+' '+(show?fmt(s.array[i],4):'—')+'</span>';
+  }).join('　');
+  if(anchor!==null){p.band.hidden=false;p.band.style.left=p.X(Math.min(anchor,t))+'px';p.band.style.width=Math.abs(p.X(t)-p.X(anchor))+'px'}
+ }
+}
+function resetPointer(){
+ E('clockval').textContent='';
+ for(const p of plots){p.cursor.hidden=true;p.band.hidden=true;p.read.textContent=''}
+}
+function resetZoom(){anchor=null;start=0;end=total;draw()}
+function panel(target,ss,bounds,tag){
+ const div=make('div','line-panel',target);
+ const p={ss,bounds,canvas:make('canvas','',div),cursor:make('div','cursor',div),band:make('div','brush',div),read:make('div','readout',div)};
+ p.read.dataset.tag=tag;p.cursor.hidden=p.band.hidden=true;
+ p.canvas.setAttribute('aria-label',tag+ss.map(s=>s.label).join('、'));
+ plots.push(p);
+ p.canvas.onpointermove=e=>point(pointer(p,e));
+ p.canvas.onpointerleave=()=>{if(anchor===null)resetPointer()};
+ p.canvas.onpointerdown=e=>{if(e.button!==0)return;anchor=pointer(p,e);p.canvas.setPointerCapture(e.pointerId);point(anchor)};
+ p.canvas.onpointercancel=()=>{anchor=null;resetPointer()};
+ p.canvas.onpointerup=e=>{
+  if(anchor===null)return;const a=anchor,b=pointer(p,e);anchor=null;
+  if(Math.abs(a-b)>Math.max(.04,(end-start)*.012)){
+    start=Math.min(a,b);end=Math.max(a,b);draw();
+  }else{resetPointer();point(b)}
+ };
+ p.canvas.ondblclick=resetZoom;
+}
+function draw(){
+ if(loaded.length<2)return;
+ const root=E('charts');root.replaceChildren();plots=[];anchor=null;
+ E('clockval').textContent='';E('range').textContent=fmt(start)+' – '+fmt(end)+' s';
+ E('splitCtl').hidden=single;
+ E('both').classList.toggle('sel',!single);E('overlay').classList.toggle('sel',single);
+ const add=(title,unit,sets)=>{
+  const all=sets.flat();if(!all.length)return;
+  if(E('zero').checked&&!all.some(s=>/^de|^ail|^ele/.test(s.key)))return;
+  const row=make('section','row',root),hd=make('div','rh',row);
+  make('h3','',hd).textContent=title+' ('+unit+')';
+  const legend=make('div','',hd),done=new Set();
+  for(const s of all){if(done.has(s.label))continue;done.add(s.label);const e=make('span','key',legend);e.textContent=(s.dashed?'┄ ':'━ ')+s.label;e.style.color=s.c}
+  const box=make('div',single?'plots single':'plots',row),common=range(all);
+  sets.forEach((ss,i)=>panel(box,ss,E('independent').checked?range(ss):common,single?'':ids[i]+' 号　'))
+ };
+ if(single)for(const [title,u,k,ref] of splitSignals){
+  const list=ids.map((id,j)=>series(j,k,id+' 号',j?'#b73b1e':'#1a5d9a'));
+  if(ref)for(const [j,id] of ids.entries()){
+   const same=j===1&&loaded[0][ref].length===loaded[1][ref].length&&loaded[0][ref].every((v,i)=>v===loaded[1][ref][i]);
+   if(same){list[list.length-1].label='共同指令';continue}
+   list.push(series(j,ref,id+' 指令',j?'#826028':'#435866',true));
+  }
+  add(title,u,[list.filter(Boolean)])
+ }
+ else for(const [title,u,keys,labels] of groups){
+  add(title,u,ids.map((id,j)=>keys.map((key,k)=>series(j,key,labels[k],colors[k],key==='ref'||key==='thetaRef')).filter(Boolean)))
+ }
+ for(const p of plots)paint(p);
+}
+
+async function refresh(){
+ const job=++generation;
+ table();
+ ids=[L,R].map(s=>data.get(+s.value).编号);
+ options.forEach(([a,b],i)=>E('choices').children[i].classList.toggle('sel',+ids[0]===a&&+ids[1]===b));
+ header(ids[0],E('infoL'));header(ids[1],E('infoR'));
+ for(const [i,side] of ['L','R'].entries()){
+  E('link'+side).href=E('mat'+side).src=file(ids[i],'png');
+  E('mat'+side).alt=ids[i]+' 号完整时程';
+ }
+ loaded=[];plots=[];E('charts').replaceChildren();E('loading').hidden=false;
+ total=Math.max(...ids.map(i=>Number(data.get(+i).时长_s)));
+ E('loading').textContent='正在载入全程数据…';
+ E('zero').checked=false;
+ try {
+  const fetched=await Promise.all(ids.map(curves));
+  if(job!==generation)return;
+  loaded=fetched;resetZoom();
+  E('loading').hidden=true;
+  document.body.dataset.chartState=ids.join('-');
+ }catch(err){
+  if(job!==generation)return;
+  E('loading').textContent='当前浏览器无法解压时程数据，以下显示静态 PNG 原图。';
+  const grid=make('div','fallback',E('charts'));
+  for(const id of ids){
+    const a=make('a','',grid);a.href=file(id,'png');
+    const im=make('img','',a);im.src=a.href;im.alt=id+' 号全程图';
+  }
+  console.error(err)
+ }
+}
+function setPair(a,b){L.value=+a;R.value=+b;refresh()}
+for(const [x,y,title] of options){const btn=document.createElement('button');btn.textContent=title;btn.onclick=()=>setPair(x,y);E('choices').appendChild(btn)}
+L.onchange=R.onchange=refresh;E('diff').onchange=table;
+E('reset').onclick=resetZoom;E('both').onclick=()=>{single=false;draw()};
+E('overlay').onclick=()=>{single=true;draw()};
+E('zero').onchange=E('independent').onchange=draw;
+let last=0;window.onresize=()=>{cancelAnimationFrame(last);last=requestAnimationFrame(()=>plots.forEach(paint))};
+function route(){const pair=location.hash.slice(1).split('-').map(Number);
+ if(pair.length===2&&pair.every(n=>data.has(n)))setPair(...pair);else setPair(76,77)}
+window.addEventListener('hashchange',()=>{if(/^#\d+-\d+$/.test(location.hash))route()});route();
+</script></body></html>

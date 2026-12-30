@@ -1,4 +1,5 @@
 #include "config/aircraft_config.h"
+#include "control/roll_ibs/roll_ibs_feedback.h"
 #include "config/serial_config.h"
 #include "links/interaircraft_comm.h"
 #include "sensors/sensor_processing.h"
@@ -144,7 +145,12 @@ SlaveCommand latestParentCommand() {
 // A board is either a state producer or a command producer, never both.
 bool publishLocalImuState() {
   if (aircraftId() == 1) return false;
-  publishLocalState({{att[0], att[1], att[2]}, ang_vel_filtered[0]});
+  LocalLinkState state{{att[0], att[1], att[2]}, ang_vel_filtered[0]};
+  if (aircraftCount() == 3) {
+    state.rollAcceleration = ang_acc[0];
+    state.rollCoupling = rollKinematicCoupling(att, ang_vel_filtered);
+  }
+  publishLocalState(state);
   return true;
 }
 

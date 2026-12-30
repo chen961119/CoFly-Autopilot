@@ -1,6 +1,7 @@
 #include "mixer/common_master_mixer.h"
 #include "mixer/equivalent_master_mixer.h"
 #include "mixer/segmented_master_mixer.h"
+#include "mixer/ibs_master_mixer.h"
 #include "config/aircraft_config.h"
 #include "flight_mode_manager/control_modes.h"
 #include "control/control_output.h"
@@ -16,7 +17,7 @@ MixerStrategy mixerStrategy() {
   return MixerStrategy::Three; // 沿用原边界，两端恰好等于 ±0.2 时也选策略 3。
 }
 
-// 两种滚转共用俯仰、方向舵、基础油门和偏航差动。
+// 各滚转模式共用俯仰、方向舵、基础油门和偏航差动。
 void mixCommonChannels(bool manual, MixerStrategy strategy) {
   const float pitch = manual ? manual_input[1] :
       (activePitchController == PitchController::INDI ? pitchIndiControlOutput.indiOutput
@@ -175,8 +176,12 @@ void mixMasterCommands() {
   const MixerStrategy strategy = mixerStrategy();
   mixCommonChannels(manual, strategy);
 
-  const RollAllocation roll = segmentedRollControlOutput.selected
-      ? mixSegmentedRoll(segmentedRollControlOutput)
-      : mixEquivalentRoll(manual, strategy);
+  RollAllocation roll{};
+  if (rollIbsControlOutput.selected)
+    roll = mixIbsRoll(rollIbsControlOutput);
+  else if (segmentedRollControlOutput.selected)
+    roll = mixSegmentedRoll(segmentedRollControlOutput);
+  else
+    roll = mixEquivalentRoll(manual, strategy);
   mixCommonAilerons(strategy, roll);
 }

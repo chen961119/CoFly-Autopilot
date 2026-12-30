@@ -1,6 +1,7 @@
 #pragma once
 #include "control/equivalent_roll/equivalent_roll_controller.h"
 #include "control/segmented_roll/segmented_roll_controller.h"
+#include "control/roll_ibs/roll_ibs_controller.h"
 #include "control/pitch_pid/pitch_pid_controller.h"
 #include "control/yaw_rate_pid/yaw_rate_pid_controller.h"
 #include "control/pitch_indi/pitch_indi_controller.h"
@@ -10,6 +11,7 @@
 struct ControllerInstances {
   EquivalentRollController equivalentRoll;
   SegmentedRollController segmentedRoll;
+  RollIbsController rollIbs;
   PitchPidController pitchPid;
   YawRatePidController yawRate;
   PitchIndiController pitchIndi;

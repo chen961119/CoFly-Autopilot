@@ -1,4 +1,5 @@
 #include "control/control_snapshots.h"
+#include "hil/hil_clock.h"
 #include "control/control_pipeline.h"
 #include "control/control_output.h"
 #include "mixer/command_generation.h"
@@ -17,6 +18,12 @@ using ControlSnapshots::Inputs;
 using ControlSnapshots::Outputs;
 
 void captureImu(ImuFeedback &imu) {
+#if COFLY_BUILD_HIL
+  // 每个节点的 HIL_STATE 都含本机空速。直通油门时也由 Hil::Prepare 按采样周期更新。
+  imu.localAirspeed = airspeed;
+#else
+  imu.localAirspeed = freshLocalAirspeed();
+#endif
   std::memcpy(imu.quat, quat, sizeof(quat));
   std::memcpy(imu.acc, acc, sizeof(acc));
   std::memcpy(imu.att, att, sizeof(att));
@@ -33,6 +40,7 @@ void publishControllerOutputs(const Outputs &out) {
   rollDampingControlOutput = out.damping;
   equivalentRollControlOutput = out.roll.roll;
   segmentedRollControlOutput = out.roll.segmented;
+  rollIbsControlOutput = out.roll.ibs;
   configurationControlOutput = out.roll.configuration;
 }
 
@@ -56,7 +64,7 @@ void setIntentLocked(const ControlIntent &intent, bool automatic) {
   const bool modeChanged = intent.mode != control.intent.mode;
   if (modeChanged) ++control.modeEpoch;
   if (modeChanged || intent.pitch != control.intent.pitch) ++control.pitchEpoch;
-  if (modeChanged || intent.segmented != control.intent.segmented) ++control.rollEpoch;
+  if (modeChanged || intent.roll != control.intent.roll) ++control.rollEpoch;
   const bool throttleChanged = modeChanged || automatic != control.automaticThrottle ||
       ThrottleController::idle(intent.targets.throttle) != ThrottleController::idle(control.intent.targets.throttle);
   if (throttleChanged) ++control.throttleEpoch;
@@ -174,6 +182,11 @@ uint32_t publishImuWork(uint32_t readCycles, uint32_t sampleUs) {
   sample.imu = imu;
   sample.readCycles = readCycles;
   sample.sampleUs = sampleUs;
+  if (sample.intent.roll == RollController::Ibs) {
+    sample.linkUs = interaircraftClockUs();
+    sample.rollAirspeed = pendingAirspeed.valid && sample.linkUs - pendingAirspeed.timeUs <= AirspeedTimeoutUs
+        ? pendingAirspeed.value : 0.0f;
+  }
   ++sample.sequence;
   haveInput = true;
   pendingImu = latest;
@@ -189,6 +202,7 @@ void publishPeerSamples(uint8_t sides, const AircraftPeerState &peers) {
     if (!(sides & side)) continue;
     std::memcpy(latest.sample.peers.attitude[i], peers.attitude[i], sizeof(peers.attitude[i]));
     latest.sample.peers.rollRate[i] = peers.rollRate[i];
+    if (aircraftCount() == 3 && i < 2) latest.sample.peers.dynamics[i] = peers.dynamics[i];
   }
   latest.sides |= sides & LinkSide::Both;
 }

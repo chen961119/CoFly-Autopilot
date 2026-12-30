@@ -11,7 +11,7 @@ void EquivalentRollController::updateAttitude(const ControlSample &input, const 
                                                const RollFeedback &feedback, bool restartRoll,
                                                EquivalentRollResult &out) {
   const auto &intent = input.intent;
-  const bool segmented = intent.segmented;
+  const bool segmented = intent.roll != RollController::EquivalentPid;
   measureRoll(feedback, !segmented, out.roll);
   if (!segmented) {
     const float angle = out.roll.equivalentRollAngle;
@@ -69,7 +69,7 @@ void EquivalentRollController::measureRoll(const RollFeedback &feedback, bool eq
 
 void EquivalentRollController::updateRate(const ImuFeedback &imu, bool restartConfiguration,
                                            EquivalentRollResult &result) {
-  if (!result.segmented.selected) {
+  if (!result.segmented.selected && !result.ibs.selected) {
     auto &roll = result.roll;
     const auto rate = pid.updateRate(roll.equivalentRollRate, imu.dt);
     roll.pidOutput = rate.pidOutput;
