@@ -35,16 +35,17 @@
 
 以下控制律、滤波历史和数值限幅全部按 SI 解释，输出直接发布，不再进行度制换算。
 
-令 `K_q=indi_pitch_q_gain`，`G_qe=indi_pitch_effectiveness`。默认 G_qe 为 -113.65，单位 (rad/s²)/rad；分子分母同步换单位，所以数值不变。舵偏限速默认为 800°/s（约 13.96 rad/s）。上下偏采用通道 3 的分段标定。INDI 的物理 PWM 归一化已经使用当前 min/trim/max，不能再套 PID 的 5 倍补偿。
+令 `K_q=indi_pitch_q_gain`，`G_15=indi_pitch_effectiveness`。G_15 为 15 m/s 时的参考舵效，单位 (rad/s²)/rad。源码默认值 -113.65 与本次三机试验快照 -275.768 分开保存。反馈采用本机空速测量，空速有效时按 10 至 20 m/s 限定，低于下界或高于上界保持相应端点值。没有有效空速或测量已超时时，G_qe 退回 G_15。此区间独立于油门杆的空速映射。舵偏限速默认为 800°/s（约 13.96 rad/s）。上下偏采用通道 3 的分段标定。INDI 的物理 PWM 归一化已经使用当前 min/trim/max，不能再套 PID 的 5 倍补偿。
 
 ```text
 theta_ref_dot_raw = clamp((theta_ref - theta_ref_prev)/dt, -Units::toRadians(10.0f), Units::toRadians(10.0f))
 theta_ref_dot_f   = LPF(theta_ref_dot_raw)
 e_theta          = theta_ref - theta
-theta_dot_cmd    = 3 * e_theta + theta_ref_dot_f
+theta_dot_cmd    = 5 * e_theta + theta_ref_dot_f
 denominator      = clamp(cos(phi), 0.5, 1)
 q_ref            = clamp((theta_dot_cmd + r_f*sin(phi))/denominator, -Units::toRadians(120.0f), Units::toRadians(120.0f))
 q_dot_ref        = K_q * (q_ref - q_f)
+G_qe             = valid_airspeed ? G_15 * (clamp(V, 10, 20) / 15)^2 : G_15
 delta_delta_e    = 0.7 * (q_dot_ref - q_dot_meas) / G_qe
 delta_e_cmd      = delta_e_hat + delta_delta_e
 ```

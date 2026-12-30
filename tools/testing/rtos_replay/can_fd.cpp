@@ -120,12 +120,12 @@ void checkStates() {
     FlightTasks::links(peers);
     assert(flightLinkWritePending() && !sends[0]);
     busy[0] = false;
-    publishLocalState({{.1f * id, -.25f, .12f}, {-.3f * id, .1234567f, -.654321f}});
+    publishLocalState({{.1f * id, -.25f, .12f}, {-.3f * id, .1234567f, -.654321f}, .5f * id, -.015f * id});
     FlightTasks::links(peers);
     FlightTasks::links(peers);
     assert(!flightLinkWritePending() && sends[0] == 1 && !sends[1]);
     state[id] = outgoing[0];
-    assert(state[id].length == 24 && state[id].id == 0x180 + id);
+    assert(state[id].length == (aircraftCount() == 3 ? 32 : 24) && state[id].id == 0x180 + id);
   }
   start(1);
   assert(!filters[0]);
@@ -153,6 +153,15 @@ void checkStates() {
   for (int id = 2; id <= aircraftCount(); ++id) {
     const auto &s = snapshot.sample.peers;
     assert(near(s.attitude[id-2][0], .1f * id) && near(s.attitude[id-2][1], -.25f));
+    if (aircraftCount() == 3) {
+      const auto &d = s.dynamics[id-2];
+      assert(d.valid && near(d.acceleration, .5f * id) && near(d.coupling, -.015f * id));
+      auto legacy = state[id];
+      legacy.length = 24;
+      auto previous = s;
+      assert(AircraftSensorLink::getSensorLink(id-2, legacy, previous));
+      assert(!previous.dynamics[id-2].valid && near(previous.rollRate[id-2], -.3f * id));
+    }
     assert(s.pitchRate[id-2] == .1234567f && s.yawRate[id-2] == -.654321f);
     assert(near(s.attitude[id-2][2], .12f) && near(s.rollRate[id-2], -.3f * id));
   }
@@ -161,7 +170,7 @@ void checkStates() {
   const auto last = lastLinkReceiveTimes();
   nowUs += 2000;
   const uint32_t nan = 0x7fc00001;
-  for (int fault = 0; fault < 8; ++fault) {
+  for (int fault = 0; fault < (aircraftCount() == 3 ? 10 : 8); ++fault) {
     auto f = state[2];
     if (fault == 0) f.id++;
     else if (fault == 1) f.length = 16;

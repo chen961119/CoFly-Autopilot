@@ -204,7 +204,7 @@ bool submit(unsigned channel, const Frame &frame) {
   const unsigned index = rxCount + channel;
   volatile uint32_t *mb = mailbox(index);
   if (FLEXCAN_get_code(mb[0]) != FLEXCAN_MB_CODE_TX_INACTIVE) return false;
-  const unsigned dlc = frame.length == 24 ? 12 : 13; // 状态 24 B，指令 32 B。
+  const unsigned dlc = frame.length == 24 ? 12 : 13; // 状态 24/32 B，指令 32 B。
   if (frame.length != lengths[dlc]) return false;
   FLEXCANb_IFLAG1(CAN3) = 1u << index;
   startTx(mb, frame.id, frame.data, dlc, fdBrs);

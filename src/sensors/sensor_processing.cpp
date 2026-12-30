@@ -221,6 +221,13 @@ AuxiliarySampleTimes lastAuxiliarySampleTimes() {
   return result;
 }
 
+float freshLocalAirspeed() {
+  // 直接读采集任务发布的值，不依赖 Logger 是否运行。
+  SharedStateGuard guard;
+  const uint32_t ageMs = uint32_t(millis()) - published.lastValid.airspeedMs;
+  return airspeedZeroReady && ageMs <= AirspeedTimeoutUs / 1000u ? published.airspeed : -1.0f;
+}
+
 void latchAuxiliarySensors() {
   {
     SharedStateGuard guard;

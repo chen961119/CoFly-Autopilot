@@ -41,9 +41,11 @@ initHIL
 
 实飞与 HIL 使用同一个 [FreeRTOS 入口](../../src/tasks/freertos.cpp)。HIL 在板上创建实际控制线程，由会话任务在协议允许的阶段唤醒，PC 暂停时控制器不继续积分。SIL 在本机同步调用同一组任务处理函数。两者使用相同的 CAN FD 帧校验、虚拟锁定与 PWM 返回协议。HIL 不初始化舵机或驱动 FlexPWM。各模式的时钟、输入与任务差异见[运行架构](../../docs/architecture.md#实飞hil-与-sil-的共用范围)。
 
-完成本机 SIL 构建后，可在仓库根目录执行 `python tools/testing/rtos_replay/sil_lockstep.py`。该测试加载当前机数的 DLL，建立虚拟 CAN 总线并运行两轮会话，检查24 字节状态帧、32 字节指令帧、重复请求、虚拟锁定和逐步 PWM 一致性。它不依赖实板或 Simulink 模型。
+完成本机 SIL 构建后，可在仓库根目录执行 `python tools/testing/rtos_replay/sil_lockstep.py`。该测试加载当前机数的 DLL，建立虚拟 CAN 总线并运行两轮会话，检查状态帧（三机 32 字节，其余 24 字节）、32 字节指令帧、重复请求、虚拟锁定和逐步 PWM 一致性。它不依赖实板或 Simulink 模型。
 
 ## 本机 SIL 闭环
+
+三机柔性对象可在本目录运行 [runRollIbsSil](runRollIbsSil.m) 比较等效 PID、分段 PID 和增量式反步法。更新飞行日志字段后先运行 `buildHIL` 同步编译通信 MEX 和 SIL 节点。脚本显式选择本机 `sil`，只在内存中切换主机参数，结果与曲线见 `runs/`。测试条件见[三机 IBS](../../docs/roll-ibs.md)。
 
 在 [initHIL.m](initHIL.m) 的 `[2]` 选择端点。三种方式共用同一套模型、场景、UDP 协议和日志。
 
@@ -293,8 +295,16 @@ python scripts/run.py rc-check --plant flexible
 
 | 构型 | 每机配平推力（N） | 公共舵角（rad） | 文件 SHA-256 |
 |---|---:|---:|---|
-| [三机](plants/flexible/data/case3.bin) | 0.332577391593 | 0.043317096028 | `c58b78a0351bb6a69bcaee0363feadf80f62339a7e1643037367502240e04b78` |
+| [三机](plants/flexible/data/case3.bin) | 0.332662465802 | −0.002768859499 | `3a5aa3e2d4e852675a71c67cfee5101acd6a5989e8f048b1b73fc91a972ba23f` |
 | [五机](plants/flexible/data/case5.bin) | 0.332576056500 | 0.044222302117 | `1abbc33e05c387cd71bbab8ff356142d71b686256e0bb7490c5573f86db3eb16` |
+
+### 白鹿原三机校正
+
+三机 [12 月参数复核与所选方案](calibration/selected/README.md) 包括分段 PID 和 IBS + INDI。使用 [runFlightTuningSil](runFlightTuningSil.m) 复现阶跃、联合与升速，使用 [screenIbsSpeed](screenIbsSpeed.m) 从大到小检验同相增益。旧舵机的 30 ms 集总延迟与 50 Hz 更新保持由 [prepare_delay.py](calibration/prepare_delay.py) 分别生成在独立试验目录。俯仰 PID 下改变 INDI 的延迟参数不会改变舵机对象。
+
+三机默认采用白鹿原柔性飞行辨识结果。六个平尾单元使用校正后的气动导数。三机文件在初始导数之后增加两个小端 double，依次为单机尾部质量变化量 −0.02004213663592209 kg、主翼梁中心局部俯仰和偏航附加惯量 0.0022565251461115414 kg·m²。加载器在节点质量装配后进行守恒重分配，配平初值已同步更新。五机文件格式不变。旧版三机 MEX 需要重新编译。
+
+在本目录执行 `python calibration/build_probe.py` 和 `python calibration/install_case3.py` 检查已安装配平。仅在需要重新写入本次确定的参数时给后一条命令加 `--install`。完整分析用 `python calibration/reproduce.py --flights "飞行试验根目录"`，需要 Python、NumPy 和 MinGW-w64。该程序在 runs/bailuyuan_fit 中重建辨识输入和输出，不修改默认模型。IBS 阻尼对照见[三机工况](../../docs/roll-ibs.md)。
 
 ### 在 Simulink 中运行
 

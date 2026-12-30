@@ -2,6 +2,7 @@
 #include "control/control_output.h"
 #include "mixer/command_generation.h"
 #include "mixer/mix_controls.h"
+#include "mixer/ibs_master_mixer.h"
 #include "flight_mode_manager/control_modes.h"
 #include "config/aircraft_config.h"
 #include "parameters/control_parameters.h"
@@ -75,5 +76,7 @@ void generateSlaveCommand() {
     slaveCommands[i].pitchController = activePitchController;
     slaveCommands[i].target = slaveTargets[i];
     slaveCommands[i].masterContribution = commands.slaves[i];
+    slaveCommands[i].suppressRollDamping = aircraftCount() == 3 && currentFlightMode == STABILIZE_MODE &&
+        rollIbsControlOutput.selected && ibsAllocationSettings.suppressLocalDamping;
   }
 }

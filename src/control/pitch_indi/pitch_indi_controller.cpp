@@ -35,6 +35,16 @@ using namespace ControlParameters;
 // 当前交联/前馈融合使用有符号贡献，通道3应保持模式0；模式1不自动转换整套混控坐标。
 
 namespace {
+// 仅供俯仰 INDI 使用，不改变油门杆的空速映射。10 至 20 m/s 以外保持端点值。
+// 参数给出中点 15 m/s 的舵效。无有效空速（含超时）时退回参数值。
+float pitchEffectiveness(float speed) {
+  constexpr float minSpeed = 10.0f, maxSpeed = 20.0f;
+  constexpr float midpoint = 0.5f * (minSpeed + maxSpeed);
+  if (!finiteAirspeedValue(speed) || speed < 0.0f) return indi_pitch_effectiveness;
+  const float ratio = constrain(speed, minSpeed, maxSpeed) / midpoint;
+  return indi_pitch_effectiveness * (ratio * ratio);
+}
+
 float elevatorTravelRad(float measured_rad, float span_us) {
   if (span_us <= 0.0f) return 0.0f;
   return measured_rad > 0.0f ? measured_rad : span_us * indi_pitch_pwm_to_rad_k;
@@ -63,8 +73,8 @@ void PitchIndiController::updateAttitude(float theta_ref_rad, const ImuFeedback 
   // 1. 目标斜率先限幅再低通，首次只有一个目标角，前馈为零。
   const float theta_ref_dot_f_rad_s = targetDerivative.update(theta_ref_rad, imu.dt,
       pitch_des_local_rate_lpf_fc, count == 0, Units::toRadians(10.0f));
-  // 2. 俯仰角外环增益为 3 /s，与 PID 共用机体 q 换算，保留 INDI 的限幅。
-  const float theta_dot_cmd_rad_s = (theta_ref_rad - imu.att[1]) * 3.0f + theta_ref_dot_f_rad_s;
+  // 2. 俯仰角外环增益为 5 /s，与 PID 共用机体 q 换算，保留 INDI 的限幅。
+  const float theta_dot_cmd_rad_s = (theta_ref_rad - imu.att[1]) * 5.0f + theta_ref_dot_f_rad_s;
   q_ref_rad_s = pitchBodyRateTarget(theta_dot_cmd_rad_s, imu, Units::toRadians(120.0f));
 }
 
@@ -94,10 +104,10 @@ void PitchIndiController::updateRate(const ImuFeedback &imu, uint32_t sampleUs, 
   //    imu.ang_acc[1] 已由传感器层差分、滤波，不是在这里对 q_ref 求导。
   //    delta_e_hat_rad 是舵机模型的实际舵偏估计，不是上次发出的目标舵偏。
   //    例：希望增加正俯仰角加速度、且当前响应不足，误差为正；
-  //    默认 G=-113.65，求得负舵偏增量，即升降舵向上修正，方向为抬头。
+  //    G 为负，求得负舵偏增量，即升降舵向上修正，方向为抬头。
   //    0.7 是修正幅度系数，不是积分开关，也不是低通截止频率。
-  float delta_delta_e_rad =
-  0.7f * (q_dot_ref_rad_s2 - imu.ang_acc[1]) / indi_pitch_effectiveness;
+  const float g_qe = pitchEffectiveness(imu.localAirspeed);
+  const float delta_delta_e_rad = 0.7f * (q_dot_ref_rad_s2 - imu.ang_acc[1]) / g_qe;
   float delta_e_cmd_rad = delta_e_hat_rad + delta_delta_e_rad;
   // 7. 约束舵面命令。先相对“上次最终命令”按 rad/s 限速，
   //    防止反演误差一次生成过大的动作。delta_e_step_max_rad=rad/s*秒，单位 rad。

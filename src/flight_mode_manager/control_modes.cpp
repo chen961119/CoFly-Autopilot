@@ -44,7 +44,10 @@ ControlIntent readControlIntent(const SlaveCommand &parent, bool haveRadio) {
     // 主机：由本机遥控输入准备模式及混控配置。
     intent.mode = ControlParameters::flight_mode == 1 ? STABILIZE_MODE : MANUAL_MODE;
     intent.brake = ControlParameters::brake_enabled != 0;
-    intent.segmented = !aircraftIsSingle() && ControlParameters::roll_controller == 1;
+    if (!aircraftIsSingle() && ControlParameters::roll_controller == 1)
+      intent.roll = RollController::SegmentedPid;
+    if (aircraftCount() == 3 && ControlParameters::roll_controller == 2)
+      intent.roll = RollController::Ibs;
 
     // 首个有效输入之前保留手动杆量和目标的初值，避免把归一化零映射为半油门。
     if (!haveRadio) return intent;

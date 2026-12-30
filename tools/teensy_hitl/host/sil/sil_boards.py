@@ -2,6 +2,7 @@
 import argparse
 import ctypes as ct
 import json
+import os
 from pathlib import Path
 import selectors
 import socket
@@ -27,10 +28,18 @@ class Node:
         lib.sil_exchange_v3.argtypes = [ct.c_char_p, ct.c_uint, ct.c_uint32, ct.c_void_p, ct.c_uint]
         lib.sil_cycles.argtypes = []
         lib.sil_cycles.restype = ct.c_uint32
+        trial = os.environ.get('COFLY_SIL_IBS')
+        if trial and board == 1:
+            common, opposing, damping = trial.split(',')
+            lib.sil_ibs_trial.argtypes = [ct.c_float, ct.c_float, ct.c_int]
+            if not lib.sil_ibs_trial(float(common), float(opposing), int(damping)):
+                raise ValueError(f'Invalid IBS trial {trial!r}')
         if lib.sil_init(board, count) != board:
             raise RuntimeError(f'Cannot initialize SIL node {board} for {count} aircraft. Run buildHIL.')
         self.output = ct.create_string_buffer(1024)
         self.stats = dict(board=board, commits=0, parameter_acks=0, errors=[], aborted=False)
+        if trial and board == 1:
+            self.stats['ibs_trial'] = trial
 
     def exchange(self, packet=b'', peer=PC):
         # Wall time only governs protocol timeouts. hil_clock.cpp owns logical time.

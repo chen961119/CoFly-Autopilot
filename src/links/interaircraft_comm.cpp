@@ -18,6 +18,7 @@ namespace {
 using CanFdDriver::Frame;
 constexpr uint16_t commandBase = 0x100, stateBase = 0x180;
 constexpr uint8_t pitchPresent = 0x80; // 区分显式选择 PID 与旧帧的零填充。
+constexpr uint8_t noLocalDamping = 0xA1;
 constexpr unsigned childCount = aircraftCount() - 1;
 static_assert(childCount <= CanFdDriver::txCount && childCount <= CONTROL_AIRCRAFT_SLOTS);
 static_assert(sizeof(float) == 4);
@@ -109,8 +110,10 @@ bool AircraftCommandLink::setCommandLink(unsigned slot, const SlaveCommand &comm
   if (slot >= childCount || !validCommand(command)) return false;
   const auto &u = command.masterContribution;
   const uint8_t pitch = command.pitchController ? pitchPresent | uint8_t(*command.pitchController) : 0;
+  const uint8_t damping = aircraftCount() == 3 && command.mode == STABILIZE_MODE &&
+      command.suppressRollDamping ? noLocalDamping : 0;
   const CommandPayload payload{uint8_t(command.mode),
-      {u.aileron1, u.aileron2, u.throttle, u.rudder, u.elevator}, command.target.pitch, pitch, {}};
+      {u.aileron1, u.aileron2, u.throttle, u.rudder, u.elevator}, command.target.pitch, pitch, damping, {}};
   frame.id = commandBase + slot + 2;
   frame.length = sizeof(payload);
   std::memcpy(frame.data, &payload, sizeof(payload));
@@ -123,12 +126,14 @@ bool AircraftCommandLink::getCommandLink(const Frame &frame, SlaveCommand &comma
   CommandPayload payload;
   std::memcpy(&payload, frame.data, sizeof(payload));
   if (payload.controlMode > STABILIZE_MODE) return false;
+  if (payload.damping && (aircraftCount() != 3 || payload.controlMode != STABILIZE_MODE ||
+                          payload.damping != noLocalDamping)) return false;
   for (auto byte : payload.padding) if (byte) return false;
   // 线上 float 从字节 1 开始，先复制到对齐的局部数组。
   float u[5];
   std::memcpy(u, payload.controlOutputs, sizeof(u));
   SlaveCommand decoded{FlightMode(payload.controlMode), {payload.pitchAngle},
-                       {u[0], u[1], u[4], u[2], u[3]}, {}};
+                       {u[0], u[1], u[4], u[2], u[3]}, {}, payload.damping == noLocalDamping};
   if (payload.pitchController) {
     if (!(payload.pitchController & pitchPresent)) return false;
     decoded.pitchController = PitchController(payload.pitchController & ~pitchPresent);
@@ -141,23 +146,30 @@ bool AircraftCommandLink::getCommandLink(const Frame &frame, SlaveCommand &comma
 bool AircraftSensorLink::setSensorLink(const LocalLinkState &local, Frame &frame) {
   if (!validState(local)) return false;
   const SensorPayload payload{local.attitude[0], local.attitude[1], local.attitude[2],
-                              local.rates[0], local.rates[1], local.rates[2]};
+                              local.rates[0], local.rates[1], local.rates[2],
+                              local.rollAcceleration, local.rollCoupling};
   frame.id = stateBase + aircraftId();
-  frame.length = sizeof(payload);
-  std::memcpy(frame.data, &payload, sizeof(payload));
+  // 附加反馈不可用时只发送基础姿态，主机可继续使用 PID，但不能沿用旧的 IBS 数据。
+  frame.length = isFinite(local.rollAcceleration) && isFinite(local.rollCoupling) ? STATE_BYTES : 24;
+  std::memcpy(frame.data, &payload, frame.length);
   return true;
 }
 
 bool AircraftSensorLink::getSensorLink(unsigned slot, const Frame &frame, AircraftPeerState &peers) {
-  if (slot >= childCount || frame.id != stateBase + slot + 2 || frame.length != sizeof(SensorPayload)) return false;
-  SensorPayload payload;
-  std::memcpy(&payload, frame.data, sizeof(payload));
+  if (slot >= childCount || frame.id != stateBase + slot + 2 ||
+      (frame.length != 24 && frame.length != STATE_BYTES)) return false;
+  SensorPayload payload{};
+  std::memcpy(&payload, frame.data, frame.length);
   const LocalLinkState state{{payload.roll, payload.pitch, payload.yaw}, {payload.p, payload.q, payload.r}};
-  if (!validState(state)) return false;
+  if (!validState(state) || !isFinite(payload.rollAcceleration) || !isFinite(payload.rollCoupling)) return false;
   std::memcpy(peers.attitude[slot], state.attitude, sizeof(state.attitude));
   peers.rollRate[slot] = payload.p;
   peers.pitchRate[slot] = payload.q;
   peers.yawRate[slot] = payload.r;
+  if (aircraftCount() == 3) {
+    peers.dynamics[slot] = {payload.rollAcceleration, payload.rollCoupling,
+                            interaircraftClockUs(), frame.length == sizeof(payload)};
+  }
   return true;
 }
 

@@ -36,7 +36,7 @@ float B_loop_pitch = 1.0;    // 俯仰外环阻尼系数，范围 0～1。
 
 // INDI 的 q、dq 抬头为正；升降舵偏角 delta_e 下偏为正，单位 rad。
 float indi_pitch_q_gain = 25.0f;           // 单位 1/s；dq_des = Kq * (q_des - q_filtered)。
-float indi_pitch_effectiveness = -113.65f; // 局部舵效 G，单位 (rad/s^2)/rad；负值表示下偏使俯仰角加速度减小。
+float indi_pitch_effectiveness = -113.65f; // 15 m/s 的舵效 G，单位 (rad/s^2)/rad；负值表示下偏使俯仰角加速度减小。
 // 上、下偏角为正幅值，单位 rad。各机共用 20° 默认值，可在 SD 中分别设置。
 float indi_pitch_up_rad = Units::toRadians(20.0f);
 float indi_pitch_down_rad = Units::toRadians(20.0f);
@@ -46,8 +46,8 @@ float indi_pitch_servo_tau_s = 0.015f;  // 估计模型的一阶时间常数，s
 float indi_pitch_rate_limit_rad_s = Units::toRadians(800.0f); // 舵偏命令限速，rad/s；每周期允许变化量为该值乘 dt。
 float indi_pitch_cmd_lpf_fc_hz = 6.0f;      // 舵偏命令的一阶低通截止频率，Hz；非正值关闭此低通。
 
-// 多机增稳由主机选择反馈方式。两种模式共用下面的滚转 PID 参数。
-int32_t roll_controller = 0; // 0 整机等效，1 相邻分段。
+// 多机增稳由主机选择。只有前两种模式共用下面的 PID 参数。
+int32_t roll_controller = 0; // 0 等效 PID，1 分段 PID，2 三机分段 IBS。
 
 // roll pid
 float Kff_roll_rate = 0.137509868f;  // 滚转角速度前馈增益。

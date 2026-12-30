@@ -11,7 +11,9 @@ void runRollAttitude(const ControlSample &input, const AircraftPeerState &peers,
   auto &controllers = controlControllers();
   const auto feedback = readRollFeedback(input.imu, peers);
   controllers.equivalentRoll.updateAttitude(input, peers, feedback, restart, out);
-  if (input.intent.segmented)
+  if (input.intent.roll == RollController::Ibs)
+    controllers.rollIbs.update(input, feedback, restart, out.ibs);
+  else if (input.intent.roll == RollController::SegmentedPid)
     controllers.segmentedRoll.updateAttitude(input.intent.targets.segmentedRoll, feedback,
                                              input.imu, restart, out.segmented);
 }

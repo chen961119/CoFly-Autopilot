@@ -19,7 +19,7 @@ ARM_UP, TX_UP, VERIFY_UP, ARM_DOWN, TX_DOWN, VERIFY_DOWN = range(1, 7)
 
 class Board:
     def __init__(self, directory, node, count):
-        self.id, self.stamp = node, 0
+        self.id, self.stamp, self.count = node, 0, count
         self.dll = lib = ct.CDLL(str(directory / f'node_{node}.dll'))
         lib.sil_can_endpoint.restype = ct.c_void_p
         lib.sil_can_attach.argtypes = [ct.c_int, ct.c_void_p]
@@ -50,9 +50,9 @@ class Board:
         if action in (TX_UP, TX_DOWN):
             assert self.send(PHASE, payload, step) == reply
             assert reply[1] == reply[2] != 0
-            assert struct.unpack_from('<H', reply, 6)[0] == (24 if action in (TX_UP, VERIFY_UP) else 32)
+            assert struct.unpack_from('<H', reply, 6)[0] == (24 if self.count != 3 and action in (TX_UP, VERIFY_UP) else 32)
         if action in (VERIFY_UP, VERIFY_DOWN):
-            assert struct.unpack_from('<H', reply, 6)[0] == (24 if action in (TX_UP, VERIFY_UP) else 32)
+            assert struct.unpack_from('<H', reply, 6)[0] == (24 if self.count != 3 and action in (TX_UP, VERIFY_UP) else 32)
             assert reply[3] == mask and struct.unpack_from('<6I', reply, 8) == hashes
         return struct.unpack_from('<6I', reply, 8)
 

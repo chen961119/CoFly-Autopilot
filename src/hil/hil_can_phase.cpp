@@ -35,7 +35,7 @@ void recordCanFrame(bool transmitting, unsigned slot, const CanFdDriver::Frame &
   e.bytes = frame.length;
   // ID 和载荷共同参与逐机校验。
   uint8_t bytes[2 + 32];
-  if (frame.length != (frame.id < 0x180 ? 32 : 24)) return fail(LinkFault::InvalidFrame);
+  if (frame.length != (frame.id < 0x180 ? 32 : AircraftSensorLink::STATE_BYTES)) return fail(LinkFault::InvalidFrame);
   put16(bytes, frame.id);
   std::memcpy(bytes + 2, frame.data, frame.length);
   e.hash[slot] = fingerprint(bytes, 2 + frame.length);

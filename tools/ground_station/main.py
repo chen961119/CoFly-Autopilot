@@ -889,8 +889,6 @@ class GroundStation(ParameterConsole):
                        f"datalog{number:03d}.csv 写入失败，重试后仍无法继续记录。\n"
                        "请在断电后检查 SD 卡和剩余空间。")
             self._link_event("log_error", message)
-            # Let the serial poll complete and schedule its next iteration first.
-            self.defer(lambda: messagebox.showerror("SD 卡日志记录失败", message, parent=self.root))
             return
         if request_id == 0 and kind in STREAM_KINDS and (not self.hitl or self._streaming()):
             self._receive_stream(kind, fields)

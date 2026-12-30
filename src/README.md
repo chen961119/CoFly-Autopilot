@@ -80,7 +80,7 @@ SD 日志中的姿态列使用 `att[i]`。跨版本解析日志时按列名读�
 
 偏航角速度控制器为 `control/yaw_rate_pid/yaw_rate_pid_controller.h/.cpp` 中的 `YawRatePidController`，实例为 `controllers.yawRate`，结果为 `yawRateControlOutput`。内部增益使用 `Kp_yaw_rate` / `Ki_yaw_rate` / `Kd_yaw_rate`，最大角速度使用 `maxYawRate`；SD 和地面站参数键保留 `Kp_yaw` / `Ki_yaw` / `Kd_yaw` / `maxYaw`，继续兼容已保存的参数。
 
-多机增稳滚转由主机 `roll_controller` 选择。默认 0 使用 `controllers.equivalentRoll` 计算整机滚转，1 使用 `controllers.segmentedRoll` 计算相邻各段的 PID 输出。两种控制器读取同一份 `RollFeedback`，各自独立写入等效或分段输出。[主机混控入口](mixer/common_master_mixer.cpp) 在 `mixEquivalentRoll()` 和 `mixSegmentedRoll()` 中选择其一，将返回的 `RollAllocation` 统一交给 `mixCommonAilerons()` 合成副翼指令。分段模式将每段 PID 输出分配到两端机身的四片副翼，共享机身逐片相加。详细参数、日志和无迎角闭环对照见[分段滚转内环](../docs/segmented-roll.md)。
+多机增稳滚转由主机 `roll_controller` 选择。默认 0 使用整机等效 PID，1 使用[分段 PID](../docs/segmented-roll.md)，三机还支持 2 使用[增量式反步法](../docs/roll-ibs.md)。[主机混控入口](mixer/common_master_mixer.cpp) 每拍只调用所选模式的分配器，将返回的 `RollAllocation` 交给 `mixCommonAilerons()` 合成副翼指令。IBS 的两级跟踪微分器位于[独立指令模型目录](control/command_model/)。
 
 主机每周期根据 CH1 和 SD 参数 `configurationAngle`（度，默认 0）生成 `targets.segmentedRoll[]`。左段目标为整机滚转加偏置，右段减偏置，正值表示上反。各段独立跟踪绝对滚转角，CH5～8 默认均未分配，可将任意一路映射到 `configurationAngle`。三机整机滚转为 0、参数为 5 时，BA、AC 目标为 +5°、−5°。
 

@@ -137,6 +137,6 @@ HIL 和 SIL 每步注入一次遥控量，每步生成一组虚拟 PWM 和一版
 ## 兼容性边界
 
 - 参数仅支持共享文本 `COFLY_PARAMS_V8`，USB 响应前缀为 `@COFLY`。旧格式恢复规则见 [存储迁移](parameter-storage.md#格式与介质迁移)。
-- CAN FD 指令帧 32 B，状态帧 24 B，实飞日志同步帧 8 B。角度用 rad，角速度用 rad/s。各机使用同一版固件，详见[机间通讯模块](../src/links/README.md)。
+- CAN FD 指令帧 32 B，状态帧 24 B（三机加上 IBS 数据为 32 B），实飞日志同步帧 8 B。角度用 rad，角速度用 rad/s。各机使用同一版固件，详见[机间通讯模块](../src/links/README.md)。
 - 执行器锁定、最终限幅和升级时的升降舵方向参数调整统一在 [固件指南](firmware-guide.md) 维护。
 - 目标需求与尚待闭环的问题见 [软件需求](requirements.md)；需求条目和历史检查均不等同于当前实现已通过验收。

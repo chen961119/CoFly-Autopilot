@@ -59,7 +59,7 @@ def phase_reply(board, request, count):
         reply[3] = mask
         reply[8:32] = request[4:28]
     if mask:
-        struct.pack_into("<H", reply, 6, 24 if action in (TX_UP, VERIFY_UP) else 32)
+        struct.pack_into("<H", reply, 6, 24 if count != 3 and action in (TX_UP, VERIFY_UP) else 32)
     return reply
 
 

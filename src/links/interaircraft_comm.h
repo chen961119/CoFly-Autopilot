@@ -1,6 +1,7 @@
 #pragma once
 #include "control/control_types.h"
 #include "config/hil_config.h"
+#include "config/aircraft_config.h"
 #include "links/can_fd_driver.h"
 
 // 兼容已有日志列。CAN 数据帧无对端软件时间，peer* 字段保持 0。
@@ -17,6 +18,7 @@ LinkLogTimes lastLinkLogTimes();
 struct LocalLinkState {
   float attitude[3]{};
   float rates[3]{};
+  float rollAcceleration = 0, rollCoupling = 0;
 };
 
 // B..G 的指令分别使用 0x102..0x107，飞行模式在载荷内。
@@ -31,7 +33,8 @@ private:
     float controlOutputs[5]; // 左副翼、右副翼、油门、方向舵、升降舵
     float pitchAngle;        // rad
     uint8_t pitchController; // 0 旧帧，0x80 PID，0x81 INDI
-    uint8_t padding[6];
+    uint8_t damping;         // 仅三机增稳可用，0 表示沿用本机阻尼
+    uint8_t padding[5];
   };
 #pragma pack(pop)
   static_assert(sizeof(CommandPayload) == 32);
@@ -41,14 +44,16 @@ private:
 class AircraftSensorLink {
 public:
   static constexpr uint32_t FRESH_INTERVAL_MS = 1000;
+  static constexpr uint8_t STATE_BYTES = aircraftCount() == 3 ? 32 : 24;
   static bool setSensorLink(const LocalLinkState &local, CanFdDriver::Frame &frame);
   static bool getSensorLink(unsigned slot, const CanFdDriver::Frame &frame, AircraftPeerState &peers);
 private:
   struct SensorPayload {
     float roll, pitch, yaw; // rad
     float p, q, r;          // rad/s
+    float rollAcceleration, rollCoupling; // 三机扩展，rad/s²、rad/s
   };
-  static_assert(sizeof(SensorPayload) == 24);
+  static_assert(sizeof(SensorPayload) == 32);
 };
 
 int32_t &commandLinkDebugSetting();

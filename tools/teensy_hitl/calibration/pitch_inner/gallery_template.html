@@ -1,0 +1,36 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>三机 SIL · 93 次试验全程图</title>
+<style>
+__CSS__
+body{padding-top:18px;max-width:1200px}nav,.chooser,.files{display:flex;gap:14px;align-items:center;flex-wrap:wrap}.chooser{background:#f1f6f7;padding:.6em;gap:.45em}button{margin:0}button:disabled{background:#708a95}h1{font-size:1.55em;margin:.4em 0}.chooser select{flex:1;min-width:200px}.files{margin:.45em 0}#meta{padding:.4em .8em;border-left:4px solid #008478;background:#f7fafa;font-size:.94em}#image{display:block;margin:0 auto;width:100%;cursor:zoom-in}#runList a{display:inline-block;padding:4px 10px;font:1em Consolas}#runList a.current{background:#006c79;color:white}details{margin-bottom:.6em}summary{cursor:pointer;color:#006c79}#note{color:#516b78;font-size:.87em}@media print{nav,.chooser,.files,details,#note{display:none}img#image{max-height:23cm;object-fit:contain}}
+</style></head>
+<body><nav><a href="Report.html">七组对照报告</a><a href="Compare.html">任选两次叠加</a><a href="tables/conditions.csv">逐次条件</a><a href="records/early/roll_step/comparison.png">首轮 12 s 存档图</a><a href="records/early/extended/comparison.png">首轮 26 s 存档图</a></nav>
+<h1>三机 SIL 　逐次全程图</h1>
+<div class="chooser"><button id="prev">← 上一次</button><select id="pick" aria-label="选择试验编号"></select><button id="next">下一次 →</button></div>
+<div class="files"><a href="original/77.png" id="png">PNG 原尺寸</a><a href="original/77.fig" id="fig" download>MATLAB FIG</a><a href="Compare.html#76-77" id="compare">两次对照</a><span id="note">按左右键切换，点图放大。由各次保存的 SIL 记录逐点导出。</span></div>
+<details><summary>按试验编号跳转</summary><div id="runList">__LINKS__</div></details>
+<div id="meta" aria-live="polite"></div>
+<a id="zoom" href="original/77.png"><img id="image" src="original/77.png" alt="77 号全程响应"></a>
+<script>
+const rows=__ROWS__,by=id=>document.getElementById(id),n=rows.length;
+const pairs=__PAIRS__;
+for(const r of rows)by('pick').add(new Option([r.编号,r.场景,r.方案,r.时长_s+' s',r.滚转,r.俯仰,r.时序].join('  ·  '),r.编号));
+function show(){
+ const m=location.hash.match(/^#run(\d+)$/),id=m&&+m[1]>=1&&+m[1]<=n?+m[1]:77;
+ const r=rows[id-1],k=r.编号,fn='original/'+k;
+ by('pick').value=k;by('prev').disabled=id===1;by('next').disabled=id===n;
+ by('png').href=by('zoom').href=by('image').src=fn+'.png';
+ by('fig').href=fn+'.fig';by('image').alt=k+' 号全程图';
+ by('meta').textContent='A 机空速 '+r.Vmin_m_s+' – '+r.Vmax_m_s+' m/s　｜　'+(r.油门==='直通'?'直通油门':r.油门)+'　｜　升降舵 / 副翼延迟 '+r.升降舵纯延迟_ms+' / '+r.副翼纯延迟_ms+' ms　｜　更新 '+r.舵面更新_Hz+' Hz　｜　副翼 / 升降舵触限 '+r.副翼触限拍+' / '+r.升降舵触限拍+' 拍';
+ const ref=pairs[k];
+ by('compare').href='Compare.html#'+ref+'-'+k;by('compare').textContent='对照 '+ref+' 与 '+k+' 号并放大波形';
+ document.querySelectorAll('#runList a').forEach(a=>a.classList.toggle('current',a.textContent===k));
+ document.title=k+' 号 · '+r.方案+' · 三机 SIL 全程图';
+}
+const go=i=>{if(i>0&&i<=n)location.hash='run'+rows[i-1].编号};
+by('prev').onclick=()=>go(+by('pick').value-1);by('next').onclick=()=>go(+by('pick').value+1);
+by('pick').onchange=()=>go(+by('pick').value);
+window.onkeydown=e=>{if(e.target.tagName==='SELECT'||e.altKey||e.ctrlKey||e.metaKey)return;
+ if(e.key==='ArrowLeft')by('prev').click();if(e.key==='ArrowRight')by('next').click()};
+window.onhashchange=show;show()
+</script></body></html>

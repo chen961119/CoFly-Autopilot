@@ -447,8 +447,8 @@ static void plant_commands(const Bench *b, double *out, const uint16_t *raw) {
     }
 }
 
-static int evidence_ok(const uint8_t *p, uint8_t mask, const uint32_t *expected) {
-    const unsigned length = (p[0]==TX_UP || p[0]==VERIFY_UP) ? 24 : 32;
+static int evidence_ok(unsigned count, const uint8_t *p, uint8_t mask, const uint32_t *expected) {
+    const unsigned length = count != 3 && (p[0]==TX_UP || p[0]==VERIFY_UP) ? 24 : 32;
     if (read16(p+6) != (mask ? length : 0) || read32(p+32)) return 0;
     for (unsigned i=0;i<6;++i) {
         uint32_t value = read32(p+8+4*i);
@@ -483,7 +483,7 @@ static int content_ok(Bench *b, const Round *r) {
                 switch (r->actions[node]) {
                     case TX_UP: {
                         unsigned slot=node-1;
-                        if (p[1]!=(1u<<slot) || p[2]!=p[1] || p[3] || !evidence_ok(p,p[2],NULL)) return 0;
+                        if (p[1]!=(1u<<slot) || p[2]!=p[1] || p[3] || !evidence_ok(b->count,p,p[2],NULL)) return 0;
                         for (unsigned dst=0;dst<b->count;++dst) if (dst!=node) {
                             b->up_mask[dst] |= p[2];
                             b->up_hash[dst][slot] = read32(p+8+4*slot);
@@ -492,7 +492,7 @@ static int content_ok(Bench *b, const Round *r) {
                     }
                     case TX_DOWN: {
                         uint8_t all=(1u<<(b->count-1))-1;
-                        if (p[1]!=all || (p[2] && p[2]!=all) || p[3] || !evidence_ok(p,p[2],NULL)) return 0;
+                        if (p[1]!=all || (p[2] && p[2]!=all) || p[3] || !evidence_ok(b->count,p,p[2],NULL)) return 0;
                         for (unsigned i=1;i<b->count;++i) {
                             b->down_mask[i]=p[2] & (1u<<(i-1));
                             b->down_hash[i][i-1]=read32(p+8+4*(i-1));
@@ -500,13 +500,13 @@ static int content_ok(Bench *b, const Round *r) {
                         break;
                     }
                     case VERIFY_UP:
-                        if (p[1] || p[2] || p[3]!=b->up_mask[node] || !evidence_ok(p,p[3],b->up_hash[node])) return 0;
+                        if (p[1] || p[2] || p[3]!=b->up_mask[node] || !evidence_ok(b->count,p,p[3],b->up_hash[node])) return 0;
                         break;
                     case VERIFY_DOWN:
-                        if (p[1] || p[2] || p[3]!=b->down_mask[node] || !evidence_ok(p,p[3],b->down_hash[node])) return 0;
+                        if (p[1] || p[2] || p[3]!=b->down_mask[node] || !evidence_ok(b->count,p,p[3],b->down_hash[node])) return 0;
                         break;
                     default:
-                        if (p[1] || p[2] || p[3] || !evidence_ok(p,0,NULL)) return 0;
+                        if (p[1] || p[2] || p[3] || !evidence_ok(b->count,p,0,NULL)) return 0;
                 }
                 break;
             case COMMIT: {

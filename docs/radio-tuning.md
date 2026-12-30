@@ -82,7 +82,7 @@
 | 参数 | 类型 | 默认值 | 最小值 | 最大值 | 用途 |
 | --- | --- | ---: | ---: | ---: | --- |
 | `indi_pitch_q_gain` | float | 25 | 0.01 | 1000 | 俯仰角速度误差增益（1/s） |
-| `indi_pitch_effectiveness` | float | -113.65 | -10000 | -0.001 | 升降舵控制效能（rad/s² 每 rad） |
+| `indi_pitch_effectiveness` | float | -113.65 | -10000 | -0.001 | 15 m/s 时的升降舵控制效能（rad/s² 每 rad），按本机实测空速平方修正，限于 10–20 m/s |
 | `indi_pitch_servo_delay_s` | float | 0.03 | 0 | 0.2 | 舵机纯延迟（s），按命令时间戳零阶保持 |
 | `indi_pitch_servo_tau_s` | float | 0.015 | 0 | 1 | 舵机时间常数（s） |
 | `indi_pitch_rate_limit_rad_s` | float | 13.962634 | 0.017453292 | 87.266464 | 升降舵速率限值（rad/s） |

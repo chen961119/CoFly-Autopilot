@@ -23,6 +23,7 @@ struct TonyAircraft {
     explicit TonyAircraft(const std::string& file);
     void geometry();
     void simpleFEM();
+    void redistributeMass(double tailDeltaKg, double centerInertia);
     int pose(int i)const{return ng+ne+i;}
     // A,B,C,D,E -> centre, left, right, outer left, outer right.
     int engineOrder(int board)const{return count/2+(board%2?-(board+1)/2:board/2);}

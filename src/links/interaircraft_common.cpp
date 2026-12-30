@@ -4,6 +4,7 @@
 #include "hil/hil_clock.h"
 #include "mixer/command_generation.h"
 #include "control/control_sample.h"
+#include "control/roll_ibs/roll_ibs_feedback.h"
 #include "parameters/parameter_service.h"
 #include "system/device_reboot.h"
 #include "tasks/shared_state.h"
@@ -64,7 +65,12 @@ SlaveCommand latestParentCommand() {
 // A board is either a state producer or a command producer, never both.
 bool publishLocalImuState() {
   if (aircraftId() == 1) return false;
-  publishLocalState({{att[0], att[1], att[2]}, {ang_vel_filtered[0], ang_vel_filtered[1], ang_vel_filtered[2]}});
+  LocalLinkState state{{att[0], att[1], att[2]}, {ang_vel_filtered[0], ang_vel_filtered[1], ang_vel_filtered[2]}};
+  if (aircraftCount() == 3) {
+    state.rollAcceleration = ang_acc[0];
+    state.rollCoupling = rollKinematicCoupling(att, ang_vel_filtered);
+  }
+  publishLocalState(state);
   return true;
 }
 

@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>三机柔性 SIL · 俯仰 INDI · 滤波与前馈对比</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.6 "Microsoft YaHei",sans-serif;color:#163347;background:#f3f6f8;margin:0}main{max-width:1300px;margin:auto;padding:20px 3% 60px}
+h1{font-size:1.65rem;margin:0 0 4px}p{margin:.3em 0;color:#4b6472}button,select,input{padding:6px 9px;border-radius:5px;border:1px solid #acc2cb;color:#12374b;background:white;font:inherit}button{cursor:pointer}input{width:6.1em}button:hover,button:focus{background:#e8f3fa}
+.bar,.line{display:flex;align-items:center;gap:.5em .9em;flex-wrap:wrap}.bar{padding:10px 0 0}.line{padding:9px 0;font-size:14px;font-weight:600;line-height:1.45}
+.controls{position:sticky;top:0;z-index:2;background:#f3f6f8f7;border-bottom:1px solid #cddce2}.line span{cursor:pointer}.line span:before{content:"";display:inline-block;width:22px;border-top:3px solid currentColor;margin-right:6px;vertical-align:middle}.line span:last-of-type:before{border-top-style:dashed}.line b{margin-left:auto}
+section{margin-top:12px;padding:10px 14px 6px;background:white;border-radius:8px;box-shadow:0 1px 3px #09365015}section header{display:flex;align-items:center;justify-content:space-between;gap:.5em;flex-wrap:wrap}h2{font-size:1rem;margin:0}output{font-variant-numeric:tabular-nums;display:flex;gap:12px;flex-wrap:wrap;min-height:1.5em;font-size:14px}canvas{display:block;width:100%;height:230px;touch-action:pan-y;cursor:crosshair}small{color:#516876}a{color:#06678c}#summary{margin-top:.5em}#cursor{font-variant-numeric:tabular-nums}
+@media(max-width:670px){.controls{position:static}.line,.bar,output{font-size:12px;gap:.4em .7em}section{padding:9px 4px 4px}canvas{height:205px}h1{font-size:1.35rem}}
+</style>
+<main>
+<h1>三机柔性 SIL · 俯仰 INDI · 滤波与前馈对比</h1>
+<p>三机分段滚转外环 P = 7.5，俯仰外环 P = 5，三组 INDI均按 10–20 m/s 动态更新舵效。__PARAM__。<a href="Report.html">返回报告</a></p>
+<p>点击图例切换显示。图 31 中 PID 以 ±20° 换算。图 30 中匹配组使用滤波后的估计值。切换 A/B/C 机，拖选时间区间可同步放大，双击恢复。图 1、15–26 为 50 Hz 记录，其余为 500 Hz。内环测试时，角加速度注入段不跟踪外环的 q 目标。光标显示各条曲线当前读数。</p>
+<div class="controls">
+<div class="bar"><select id="case" aria-label="工况"><option value="rate">角速度闭环</option><option value="probe">内环分段激励</option><option value="lowPair">两次抬头与回落</option><option value="slow">低速阶跃</option><option value="highStep">升速后阶跃</option><option value="hold20">升速驻留</option><option value="challenge">联合机动</option><option value="roll20">高速滚转</option></select>
+<select id="board" aria-label="飞机"><option value="0">A 机</option><option value="1">B 机</option><option value="2">C 机</option></select>
+<label>从 <input id="lo" type="number" step="0.002" min="0"> s</label>
+<label>至 <input id="hi" type="number" step="0.002" min="0"> s</label>
+<button id="zoom">查看区间</button><button id="focus">重点时段</button><button id="all">全程</button></div>
+<div class="line" id="legend"></div></div>
+<p id="summary"></p>
+<div id="plots"></div>
+<p>舵面偏角以初始配平为零点。副翼余量为六片副翼同一时刻距各自 PWM 端点的最小距离，升降舵余量按三机取最小值，降至零即触限。时间轴单位为秒，50 Hz 指令按上一条已解码指令保持。图中保留全部采样点，读数按显示位数取舍。</p>
+</main>
+<!--RAW-->
+<script>
+'use strict';
+const E=id=>document.getElementById(id);
+const names=['固定 PID','原 INDI','匹配 28','匹配 36','解码指令'],colors=['#2259ae','#d35818','#008064','#9243a9','#334353'];
+const cases={rate:[23,3.95,5.65],probe:[23,1.9,5.6],lowPair:[26,3.85,8.5],slow:[18,5.8,13],highStep:[32,19.8,28],hold20:[42,28,30],challenge:[18,10.8,17],roll20:[30,18,27]};
+const labels=['整机滚转角 (°)','*滚转角速度 p (°/s)','两侧反相分量 (pB − pC) / 4 (°/s)','*俯仰角 (°)','*俯仰角速度 q (°/s)','*空速 (m/s)','*左副翼相对配平 (°)','*右副翼相对配平 (°)','*升降舵相对配平 (°)','三机副翼 PWM 最小余量 (μs)','三机升降舵 PWM 最小余量 (μs)','*左副翼 PWM (μs)','*右副翼 PWM (μs)','*升降舵 PWM (μs)','BA 角速度目标 (°/s)','BA 角速度反馈 (°/s)','AC 角速度目标 (°/s)','AC 角速度反馈 (°/s)','BA 控制量','AC 控制量','*INDI 目标 q (°/s)','*INDI 滤波 q (°/s)','*INDI 目标角加速度 (°/s²)','*INDI 测量角加速度 (°/s²)','*INDI 升降舵命令 (°)','*INDI 升降舵估计 (°)','*控制器采样空速 (m/s)','*实际使用的 G (s⁻²)','*限速前舵偏增量 (°)','*反演前估计舵偏 (°)','*最终升降舵指令 (°)','*角速度目标 (°/s) · 500 Hz','*角速度反馈 (°/s) · 500 Hz','*角加速度目标 (°/s²) · 500 Hz','*角加速度反馈 (°/s²) · 500 Hz','*注入标志'];
+const series=[1,3,24,9,6,12,18,21,15,25,26,30,33,27,36,38,37,39,40,41,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84,87];
+const hz=k=>(k<3||(k>=36&&k<60))?50:500;
+let current='',data=[],start=0,end=0,T=0,marker=null,drag=null,plots=[];
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+function decode(id){
+ const bin=atob(E(id).textContent),buf=new Uint8Array(bin.length);
+ for(let i=0;i<bin.length;i++)buf[i]=bin.charCodeAt(i);
+ const values=new Float64Array(buf.buffer),result=[];
+ let n=0;
+ for(let i=0;i<90;i++){let size=T*hz(i);result.push(values.subarray(n,n+size));n+=size}
+ if(n!==values.length)throw Error(id);
+ if(id.endsWith('_pid'))for(let ix of [42,45,48,51,54,57,63,66,69,81])for(let b=0;b<3;b++)result[ix+b]=null;
+ return result;
+}
+const active=[true,true,true,true,true];
+function make(){
+ E('legend').innerHTML=names.map((v,i)=>'<span tabindex="0" role="button" id="item'+i+'" style="color:'+colors[i]+'">'+v+'</span>').join('')+'<b id="cursor"></b>';
+ for(let j=0;j<5;j++){
+   const el=E('item'+j);
+   el.onclick=()=>{if(j<4 && active[j] && active.slice(current==='probe'?1:0,4).filter(Boolean).length===1 && (j>0 || current!=='probe'))return;
+     active[j]=!active[j];el.style.opacity=active[j]?1:.38;show()};
+   el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.onclick()}};
+ }
+ labels.forEach((label,i)=>{
+ const wrap=document.createElement('section'),c=document.createElement('canvas');
+ wrap.innerHTML='<header><h2 id="title'+i+'"></h2><output id="read'+i+'"></output></header>';
+ wrap.append(c);E('plots').append(wrap);
+ const plot={c,label,i};plots.push(plot);
+ const pos=ev=>clamp((ev.clientX-c.getBoundingClientRect().left-plot.left)/plot.width,0,1)*(end-start)+start;
+ c.onpointerdown=e=>{if(e.button!==0)return;drag=pos(e);c.setPointerCapture(e.pointerId);point(drag)};
+ c.onpointermove=e=>point(pos(e));
+ c.onpointerup=e=>{const a=drag,b=pos(e);drag=null;if(a!==null&&Math.abs(a-b)>Math.max(.019,(end-start)*.007))range(Math.min(a,b),Math.max(a,b));else point(b)};
+ c.onpointercancel=()=>{drag=null;point(null)};
+ c.onpointerleave=()=>{if(drag===null)point(null)};
+ c.ondblclick=()=>range(0,T);
+ });
+}
+function show(){
+ for(const p of plots){
+   const b=Number(E('board').value||0),unit=p.label.startsWith('*');
+   E('title'+p.i).textContent=unit?'ABC'[b]+' 机'+p.label.slice(1):p.label;
+   const ix=series[p.i]+(unit?b:0);
+   p.lines=data.map((dataset,i)=>({a:dataset[ix],color:i,hz:hz(ix),name:names[i]})).filter(l=>l.a && active[l.color]);
+   if(active[4]&&(p.i===0||p.i===3))p.lines.push({a:data[1][p.i===0?0:2],color:4,hz:50,name:names[4]});
+   p.c.style.display=p.lines.length?"block":"none";if(p.lines.length)draw(p);
+ }
+ point(null)
+}
+function range(a,b){
+ if(!Number.isFinite(a)||!Number.isFinite(b))return;
+ a=Math.round(clamp(a,0,T-.02)*500)/500;b=Math.round(clamp(b,a+.02,T)*500)/500;
+ start=a;end=b;E('lo').value=a;E('hi').value=b;drag=null;show()
+}
+function load(){
+ current=E('case').value;T=cases[current][0];
+ if(current==='probe'&&!active.slice(1,4).some(Boolean)){active[1]=true;E('item1').style.opacity=1} E('item0').style.display=current==='probe'?'none':'';
+ data=['pid','prev','p28','p36'].map(k=>current==='probe'&&k==='pid'?[]:decode(current+'_'+k));
+ E('summary').textContent=({rate:'4、17 s 起各给定 +5、−5、0 °/s，每段 0.5 s。',probe:'仅比较 INDI。2、15 s 分别注入角加速度脉冲，4、17 s 分别给角速度反向指令。注入标志 0 为姿态闭环，1 为直接角加速度指令，2 为直接角速度指令。',lowPair:'4 s、18 s 俯仰由 3° 抬至 5°，各保持 3 s。',slow:'6 s 抬头至 5°，10 s 回到 3°，油门 0.17。',highStep:'16 s 降油门至 0.35，20 s 抬头至 5°，24 s 回到 3°。',roll20:'16 s 油门降至 0.35，18、21、24 s 滚转 +5°、−5°、0°，俯仰 3°。',challenge:'2、5、8 s 滚转 +8°、−8°、0°，2、8、11、14 s 俯仰 4°、3°、6°、3°。',hold20:'俯仰指令 3°，滚转指令 0°，16.4 s 减油，30 s 收油。'})[current]+'以上为设定值，黑色虚线为实际解码指令。全程 '+T+' s。';
+ range(0,T)
+}
+function draw(p){
+ const c=p.c,w=c.clientWidth,h=c.clientHeight,k=Math.min(2,window.devicePixelRatio||1);
+ const a=p.left=59,b=p.width=w-a-19,y=12,H=h-y-32;
+ const bg=document.createElement('canvas');p.bg=bg;
+ c.width=bg.width=Math.round(w*k);c.height=bg.height=Math.round(h*k);
+ const g=bg.getContext('2d');g.scale(k,k);p.k=k;p.H=H;
+ let lo=Infinity,hi=-Infinity;
+ for(const l of p.lines){
+  l.first=Math.floor(start*l.hz+1e-8);l.last=Math.min(l.a.length-1,Math.floor(end*l.hz+1e-8));
+  for(let j=l.first;j<=l.last;j++){lo=Math.min(lo,l.a[j]);hi=Math.max(hi,l.a[j])}
+ }
+ const pad=Math.max((hi-lo)*.09,p.i>=9&&p.i<14?1:.002);lo-=pad;hi+=pad;
+ const X=t=>a+(t-start)*b/(end-start),Y=v=>y+H-(v-lo)*H/(hi-lo);
+ g.font='12px "Segoe UI", sans-serif';g.fillStyle='#445b6c';g.textBaseline='middle';g.textAlign='right';g.strokeStyle='#dfe8ee';
+ g.beginPath();const fmt=v=>v.toFixed(hi-lo<.1?3:hi-lo<1?2:hi-lo<20?1:0);
+ for(let j=0;j<=4;j++){
+  let v=lo+(hi-lo)*j/4;g.fillText(fmt(v),a-7,Y(v));g.moveTo(a,Y(v));g.lineTo(a+b,Y(v))
+ }
+ let n=Math.max(2,Math.floor(b/86));g.textAlign='center';
+ for(let j=0;j<=n;j++){
+  let t=start+j*(end-start)/n;g.fillText(String(+t.toFixed(end-start<1?3:2)),X(t),y+H+17);
+  g.moveTo(X(t),y);g.lineTo(X(t),y+H)
+ }
+ g.stroke();g.save();g.beginPath();g.rect(a,y,b,H);g.clip();
+ for(const l of p.lines){
+  g.lineWidth=l.color===0?2:1.4;g.strokeStyle=colors[l.color];g.setLineDash(l.color===4?[8,4]:[]);g.beginPath();
+  g.moveTo(X(l.first/l.hz),Y(l.a[l.first]));
+  for(let j=l.first+1;j<=l.last;j++){
+   if(l.color===4)g.lineTo(X(j/l.hz),Y(l.a[j-1]));
+   g.lineTo(X(j/l.hz),Y(l.a[j]))
+  }
+  if(l.color===4)g.lineTo(X(end),Y(l.a[l.last]));
+  g.stroke()
+ }
+ g.restore()
+}
+function point(t){
+ marker=t===null?null:Math.min(T-.002,Math.round(t*500)/500);
+ E('cursor').textContent=marker===null?'窗口 '+start+' – '+end+' s':'t = '+marker.toFixed(3)+' s';
+ for(const p of plots){
+ if(!p.lines.length){E("read"+p.i).innerHTML="仅供 INDI 对照";continue}
+ const g=p.c.getContext('2d');g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,p.c.width,p.c.height);g.drawImage(p.bg,0,0);
+ const out=E('read'+p.i);
+ if(marker===null){out.innerHTML='';continue}
+ g.scale(p.k,p.k);
+ const x=v=>p.left+(v-start)*p.width/(end-start);
+ if(drag!==null){g.fillStyle='#1d679832';g.fillRect(x(drag),12,x(marker)-x(drag),p.H)}
+ g.fillStyle='#364e62';g.fillRect(x(marker),12,1,p.H);
+ out.innerHTML=p.lines.map(l=>{const i=Math.floor(marker*l.hz+1e-7);return '<b style="color:'+colors[l.color]+'">'+l.name+' '+l.a[i].toFixed(p.i>=9&&p.i<14?0:4)+'</b>'}).join('')
+ }
+}
+E('case').onchange=load;E('board').onchange=show;
+E('zoom').onclick=()=>range(+E('lo').value,+E('hi').value);
+E('all').onclick=()=>range(0,T);E('focus').onclick=()=>range(...cases[current].slice(1));
+window.addEventListener('resize',show);
+function route(){const id=location.hash.slice(1);E('case').value=Object.hasOwn(cases,id)?id : 'highStep';load()}
+window.addEventListener('hashchange',route);make();route();
+</script></html>

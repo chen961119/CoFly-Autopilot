@@ -11,6 +11,7 @@
 #include "storage/parameter_sd.h"
 #include "system/flight_clock.h"
 #include "radio/radio_comm.h"
+#include "mixer/ibs_master_mixer.h"
 #include <optional>
 
 namespace {
@@ -48,6 +49,13 @@ SIL_API int sil_descriptor(unsigned index,char *out,unsigned capacity){
     const auto &p=table[index];
     return std::snprintf(out,capacity,"%s\t%s\t%.17g\t%.17g\t%s\t%s\n",
                          p.name,p.type(),p.minimum,p.maximum,p.group,p.description);
+}
+// Local comparative trials only. Never change the SD/USB parameter schema.
+SIL_API int sil_ibs_trial(float common,float opposing,int localDamping){
+    if(session || aircraftCount()!=3 || !(common>=0 && common<=1 && opposing>=0 && opposing<=1)
+       || (localDamping!=0 && localDamping!=1))return 0;
+    ibsAllocationSettings={common,opposing,localDamping==0};
+    return 1;
 }
 SIL_API int sil_init(int id,int count){
     if(session || count!=aircraftCount() || id<1 || id>count)return 0;
