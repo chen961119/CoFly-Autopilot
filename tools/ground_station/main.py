@@ -520,22 +520,33 @@ class GroundStation(ParameterConsole):
         except OSError as exc:
             self.status.set(f"设置保存失败：{exc}")
 
+    def _background_poll_pending(self):
+        request = self.gcs_pending
+        if request is None:
+            return False
+        if request["verb"] == "CAPS":
+            # Only periodic checks of an already identified link are transparent.
+            return bool(request.get("automatic") and self.caps and not self.reconnecting)
+        return request["verb"] in ("DATA", "CONFIG", "TIMES")
+
     def _update_controls(self):
         super()._update_controls()
         if local_port(self.port.get().strip()):
             self.baud_box.configure(state="disabled")
         if hasattr(self, "parameter_read"):
-            polling = self.gcs_pending is not None and self.gcs_pending["verb"] in ("DATA", "CONFIG", "TIMES")
-            idle = self.connected and not self.reconnecting and self.pending is None and (self.gcs_pending is None or polling) and self.file_import is None and self.radio_calibration is None and self.sensor_calibration is None and self.deferred_action is None and self.sd_browser is None and not self.reset_confirmation
+            idle = (self.connected and not self.reconnecting and self.pending is None
+                    and (self.gcs_pending is None or self._background_poll_pending())
+                    and self.file_import is None and self.radio_calibration is None
+                    and self.sensor_calibration is None and self.deferred_action is None
+                    and self.sd_browser is None and not self.reset_confirmation)
             mapping = self.gcs_pending is not None and self.gcs_pending["verb"] == "RC_MAP"
             self.radio_tuning.refresh((idle or mapping) and not self.parameters_stale)
             self.radio_calibrate_button.configure(state="normal" if idle and self.caps.get("radio_calibration") == "SUPPORTED" and self.caps.get("radio") != "DISABLED" else "disabled")
-            self.read_button.configure(state="normal" if idle else "disabled")
-            self.parameter_read.configure(state="normal" if idle else "disabled")
+            self._set_button_enabled(self.parameter_read, idle)
             files_ready = idle and not self.parameters_stale and bool(self.parameters) and self.parameter_file_version in SUPPORTED_FILE_VERSIONS
-            self.parameter_load_file.configure(state="normal" if files_ready else "disabled")
-            self.parameter_save_file.configure(state="normal" if files_ready else "disabled")
-            self.parameter_reset_sd.configure(state="normal" if idle and self.caps.get("param_reset_sd") == "1" else "disabled")
+            self._set_button_enabled(self.parameter_load_file, files_ready)
+            self._set_button_enabled(self.parameter_save_file, files_ready)
+            self._set_button_enabled(self.parameter_reset_sd, idle and self.caps.get("param_reset_sd") == "1")
             self.probe_button.configure(state="normal" if idle else "disabled")
             self.reboot_button.configure(state="normal" if idle and self.caps.get("reboot") == "SUPPORTED" else "disabled")
             sd_ready = (idle and self.direct_usb and self.caps.get("sd_files") == "USB_V1"
@@ -617,10 +628,18 @@ class GroundStation(ParameterConsole):
     def _refresh_after_change(self):
         self.refresh_pending = not self.hitl
 
+    def load_parameters_from_file(self):
+        if not self._defer_for_poll(self.load_parameters_from_file):
+            super().load_parameters_from_file()
+
+    def save_parameters_to_file(self):
+        if not self._defer_for_poll(self.save_parameters_to_file):
+            super().save_parameters_to_file()
+
     def _defer_for_poll(self, callback, *args):
         if self.deferred_action is not None:
             return True
-        if self.gcs_pending and self.gcs_pending["verb"] in ("DATA", "CONFIG", "TIMES"):
+        if self._background_poll_pending():
             self.deferred_action = (callback, args)
             self._update_controls()
             return True

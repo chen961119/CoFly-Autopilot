@@ -266,6 +266,12 @@ class ParameterConsole:
         self.status.set("已断开")
         self._update_controls()
 
+    @staticmethod
+    def _set_button_enabled(button, enabled):
+        state = "normal" if enabled else "disabled"
+        if str(button.cget("state")) != state:
+            button.configure(state=state)
+
     def _update_controls(self):
         active = self.worker is not None or self.reconnecting
         state = "normal" if self.connected and not self.reconnecting else "disabled"
@@ -277,8 +283,8 @@ class ParameterConsole:
         if self.help_button is not None:
             self.help_button.configure(state=state)
         idle = self.connected and not self.reconnecting and self.pending is None and self.file_import is None
-        if self.read_button is not None:
-            self.read_button.configure(state="normal" if idle else "disabled")
+        if self.read_button is not None and not hasattr(self, "parameter_parent"):
+            self._set_button_enabled(self.read_button, idle)
         if self.edit_box is not None and not idle:
             self._cancel_edit()
 
