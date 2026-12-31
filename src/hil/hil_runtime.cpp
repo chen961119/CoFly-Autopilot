@@ -8,6 +8,7 @@
 #include "config/aircraft_config.h"
 #include "tasks/flight_tasks.h"
 #include "control/control_pipeline.h"
+#include "control/control_snapshots.h"
 #include "links/interaircraft_comm.h"
 #include "sensors/sensor_processing.h"
 #include "imu/filters.h"
@@ -103,6 +104,8 @@ bool runStep(uint16_t pwm[5]) {
 bool dispatch(Job job) { return execute(job); }
 
 bool dispatchControllers(uint32_t work, const AirspeedSample *sample) {
+  // Match the HIL RTOS dispatcher: latch the published sample for the next IMU snapshot.
+  if (sample) ControlSnapshots::publishAirspeed(*sample);
   if ((work & ControlWork::Stabilize) && !FlightTasks::control(ControlWork::Stabilize)) return false;
   if ((work & ControlWork::Manual) && !FlightTasks::control(ControlWork::Manual)) return false;
   return !sample || FlightTasks::airspeed(*sample);

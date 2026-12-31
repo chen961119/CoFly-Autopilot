@@ -103,8 +103,8 @@ hilCfg.VirtualParamImport = true;
 ```
 
 - 开启导入后，初始化程序按 `hilCfg.Plant` 自动读取 `plants/<Plant>/params/<机号>/params.cfg`，无需另选文件夹。当前 `flexible` 使用 [A 机](plants/flexible/params/A/params.cfg)、[B 机](plants/flexible/params/B/params.cfg) 和 [C 机](plants/flexible/params/C/params.cfg) 的空速闭环参数表。示例使用增稳模式、零构型偏角，刹车关闭。当前仿真通过主机的 `flight_mode`、`configurationAngle` 和 `brake_enabled` 参数设置这三项。所选模型缺表或机数不符时，初始化会报告具体文件和错误。
-- 当前三份 flexible 参数表各有 141 项。只调数值时保留原来的机数、机号、`COUNT`、参数名和类型。旧表缺项时飞控会拒绝导入。升级时请同步更新参数表和 SIL 模块或台架固件。
-- 增稳模式下，反馈有效且油门杆量大于 0.02 时，[主机空速控制器](../../src/airspeed/throttle_controller.cpp) 根据杆量在 8 至 22 m/s 之间线性设置目标空速。杆量 0.30 对应 12.2 m/s，0.35 对应 12.9 m/s。此时脚本指定的杆量和最终输出的油门可以不同。
+- 当前三份 flexible 参数表各有 152 项。旧表的 PWM 斜率会被忽略，INDI 和 IBS 的上下偏角均按度填写正数。旧版四个偏角参数的 `_rad` 字段会自动换算为 `_deg`，舵效和限速单位不变。只调数值时保留原来的机数、机号、`COUNT`、参数名和类型。缺少整组新版 IBS 标定的旧表可按固件默认值导入，只缺部分标定会拒绝导入。升级时请同步更新参数表和 SIL 模块或台架固件。
+- 增稳模式下，反馈有效且油门杆量大于 0.02 时，[主机空速控制器](../../src/airspeed/throttle_controller.cpp) 根据杆量在 `airspeed_min` 至 `airspeed_max` 之间线性设置目标空速。默认限制 10～20 m/s，杆量 0.30 对应 13 m/s，0.35 对应 13.5 m/s。IBS 和 INDI 计算舵效时也使用该上下限，直通油门时依然有效。此时脚本指定的杆量和最终输出的油门可以不同。
 - 设为 `false` 时，SIL 使用主代码编译时的默认值，实物板启动时读取 SD 参数，没有有效表时使用板载默认值，机号仍由板端配置决定。
 - 设为 `true` 时，[初始化](host/initialization/coflyReadFlightParams.m) 一次性读取参数表并验证 CRC32。点击 Run 使用内存中的版本，不再读文件或修补旧校验。单机文件上限 16 KiB。
 - 运行时在普通[地面站](../ground_station/README.md)刷新端口，用「+」分别连接 A、B、C，选择相应的 `HIL · A` 或 `SIL · A` 等本地端口。参数在两个完整控制拍之间由目标机校验，确认后才更新电脑文件。每机 `sd_param_save_enabled` 独立，HIL 沿用各板设置，SIL 初值为 1。为 0 时修改仅在本轮有效，重新开启不会自动补写此前修改。修改开关本身只在本次运行生效。不会覆盖被外部改动过的文件。
@@ -146,7 +146,7 @@ anglesA = rad2deg(out.surfaceInputLog.Data(k, 1 + [0 n 2*n]));
 两种对象均采用 2 ms 固定步长。令 r[k] 和 y[k] 分别为相对中立的目标偏角和实际偏角，单位 rad。各机各舵面独立保存状态，初始偏角和延迟历史为零。每次成功推进动力学后才更新一次舵机。脚本、遥控器和 flexible 的离线回放使用相同的对象实现。
 
 - **flexible 全部舵面** 通过 [ServoDelay.h](plants/flexible/ServoDelay.h) 分别延迟 10 ms（5 拍）。从 0 ms 开始的阶跃在 10 ms 时进入各自的一阶环节，12 ms 时首次记录非零偏转。左右副翼使用 [AileronServo.h](plants/flexible/AileronServo.h)，时间常数为 15 ms。零阶保持离散化系数为 1 − exp(−2/15)，首次非零偏转达到阶跃幅值的 12.48%。
-- **flexible 升降舵** 在延迟后使用 [ElevatorServo.h](plants/flexible/ElevatorServo.h) 的 15 ms 时间常数和后向欧拉递推，y[k+1] = y[k] + (2/17) × (r[k−5] − y[k])。20° 为相对配平的单侧行程。导入 flexible 随附的 A、B、C 参数后，INDI 升降舵估计延迟 `indi_pitch_servo_delay_s` 为 0.01 s。模型和估计器分别配置，修改其中一项不会自动修改另一项。
+- **flexible 升降舵** 在延迟后使用 [ElevatorServo.h](plants/flexible/ElevatorServo.h) 的 15 ms 时间常数和后向欧拉递推，y[k+1] = y[k] + (2/17) × (r[k−5] − y[k])。20° 为相对配平的单侧行程。导入 flexible 随附的 A、B、C 参数后，INDI 升降舵估计延迟 `indi_pitch_servo_delay_ms` 为 10 ms，时间常数 `indi_pitch_servo_tau_ms` 为 15 ms。模型和估计器分别配置，修改其中一项不会自动修改另一项。
 - **multibody 副翼和升降舵** 继续使用 [servo_dynamics.h](plants/servo_dynamics.h)，无纯延迟，时间常数 20 ms。零阶保持离散化系数为 1 − exp(−2/20)，阶跃后 2 ms 达到 9.52%，20 ms 达到 63.21%。
 - **flexible 油门** 通过 [ThrottleActuator.h](plants/flexible/ThrottleActuator.h) 独立更新每台发动机。使用与副翼相同的 10 ms 纯延迟和 15 ms 一阶惯性，初始推力与延迟队列均取配平推力。0 ms 输入阶跃，10 ms 时推力仍是初值，12 ms 时首次变化。multibody 油门保持原有处理。
 

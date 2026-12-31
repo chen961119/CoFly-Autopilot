@@ -17,8 +17,8 @@ def tunable(p):
     return (p.storage == "SD" and p.dtype in ("float", "int")
             and not p.read_only and p.effect == "IMMEDIATE"
             and p.group in {"Attitude", "Control", "Configuration", "INDI", "Airspeed"}
-            and p.name not in {"airspeed_min", "airspeed_max", "indi_pitch_up_rad",
-                               "indi_pitch_down_rad", "indi_pitch_pwm_to_rad_k"})
+            and p.name not in {"airspeed_min", "airspeed_max", "indi_pitch_up_deg",
+                               "indi_pitch_down_deg", "indi_pitch_up_rad", "indi_pitch_down_rad"})
 
 
 def is_switch(p):

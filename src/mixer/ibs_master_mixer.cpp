@@ -1,21 +1,11 @@
 #include "mixer/ibs_master_mixer.h"
 #include "control/roll_common/roll_feedback.h"
-#include "math/units.h"
 #include "parameters/control_parameters.h"
+#include "math/units.h"
 #include <Arduino.h>
 #include <cmath>
 
-namespace {
-// 白鹿原三机 flexible 配平点，10 m/s 的 b_de_L，(m/s²)/rad。
-// tools/teensy_hitl/calibration/effectiveness.py 按 InitTony3 投影。
-constexpr float up = Units::toRadians(12), down = Units::toRadians(24);
-constexpr float effectiveness[] = {-103.85833f, -100.39639f, -100.39639f};
-// 三机共用空速倍率，在求解 aA 时约掉。权重按有符号舵效的倒数计算。
-constexpr float invA = 1.0f / effectiveness[0], invB = 1.0f / effectiveness[1],
-                invC = 1.0f / effectiveness[2];
-constexpr float invSum = invA + invB + invC;
-static_assert(invSum != 0, "Singular three-aircraft IBS allocation");
-}
+using namespace ControlParameters;
 
 void IbsAllocator::update(const ControlSample &sample, RollIbsControlOutput &out) {
   // BA、AC 从左向右。aA-aB=left，aC-aA=right，三机 IBS 舵角增量之和为零。
@@ -39,9 +29,12 @@ void IbsAllocator::update(const ControlSample &sample, RollIbsControlOutput &out
   }
 #endif
   // a_i = G_i * Δδ_i。两段加速度差保持不变，只用第三个方程确定公共分量。
-  const float center = (left * invB - right * invC) / invSum;
+  // 三个负舵效受参数表约束。公共空速倍率在求解 center 时约掉。
+  const float invA = 1.0f / ibs_roll_eff_a, invB = 1.0f / ibs_roll_eff_b, invC = 1.0f / ibs_roll_eff_c;
+  const float center = (left * invB - right * invC) / (invA + invB + invC);
   const float v = sample.rollAirspeed;
-  const float ratio = finiteRollValue(v) && v > 0 ? constrain(v, 8.0f, 20.0f) / 10.0f : 1.0f;
+  // 与俯仰 INDI 共享空速控制的限幅。主机空速缺失或过期时使用参考舵效。
+  const float ratio = finiteRollValue(v) && v > 0 ? effectivenessSpeedRatio(v, ibs_roll_eff_ref_mps) : 1.0f;
   const float scale = 1.0f / (ratio * ratio);
   const float b = position[1] + (center - left) * invB * scale;
   const float c = position[2] + (center + right) * invC * scale;
@@ -49,12 +42,13 @@ void IbsAllocator::update(const ControlSample &sample, RollIbsControlOutput &out
   const float target[] = {-(b + c), b, c};
 
   // 共同比例限制行程，再同步从上一拍走向新目标，避免逐机裁剪破坏零和。
+  const float up = Units::toRadians(ibs_roll_up_deg), down = Units::toRadians(ibs_roll_down_deg);
   float travel = 1.0f;
   for (float angle : target) {
     if (angle < -up) travel = fminf(travel, -up / angle);
     if (angle > down) travel = fminf(travel, down / angle);
   }
-  const float step = Units::toRadians(800) * sample.imu.dt;
+  const float step = ibs_roll_rate_limit_rad_s * sample.imu.dt;
   float peak = 0.0f;
   for (int j = 0; j < 3; ++j) {
     out.estimatedRad[j] = position[j];
@@ -71,9 +65,11 @@ void IbsAllocator::update(const ControlSample &sample, RollIbsControlOutput &out
 RollAllocation mixIbsRoll(const RollIbsControlOutput &out) {
   RollAllocation roll{};
   if (!out.valid || aircraftCount() != 3) return roll;
+  // A 机用实测行程归一化，三机再按各自的 PWM 端点输出。
   for (int j = 0; j < 3; ++j) {
     const float angle = out.deflectionRad[j];
-    const float value = angle / (angle < 0 ? up : down);
+    const float travel = Units::toRadians(angle < 0.0f ? ibs_roll_up_deg : ibs_roll_down_deg);
+    const float value = travel > 0.0f ? constrain(angle / travel, -1.0f, 1.0f) : 0.0f;
     roll.aircraft[j] = {value, value};
   }
   return roll;

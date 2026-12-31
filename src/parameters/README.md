@@ -36,6 +36,14 @@
 
 三机间只同步俯仰算法选择。要让三机的俯仰增量系数相同，需分别设置各机参数。两种 PID 的计算均不使用这两个值。SIL/HIL 虚拟文件须包含这两行并更新 COUNT 和 CRC32。
 
+三机 IBS 的九项标定由 A 机分配器读取，各机的 PWM 端点仍由各机独立保存。参数和换算见[三机滚转分配](../../docs/roll-ibs.md#从角加速度增量到副翼)。旧 SIL 参数文件缺少完整九项时使用默认值，缺少单项时导入失败。
+
+俯仰 INDI 的舵机估计模型使用 `indi_pitch_servo_delay_ms`（纯延迟，默认 10 ms）和 `indi_pitch_servo_tau_ms`（一阶时间常数，默认 15 ms）。`indi_pitch_effectiveness` 是参考空速下的升降舵舵效，默认 −275 (rad/s²)/rad。
+
+`indi_pitch_eff_ref_mps` 设置本机的舵效参考空速，默认 15 m/s，范围 10～20 m/s，修改后立即生效。各机独立保存。实测空速按本机 `airspeed_min` 和 `airspeed_max` 限幅，默认 10～20 m/s。计算式为 `G = G_ref × (限幅空速 / 参考空速)²`。空速无效时使用 G_ref。旧文件缺少这一项时采用 15 m/s。
+
+SD、SIL/HIL 和地面站导入旧文件时，会把 `indi_pitch_servo_delay_s` 和 `indi_pitch_servo_tau_s` 乘以 1000 转为毫秒。保存及在线设置使用新名称。已保存的参数优先于默认值，例如旧卡里的延迟 0.03 s 会保留为 30 ms，舵效 −113.65 也会保留。
+
 Configuration 组中以下两个 float32 SD 参数由主机使用，在线修改在下一控制周期生效，旧卡缺项使用默认值。
 
 - `configurationAngle` 为对称滚转偏置，默认 0°，输入范围 −30°～+30°。正值表示上反。分段模式下左段加、右段减，所有同侧段偏置相同。CH7 不再改变目标。SD 及地面站按度输入，内部目标、CSV 日志和模式诊断使用弧度。
@@ -63,7 +71,7 @@ EEPROM 参数 `sd_param_save_enabled` 默认 1。设为 0 时照常加载 SD 参
 
 `V_cruise` 为 float32 SD 参数，默认 13 m/s，允许范围 0.1～100 m/s。偏航协调转弯计算直接读取该参数，修改后下一控制周期生效；通过现有参数保存/加载流程持久化，旧文件缺少该项时保留默认值。
 
-增稳空速 PI 使用独立的 `airspeed_control_enabled`、`airspeed_min/max`、`throttle_cruise`、`Kp_airspeed`、`Ki_airspeed` 和 `airspeed_lpf_hz` SD 参数；源码默认关闭（0），设为 1 后启用。范围、回退和调参说明见 [简单空速控制](../../docs/airspeed-control.md)。
+增稳空速 PI 使用 `airspeed_control_enabled`、`airspeed_min/max`、`throttle_cruise`、`Kp_airspeed`、`Ki_airspeed` 和 `airspeed_lpf_hz` SD 参数；源码默认关闭（0），设为 1 后启用。IBS 和俯仰 INDI 也用 `airspeed_min/max` 限幅，直通油门时仍然生效。旧 SD 卡会保留原值，例如 8～22 m/s。三机分别读本机参数。范围、回退和调参说明见 [简单空速控制](../../docs/airspeed-control.md)。
 
 执行器调试：整数 SD 参数 `usb_actuator_output_debug` 默认 0，设为 1 后立即启用 `printActuatorOutput(int enabled)`，打印本机 `ActuatorOutput[5]`。字段顺序为 ail1、ail2、ele、thro、rudd，单位 us；打印点位于最终限幅、锁定覆盖和舵机写出之后，配置无效时打印本机安全位置。仅通过 USB 发送，忙时跳过，不等待发送空间。参数通过既有延迟保存机制持久化。
 
@@ -112,8 +120,10 @@ LEVELS 为 0 时使用参数原来的调节方式。指定档数 N（2～65535�
 
 ## 当前控制参数单位
 
-控制参数直接使用当前弧度值，不提供旧度制参数自动换算、旧控制参数名称别名或控制单位版本标记。`indi_pitch_up_rad` 和 `indi_pitch_down_rad` 分别记录升降舵的上、下角行程，默认均为 20°（约 0.349066 rad）。角行程设为 0 的一侧使用后备斜率 `indi_pitch_pwm_to_rad_k`（rad/μs）。`indi_pitch_rate_limit_rad_s` 的单位为 rad/s。默认值及换算见[升降舵三点标定](../../docs/indi-variable-naming.md#升降舵三点标定)。固件加载、在线 PARAM SET 和电脑文件导入都直接按当前数值读写。遥控角度显示与 IMU 原始零偏仍按既有边界约定使用度。
+升降舵 `indi_pitch_up_deg`、`indi_pitch_down_deg` 默认均为 20°，副翼 `ibs_roll_up_deg`、`ibs_roll_down_deg` 默认分别为 12°、24°。从中立位置量到上下端点，按度填正数，允许小数，最大 90°。例如上偏 17.5° 就在上偏参数填 `17.5`。控制器在限幅和归一化前转为弧度，舵效单位不变，舵面限速仍为 rad/s。详见[升降舵三点标定](../../docs/indi-variable-naming.md#升降舵三点标定)。
+
+旧参数文件中这四项的 `_rad` 字段由 SD、地面站和 HIL/SIL 导入程序按名称转换为度。不要同时提供新旧字段。在线 PARAM SET 使用新的 `_deg` 字段。
 
 ## 换算表达式与参数说明
 
-角度、角速度限值、积分限幅和 PWM 到舵角标定直接用 `Units::toRadians(原度数)` 表达。按角度倒数定义的增益使用 `分子 / Units::toRadians(1.0f)`，不能把增益本身直接传入 `toRadians`，否则换算方向相反。例：`Kp_roll_rate = 0.003 / Units::toRadians(1.0f)`，上限为 `0.2f / Units::toRadians(1.0f)`；`Kff_pitch_rate = 0.01 / Units::toRadians(1.0f)`；`k_Clp = 0.0003125 / Units::toRadians(1.0f)`。参数表说明同步列出这些默认表达式，数值列仍按实际浮点值传输。实际默认值和范围保持不变，不增加参数或旧值兼容。
+其他以弧度为单位的角度、角速度限值和积分限幅直接用 `Units::toRadians(原度数)` 表达。按角度倒数定义的增益使用 `分子 / Units::toRadians(1.0f)`，不能把增益本身直接传入 `toRadians`，否则换算方向相反。例：`Kp_roll_rate = 0.003 / Units::toRadians(1.0f)`，上限为 `0.2f / Units::toRadians(1.0f)`；`Kff_pitch_rate = 0.01 / Units::toRadians(1.0f)`；`k_Clp = 0.0003125 / Units::toRadians(1.0f)`。参数表说明同步列出这些默认表达式，数值列仍按实际浮点值传输。

@@ -35,7 +35,7 @@
 
 以下控制律、滤波历史和数值限幅全部按 SI 解释，输出直接发布，不再进行度制换算。
 
-令 `K_q=indi_pitch_q_gain`，`G_15=indi_pitch_effectiveness`。G_15 为 15 m/s 时的参考舵效，单位 (rad/s²)/rad。源码默认值 -113.65 与本次三机试验快照 -275.768 分开保存。反馈采用本机空速测量，空速有效时按 10 至 20 m/s 限定，低于下界或高于上界保持相应端点值。没有有效空速或测量已超时时，G_qe 退回 G_15。此区间独立于油门杆的空速映射。舵偏限速默认为 800°/s（约 13.96 rad/s）。上下偏采用通道 3 的分段标定。INDI 的物理 PWM 归一化已经使用当前 min/trim/max，不能再套 PID 的 5 倍补偿。
+令 `K_q=indi_pitch_q_gain`，`G_ref=indi_pitch_effectiveness`，`V_ref=indi_pitch_eff_ref_mps`。G_ref 为参考空速 V_ref 下的舵效，单位 (rad/s²)/rad。V_ref 默认为 15 m/s，允许范围为 10～20 m/s。源码默认值 -275 与本次三机试验快照 -275.768 分开保存。反馈采用本机空速测量，空速有效时由 `airspeed_min` 和 `airspeed_max` 限定，默认为 10 至 20 m/s。没有有效空速、测量已超时或上下限顺序无效时，G_qe 退回 G_ref。与空速控制和 IBS 共用这两个参数，直通油门下仍限幅。舵偏限速默认为 800°/s（约 13.96 rad/s）。上下偏采用通道 3 的分段标定。INDI 的物理 PWM 归一化已经使用当前 min/trim/max，不能再套 PID 的 5 倍补偿。
 
 ```text
 theta_ref_dot_raw = clamp((theta_ref - theta_ref_prev)/dt, -Units::toRadians(10.0f), Units::toRadians(10.0f))
@@ -45,7 +45,7 @@ theta_dot_cmd    = 5 * e_theta + theta_ref_dot_f
 denominator      = clamp(cos(phi), 0.5, 1)
 q_ref            = clamp((theta_dot_cmd + r_f*sin(phi))/denominator, -Units::toRadians(120.0f), Units::toRadians(120.0f))
 q_dot_ref        = K_q * (q_ref - q_f)
-G_qe             = valid_airspeed ? G_15 * (clamp(V, 10, 20) / 15)^2 : G_15
+G_qe             = valid_airspeed ? G_ref * (clamp(V, airspeed_min, airspeed_max) / V_ref)^2 : G_ref
 delta_delta_e    = indi_pitch_increment_gain * (q_dot_ref - q_dot_meas) / G_qe
 delta_e_cmd      = delta_e_hat + delta_delta_e
 ```
@@ -66,9 +66,9 @@ delta_e_cmd      = delta_e_hat + delta_delta_e
 
 通道 3 的 `pwm_servo3_min_us`、`pwm_channel3_trim`、`pwm_servo3_max_us` 默认分别为 1000、1500、2000 μs，安装方向默认为 +1，模式默认为 0。各机的实际标定由本机 SD 卡保存，切换机号不会替换已有标定。舵角以下偏为正。
 
-`indi_pitch_up_rad` 和 `indi_pitch_down_rad` 分别存上、下偏角的正幅值，默认各为 20°（约 0.349066 rad）。某一侧显式设为 0 时，仅该侧用 `indi_pitch_pwm_to_rad_k × 该侧 PWM 行程` 求角行程，斜率默认为 0.00158666 rad/μs。如果一侧的 PWM 端点与配平重合，该侧可用舵角为零。默认的俯仰控制器为 PID（`pitch_controller=0`），INDI（`pitch_controller=1`）使用这两项角行程。
+`indi_pitch_up_deg` 和 `indi_pitch_down_deg` 按度数填写，默认各为 20。分别量取从中立位置到上下端点的偏角，两项都填正数，可带小数。如果一侧的 PWM 端点与配平重合，该侧可用舵角为零。默认的俯仰控制器为 PID（`pitch_controller=0`），INDI（`pitch_controller=1`）使用这两项角行程。
 
-令 `P0` 为配平脉宽，在模式 0 取 `pwm_channel3_trim`。令 `Pu` 和 `Pd` 分别为上打和下打的 PWM 端点，安装方向为 +1 时依次取通道最小值和最大值，为 −1 时依次取最大值和最小值。设 `U`、`D` 为两侧的可用角度幅值。对已限制在 [−U, +D] 的舵角，分段换算如下。
+令 `P0` 为配平脉宽，在模式 0 取 `pwm_channel3_trim`。令 `Pu` 和 `Pd` 分别为上打和下打的 PWM 端点，安装方向为 +1 时依次取通道最小值和最大值，为 −1 时依次取最大值和最小值。设 `U`、`D` 为两侧实测偏角转为弧度后的可用幅值。对已限制在 [−U, +D] 的舵角，分段换算如下。
 
 ```text
 上打   PWM = P0 + (Pu - P0) × (−delta_e / U)
@@ -88,7 +88,7 @@ delta_e_cmd      = delta_e_hat + delta_delta_e
 
 `updateAttitude()` 在收到切换标记时使延迟队列的有效长度归零，舵机模型与限速基准回到配平位置。首拍外环记录本拍目标角，变化率前馈为零。第二拍用第一段有效斜率限幅后初始化前馈低通。内环从配平位置限速并限制行程，用限幅后的首条舵偏命令初始化低通。`delta_e_cmd_prev_rad` 同时记录限速与低通所需的上次最终命令。舵机估计仍按延迟和时间常数推进。传感器层在所有模式下持续更新角速度反馈，INDI 启用后直接读取当期的 q 和 r。
 
-队列保留最近 128 条命令。按零阶保持选取时间戳不晚于当前采样时刻减去设定延迟的最后一条，历史不足时使用零舵角脉宽。零延迟使用当前命令。延迟舵角经过时间常数 `indi_pitch_servo_tau_s` 的一阶响应；默认 15 ms。队列存储当时的物理 PWM。读取时按当前标定换算，在线收窄行程后，旧脉宽按当前端点限幅。
+纯延迟由 `indi_pitch_servo_delay_ms` 设置，默认 10 ms。队列保留最近 128 条命令。按零阶保持选取时间戳不晚于当前采样时刻减去设定延迟的最后一条，历史不足时使用零舵角脉宽。零延迟使用当前命令。延迟舵角经过时间常数 `indi_pitch_servo_tau_ms` 的一阶响应，默认 15 ms。队列存储当时的物理 PWM。读取时按当前标定换算，在线收窄行程后，旧脉宽按当前端点限幅。
 
 ## 模型与使用限制
 
@@ -96,4 +96,4 @@ delta_e_cmd      = delta_e_hat + delta_delta_e
 
 例如，按通道 3 的默认值，本机目标和反馈为零时，INDI 可保持零舵偏估计。若主机持续加入 +0.1 的升降舵前馈，最终指令对应下打 2°，PWM 为 1500 + 0.1 × (2000 − 1500) = 1550 μs，模型估计仍可保持 0°。
 
-分母保护在大滚转角下采用近似换算，不能据此推断倒飞姿态的控制能力。在线改变配平、方向、角行程或后备斜率会立即改变 PWM 与舵角的换算关系。边界收缩时物理范围约束可能优先于相邻周期限速。历史数值检查的范围与证据状态见 [研究与历史](archive/CONTROL_ARCHITECTURE_ANALYSIS.md#历史检查的证据边界)。
+分母保护在大滚转角下采用近似换算，不能据此推断倒飞姿态的控制能力。在线改变配平、方向或角行程会立即改变 PWM 与舵角的换算关系。边界收缩时物理范围约束可能优先于相邻周期限速。历史数值检查的范围与证据状态见 [研究与历史](archive/CONTROL_ARCHITECTURE_ANALYSIS.md#历史检查的证据边界)。

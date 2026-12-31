@@ -31,6 +31,10 @@ float ang_vel[3], ang_vel_filtered[3], ang_acc[3], acc[3], dt = 0.002f;
 float imuGyro[3], imuAccel[3];
 float freshLocalAirspeed() { return -1.0f; } // No local pitot publisher in this harness.
 void initializeAngularAccelerationFilters(float) {}
+int32_t pwm_servo1_min_us = 1000, pwm_servo1_max_us = 2000;
+int32_t pwm_servo2_min_us = 1000, pwm_servo2_max_us = 2000;
+int32_t pwm_channel1_rev = -1, pwm_channel2_rev = 1;
+float pwm_channel1_trim = 1500, pwm_channel2_trim = 1500;
 int32_t pwm_servo3_min_us = 1000, pwm_servo3_max_us = 2000;
 int32_t pwm_channel3_rev = 1, pwm_channel3_mode = 0;
 float pwm_channel3_trim = 1500;
@@ -480,9 +484,8 @@ static void checkIndividualIntegrals() {
 
 static void checkIndiDelay() {
   using namespace ControlParameters;
-  const auto delay = indi_pitch_servo_delay_s, tau = indi_pitch_servo_tau_s;
-  indi_pitch_servo_tau_s = 0;
-  indi_pitch_servo_delay_s = .010f;
+  const auto delay = indi_pitch_servo_delay_ms, tau = indi_pitch_servo_tau_ms;
+  assert(delay == 10.f && tau == 15.f && indi_pitch_effectiveness == -275.f);
   PitchIndiController controller;
   ImuFeedback imu;
   imu.ang_acc[1] = 18.f;
@@ -496,6 +499,17 @@ static void checkIndiDelay() {
     controller.updateRate(imu, start + offset, out);
   };
   step(0, true);
+  const float initial = out.delta_e_cmd;
+  for (uint32_t t = 2000; t < 10000; t += 2000) {
+    step(t);
+    assert(out.delta_e_hat == 0.f);
+  }
+  step(10000);
+  assert(initial != 0.f && std::fabs(out.delta_e_hat - initial * (2.f / 17.f)) < 1.e-6f);
+
+  indi_pitch_servo_tau_ms = 0;
+  previous = 0;
+  step(0, true);
   const float first = out.delta_e_cmd;
   step(2000);
   const float second = out.delta_e_cmd;
@@ -507,18 +521,18 @@ static void checkIndiDelay() {
   assert(std::fabs(out.delta_e_hat - first) < 1.e-6f);
   step(13000); // t - delay = 3 ms, hold the 2 ms command across micros() wrap.
   assert(std::fabs(out.delta_e_hat - second) < 1.e-6f);
-  indi_pitch_servo_delay_s = 0;
+  indi_pitch_servo_delay_ms = 0;
   step(15000);
   assert(std::fabs(out.delta_e_hat - out.delta_e_cmd) < 1.e-6f);
-  indi_pitch_servo_delay_s = .2f;
+  indi_pitch_servo_delay_ms = 200.f;
   float commands[160];
   for (unsigned i = 0; i < 160; ++i) {
     step(17000 + i * 2000, i == 0);
     commands[i] = out.delta_e_cmd;
     assert(std::fabs(out.delta_e_hat - (i < 100 ? 0 : commands[i - 100])) < 1.e-6f);
   }
-  indi_pitch_servo_delay_s = delay;
-  indi_pitch_servo_tau_s = tau;
+  indi_pitch_servo_delay_ms = delay;
+  indi_pitch_servo_tau_ms = tau;
 }
 
 static void checkFlexibleThrottle() {
@@ -891,6 +905,16 @@ static void checkControllerHistory() {
     near(out.delta_e_cmd, -gain / indi_pitch_effectiveness);
   }
   indi_pitch_increment_gain = .7f;
+  assert(indi_pitch_eff_ref_mps == 15.f);
+  // With identical airspeed and acceleration error the increment scales as Vref^2.
+  for (float ref : {10.f, 15.f, 17.5f, 20.f}) {
+    indi_pitch_eff_ref_mps = ref;
+    imu.localAirspeed = 15.f;
+    indi.updateAttitude(0, imu, true);
+    indi.updateRate(imu, 2000, out);
+    near(out.delta_e_cmd, -.7f * ref * ref / (225.f * indi_pitch_effectiveness));
+  }
+  indi_pitch_eff_ref_mps = 15.f;
   imu = {};
   if (aircraftIsSingle()) return;
 
@@ -1398,6 +1422,32 @@ static void checkThrottleHandover() {
   check(.82f, true);
 }
 
+static void checkIbsActuator() {
+  using namespace ControlParameters;
+  assert(ibs_roll_servo_delay_ms == 10 && ibs_roll_servo_tau_ms == 15);
+  AileronActuatorModel servo;
+  float position[3]{}, command[3] = {0.f, .1f, -.1f};
+  const uint32_t start = 0xfffff000u;
+  for (int i=0; i<=5; ++i) {
+    servo.update(start+2000*i, .002f, position, command);
+    if (i<5) assert(position[1] == 0.f);
+  }
+  assert(std::fabs(position[1] - .1f*(1.f-expf(-2.f/15.f))) < 1.e-7f);
+  ibs_roll_servo_delay_ms = ibs_roll_servo_tau_ms = 0.f;
+  servo.update(start+12000, .002f, position, command);
+  assert(std::fabs(position[1]-.1f)<1.e-7f);
+  ibs_roll_servo_delay_ms = ibs_roll_delay_max_ms;
+  AileronActuatorModel history;
+  for (unsigned i=0; i<=2*ibs_roll_delay_max_ms+5; ++i) {
+    command[1]=.001f*(i+1);
+    history.update(start+500*i, .0005f, position, command);
+    const float expected = i<2*ibs_roll_delay_max_ms ? 0.f : .001f*(i+1-2*ibs_roll_delay_max_ms);
+    assert(std::fabs(position[1]-expected)<1.e-7f);
+  }
+  ibs_roll_servo_delay_ms = 10;
+  ibs_roll_servo_tau_ms = 15;
+}
+
 static void checkRollIbs() {
   // TD returns its old state. Under a constant step r=0.1, the first two
   // integration steps have a known solution for both sample periods.
@@ -1434,8 +1484,39 @@ static void checkRollIbs() {
   assert(sample.intent.roll == RollController::Ibs);
   // Invert the first unbounded step. Test both nonzero segment demands and
   // zero-sum servo angles with unequal control effectiveness.
-  using ControlParameters::ibs_roll_increment_gain;
-  assert(ibs_roll_increment_gain == .2f);
+  using namespace ControlParameters;
+  checkIbsActuator();
+  {
+    RollIbsControlOutput angles{};
+    angles.valid = true;
+    angles.deflectionRad[1] = Units::toRadians(6);
+    angles.deflectionRad[2] = -angles.deflectionRad[1];
+    const float originalUp=ibs_roll_up_deg, originalDown=ibs_roll_down_deg;
+    // Each direction is normalized by its own measured angular travel.
+    auto checkTravel = [&](float down, float up) {
+      const auto v = mixIbsRoll(angles);
+      assert(std::fabs(v.aircraft[1].left-down)<1.e-6f && std::fabs(v.aircraft[2].left+up)<1.e-6f);
+    };
+    checkTravel(.25f,.5f);
+    ibs_roll_up_deg=8.f;
+    checkTravel(.25f,.75f);
+    ibs_roll_down_deg=12.f;
+    checkTravel(.5f,.75f);
+    ibs_roll_up_deg=originalUp;
+    ibs_roll_down_deg=originalDown;
+    const auto rate = ibs_roll_rate_limit_rad_s;
+    ibs_roll_rate_limit_rad_s = 1.f;
+    IbsAllocator limited;
+    angles.increment[0] = angles.increment[1] = 100.f;
+    limited.update(sample,angles);
+    assert(std::fabs(angles.deflectionRad[1]-sample.imu.dt)<1.e-6f);
+    assert(std::fabs(angles.deflectionRad[2]+sample.imu.dt)<1.e-6f);
+    ibs_roll_rate_limit_rad_s = rate;
+  }
+  assert(ibs_roll_increment_gain == .2f && ibs_roll_eff_ref_mps == 15.f);
+  airspeed_min = 10.f;
+  airspeed_max = 20.f;
+  sample.rollAirspeed = 10.f;
   for (float gain : {0.f, .2f, .4f, 1.f}) {
     ibs_roll_increment_gain = gain;
     IbsAllocator allocator{};
@@ -1451,6 +1532,36 @@ static void checkRollIbs() {
     assert(std::fabs(c-a + .75f*gain)<1e-6f);
   }
   ibs_roll_increment_gain = .2f;
+  auto verifySchedule = [&](float actual, float bounded) {
+    sample.rollAirspeed = actual;
+    IbsAllocator allocator;
+    RollIbsControlOutput demand{};
+    demand.increment[0] = 1.f;
+    demand.increment[1] = -.5f;
+    allocator.update(sample,demand);
+    const float ratio = bounded/ibs_roll_eff_ref_mps;
+    const float a = ibs_roll_eff_a * demand.deflectionRad[0]*ratio*ratio;
+    const float b = ibs_roll_eff_b * demand.deflectionRad[1]*ratio*ratio;
+    const float c = ibs_roll_eff_c * demand.deflectionRad[2]*ratio*ratio;
+    assert(std::fabs(a-b - .3f) < 1.e-6f && std::fabs(c-a + .15f) < 1.e-6f);
+    assert(std::fabs(demand.deflectionRad[0]+demand.deflectionRad[1]+demand.deflectionRad[2])<1.e-7f);
+  };
+  verifySchedule(8.f,10.f);
+  verifySchedule(15.f,15.f);
+  verifySchedule(21.f,20.f);
+  verifySchedule(0.f,15.f); // missing sample
+  airspeed_min = 12.f; airspeed_max = 18.f;
+  ibs_roll_eff_ref_mps = 17.f;
+  const float oldC = ibs_roll_eff_c;
+  ibs_roll_eff_c *= .8f;
+  verifySchedule(11.f,12.f);
+  verifySchedule(19.f,18.f);
+  airspeed_min = 19.f;
+  verifySchedule(12.f,17.f);
+  ibs_roll_eff_c = oldC;
+  ibs_roll_eff_ref_mps = 15.f;
+  airspeed_min = 10.f; airspeed_max = 20.f;
+  sample.rollAirspeed = 10.f;
   // With both references at rest, isolate the rate-error term before allocation.
   {
     RollIbsController rateCheck;

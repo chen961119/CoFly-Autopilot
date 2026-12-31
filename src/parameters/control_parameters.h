@@ -22,11 +22,23 @@ extern float maxPitch;
 extern float maxYawRate;
 extern float V_cruise; // 偏航协调转弯计算使用的巡航空速，m/s。
 extern int32_t airspeed_control_enabled; // 0 油门直通，1 增稳时空速 PI。
-extern float airspeed_min, airspeed_max; // 油门杆映射的目标空速范围，m/s。
+extern float airspeed_min, airspeed_max; // 空速 PI 目标及俯仰 INDI、滚转 IBS 舵效共用的空速范围，m/s。
+inline float effectivenessSpeedRatio(float speed, float reference) {
+  // SD 升级或单项在线修改时上下限可能暂时倒置，回退参考舵效。
+  if (airspeed_min <= 0.0f || airspeed_max <= airspeed_min) return 1.0f;
+  const float bounded = speed < airspeed_min ? airspeed_min : (speed > airspeed_max ? airspeed_max : speed);
+  return bounded / reference;
+}
 extern float throttle_cruise; // 空速 PI 的基础油门，0～1。
 extern float Kp_airspeed, Ki_airspeed; // 油门/(m/s)、油门/(m/s*s)。
 extern float airspeed_lpf_hz; // 控制器反馈一阶低通截止频率；0 直通。
 extern float ibs_roll_increment_gain; // 三机 BA、AC 共用的角加速度增量系数。
+// 三机 IBS 分配在 A 机完成，三路共用副翼行程和动态参数。
+extern float ibs_roll_eff_a, ibs_roll_eff_b, ibs_roll_eff_c; // 同向副翼对的法向加速度舵效，(m/s²)/rad。
+extern float ibs_roll_eff_ref_mps;
+extern float ibs_roll_up_deg, ibs_roll_down_deg; // 上、下实测行程均为正幅值，单位 °。
+constexpr unsigned ibs_roll_delay_max_ms = 50;
+extern float ibs_roll_servo_delay_ms, ibs_roll_servo_tau_ms, ibs_roll_rate_limit_rad_s;
 extern int32_t roll_controller; // 多机主机增稳：0 等效 PID，1 分段 PID，2 三机分段 IBS。
 extern float Kp_roll_angle;
 extern float Ki_roll_angle;
@@ -40,11 +52,10 @@ extern float configurationControlScale; // 构型控制输出总系数，SD 参�
 extern float indi_pitch_increment_gain; // 本机升降舵的增量修正系数。
 extern float indi_pitch_q_gain;
 extern float indi_pitch_effectiveness;
-extern float indi_pitch_pwm_to_rad_k;
-extern float indi_pitch_up_rad;
-extern float indi_pitch_down_rad;
-extern float indi_pitch_servo_delay_s;
-extern float indi_pitch_servo_tau_s;
+extern float indi_pitch_eff_ref_mps; // 上述参考舵效对应的本机空速，m/s。
+extern float indi_pitch_up_deg, indi_pitch_down_deg; // 从中立到两个端点的实测角度，均填正数，单位 °。
+extern float indi_pitch_servo_delay_ms;
+extern float indi_pitch_servo_tau_ms;
 extern float indi_pitch_rate_limit_rad_s;
 extern float indi_pitch_cmd_lpf_fc_hz;
 extern float Kp_roll_rate;

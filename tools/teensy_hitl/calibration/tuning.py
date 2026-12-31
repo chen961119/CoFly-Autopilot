@@ -1,5 +1,7 @@
 """Prepare working copies for SIL. Never write to the flight data or the SD card."""
+from ctypes import c_float
 from pathlib import Path
+import math
 import sys
 import hashlib
 import zlib
@@ -13,7 +15,31 @@ def read(p,board):
     assert lines[0]==f'COFLY_PARAMS AIRCRAFT_COUNT=3 AIRCRAFT_ID={ord(board)-64}'
     assert lines[1]==f'COUNT={len(lines)-3}'
     assert zlib.crc32(('\n'.join(lines[:-1])+'\n').encode())==int(lines[-1].split('=')[1],16)
-    return dict(s.split('=',1) for s in lines[2:-1])
+    values=dict(s.split('=',1) for s in lines[2:-1])
+    # Convert historical radian keys only, using the same float32 scale as firmware.
+    deg_per_rad=c_float(math.degrees(1.0)).value
+    for controller in ('indi_pitch','ibs_roll'):
+        values.pop(f'{controller}_pwm_to_rad_k:float',None)
+        for side in ('up','down'):
+            old=f'{controller}_{side}_rad:float'
+            key=f'{controller}_{side}_deg:float'
+            if old in values:
+                if key in values:
+                    raise ValueError(f'{p}: duplicate travel units for {key}')
+                radians=c_float(float(values.pop(old))).value
+                values[key]=format(c_float(radians*deg_per_rad).value,'.9g')
+            if key in values and not 0 < float(values[key]) <= 90:
+                raise ValueError(f'{p}: {key} requires measured travel in (0, 90] degrees')
+    # Historical flight and SIL files stored servo times in seconds.
+    for field in ('delay','tau'):
+        old=f'indi_pitch_servo_{field}_s:float'
+        new=f'indi_pitch_servo_{field}_ms:float'
+        if old in values:
+            assert new not in values
+            values[new]=format(float(values.pop(old))*1000,'.9g')
+    if 'indi_pitch_effectiveness:float' in values:
+        values.setdefault('indi_pitch_eff_ref_mps:float','15')
+    return values
 def prepare(source):
     for board in 'ABC':
         path=source/board/'params.cfg'
@@ -26,7 +52,12 @@ def write(name,changes,base=False):
         real=read(WORK/'input'/board/'params.cfg',board)
         schema=read(ROOT/'plants/flexible/params'/board/'params.cfg',board)
         assert real['integralControlEnabled:int']=='1'
+        for key in ('ibs_roll_increment_gain:float','indi_pitch_increment_gain:float'):
+            real.setdefault(key,schema[key])
         assert all(key in schema or key=='integralControlEnabled:int' or '_TUNE_' in key for key in real)
+        for key in schema:
+            if key.startswith('ibs_roll_'):
+                real.setdefault(key,schema[key])
         values={key:(schema if base else real)[key] for key in schema}
         overrides={'flight_mode':1,'roll_controller':1,'pitch_controller':0,**changes}
         assert set(overrides)<=set(k.split(':')[0] for k in schema)
@@ -71,13 +102,13 @@ def incremental_trials():
                        ('ibs65',.65,.08),('ibs75',.75,.08)]:
         write(name,dict(roll_controller=2,**pitch))
         (WORK/'profiles'/name/'ibs.txt').write_text(f'{kc},{kd},0',encoding='ascii')
-    for name,G,q,delay,fc in [
-        ('indi_dec',-113.65,25,.03,6),('indi10',-95.396,25,.01,6),
-        ('indi13',-161.272,25,.01,6),('indi15',-214.708,25,.01,6),
-        ('indi15q',-214.708,40,.01,6),('indi15f',-214.708,35,.01,9),
-        ('indi17',-275.768,40,.01,6),('indi17f',-275.768,38,.01,9)]:
+    for name,G,q,delay_ms,fc in [
+        ('indi_dec',-113.65,25,30,6),('indi10',-95.396,25,10,6),
+        ('indi13',-161.272,25,10,6),('indi15',-214.708,25,10,6),
+        ('indi15q',-214.708,40,10,6),('indi15f',-214.708,35,10,9),
+        ('indi17',-275.768,40,10,6),('indi17f',-275.768,38,10,9)]:
         write(name,dict(roll_controller=2,pitch_controller=1,indi_pitch_effectiveness=G,
-                       indi_pitch_q_gain=q,indi_pitch_servo_delay_s=delay,indi_pitch_cmd_lpf_fc_hz=fc,
+                       indi_pitch_q_gain=q,indi_pitch_servo_delay_ms=delay_ms,indi_pitch_cmd_lpf_fc_hz=fc,
                        **pitch))
         (WORK/'profiles'/name/'ibs.txt').write_text('0.6,0.1,0',encoding='ascii')
 def speed_trials():
@@ -112,16 +143,16 @@ def combined_trials():
                        ('j',-161.272,32,2.5),('k',-214.708,40,2.5),('m',-214.708,40,1.5)]:
         name='mix_'+tag
         write(name,dict(roll_controller=2,pitch_controller=1,indi_pitch_effectiveness=G,
-                       indi_pitch_q_gain=q,indi_pitch_servo_delay_s=.01,indi_pitch_cmd_lpf_fc_hz=fc))
+                       indi_pitch_q_gain=q,indi_pitch_servo_delay_ms=10,indi_pitch_cmd_lpf_fc_hz=fc))
         (WORK/'profiles'/name/'ibs.txt').write_text('0.42,0.1,0',encoding='ascii')
     # Isolate the common-mode gain at high speed, keeping INDI and opposing gain fixed.
     for tag,kc in [('32',.32),('25',.25),('20',.20),('15',.15),('12',.12)]:
         name='mix_g'+tag
         write(name,dict(roll_controller=2,pitch_controller=1,indi_pitch_effectiveness=-275.768,
-                       indi_pitch_q_gain=35,indi_pitch_servo_delay_s=.01,indi_pitch_cmd_lpf_fc_hz=2.5))
+                       indi_pitch_q_gain=35,indi_pitch_servo_delay_ms=10,indi_pitch_cmd_lpf_fc_hz=2.5))
         (WORK/'profiles'/name/'ibs.txt').write_text(f'{kc},0.1,0',encoding='ascii')
     write('mix_default',dict(roll_controller=2,pitch_controller=1,indi_pitch_effectiveness=-275.768,
-                             indi_pitch_q_gain=35,indi_pitch_servo_delay_s=.01,indi_pitch_cmd_lpf_fc_hz=2.5))
+                             indi_pitch_q_gain=35,indi_pitch_servo_delay_ms=10,indi_pitch_cmd_lpf_fc_hz=2.5))
 if __name__=='__main__':
     source=Path(sys.argv[1]) if len(sys.argv)>1 else (ARCHIVE if ARCHIVE.is_dir() else WORK/'input')
     if not (source/'A/params.cfg').is_file():

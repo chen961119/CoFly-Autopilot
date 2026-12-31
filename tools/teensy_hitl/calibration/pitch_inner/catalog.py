@@ -51,7 +51,7 @@ def table(bundle,out):
            俯仰内环P='' if pid else gain('Kp_pitch_rate'),俯仰内环I='' if pid else gain('Ki_pitch_rate'),
            俯仰内环D='' if pid else gain('Kd_pitch_rate'),俯仰内环FF='' if pid else gain('Kff_pitch_rate'),
            INDI_Gqe=gain('indi_pitch_effectiveness') if pid else '',INDI_Kq=gain('indi_pitch_q_gain') if pid else '',
-           INDI估计延迟_s=gain('indi_pitch_servo_delay_s') if pid else '',INDI命令低通_Hz=gain('indi_pitch_cmd_lpf_fc_hz') if pid else '',
+           INDI估计延迟_ms=gain('indi_pitch_servo_delay_ms') if pid else '',INDI命令低通_Hz=gain('indi_pitch_cmd_lpf_fc_hz') if pid else '',
            副翼触限拍=int(ail),升降舵触限拍=int(ele),总拍数=n,滚转RMSE_deg=round(float(rerr),5),
            俯仰RMSE_deg=round(float(perr),5) if perr else '',指令_秒_滚转度_俯仰度_油门=EVENTS[task],
            参数目录=folder.relative_to(bundle).as_posix(),数据文件=path.relative_to(bundle).as_posix()))

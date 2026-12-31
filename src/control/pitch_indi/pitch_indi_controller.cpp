@@ -27,7 +27,7 @@ using namespace ControlParameters;
 //   pwm_*_us：内部物理 PWM，μs，用于命令换算和延迟队列。
 //   indiOutput：通道逆映射后取负；模式 0 为抬头正的有符号控制量，不是角加速度。
 //   模式 1 取负后为 -1..0，不具备以配平为零的有符号语义；当前升降舵应使用模式 0。
-//   参数对应：K_q = indi_pitch_q_gain，G_qe = indi_pitch_effectiveness。
+//   参数对应：K_q = indi_pitch_q_gain，G_ref = indi_pitch_effectiveness。
 //   K_q 单位 1/s，G_qe 单位 (rad/s^2)/rad；参数存储名和参数值保持原约定。
 //
 // 模式 0 的零舵角 PWM=trim；模式 1 的零舵角 PWM=(min+max)/2。
@@ -35,19 +35,12 @@ using namespace ControlParameters;
 // 当前交联/前馈融合使用有符号贡献，通道3应保持模式0；模式1不自动转换整套混控坐标。
 
 namespace {
-// 仅供俯仰 INDI 使用，不改变油门杆的空速映射。10 至 20 m/s 以外保持端点值。
-// 参数给出中点 15 m/s 的舵效。无有效空速（含超时）时退回参数值。
+// 与空速 PI、滚转 IBS 共用 airspeed_min/max。各机按本机空速修正。
+// 参考空速由参数给出。无有效空速（含超时）时退回参考舵效。
 float pitchEffectiveness(float speed) {
-  constexpr float minSpeed = 10.0f, maxSpeed = 20.0f;
-  constexpr float midpoint = 0.5f * (minSpeed + maxSpeed);
   if (!finiteAirspeedValue(speed) || speed < 0.0f) return indi_pitch_effectiveness;
-  const float ratio = constrain(speed, minSpeed, maxSpeed) / midpoint;
+  const float ratio = effectivenessSpeedRatio(speed, indi_pitch_eff_ref_mps);
   return indi_pitch_effectiveness * (ratio * ratio);
-}
-
-float elevatorTravelRad(float measured_rad, float span_us) {
-  if (span_us <= 0.0f) return 0.0f;
-  return measured_rad > 0.0f ? measured_rad : span_us * indi_pitch_pwm_to_rad_k;
 }
 }
 
@@ -55,7 +48,7 @@ float PitchIndiController::delayedPwm(uint32_t now, float command, float trim) {
   history[next] = {now, command};
   next = (next + 1) % capacity;
   if (count < capacity) ++count;
-  const uint32_t delayUs = static_cast<uint32_t>(indi_pitch_servo_delay_s * 1.e6f + 0.5f);
+  const uint32_t delayUs = static_cast<uint32_t>(indi_pitch_servo_delay_ms * 1000.0f + 0.5f);
   // 零阶保持。无符号时间差允许 micros() 回绕，刚好命中时取该条命令。
   for (unsigned age = 1; age <= count; ++age) {
     const Entry &entry = history[(next + capacity - age) % capacity];
@@ -80,14 +73,16 @@ void PitchIndiController::updateAttitude(float theta_ref_rad, const ImuFeedback 
 
 void PitchIndiController::updateRate(const ImuFeedback &imu, uint32_t sampleUs, IndiPitchControlOutput &out) {
   const float dt = imu.dt;
-  // 3. 两侧分别使用实测角行程。某侧未标定时按该侧的 PWM 行程和旧斜率换算。
+  // 3. 实测偏角由度转为弧度。PWM 端点与中立位置重合时，该侧无可用行程。
   const float pwm_trim_us = actuatorNeutralPwm(pwm_servo3_min_us, pwm_channel3_trim,
       pwm_servo3_max_us, pwm_channel3_mode);
   const float low_span_us = pwm_trim_us - pwm_servo3_min_us;
   const float high_span_us = pwm_servo3_max_us - pwm_trim_us;
   const bool reversed = pwm_channel3_rev < 0;
-  const float up_rad = elevatorTravelRad(indi_pitch_up_rad, reversed ? high_span_us : low_span_us);
-  const float down_rad = elevatorTravelRad(indi_pitch_down_rad, reversed ? low_span_us : high_span_us);
+  const float up_rad = (reversed ? high_span_us : low_span_us) > 0.0f
+      ? Units::toRadians(indi_pitch_up_deg) : 0.0f;
+  const float down_rad = (reversed ? low_span_us : high_span_us) > 0.0f
+      ? Units::toRadians(indi_pitch_down_deg) : 0.0f;
   // 4. 重启时舵机估计和限速基准均从配平开始。
   const float q_f_rad_s = imu.ang_vel_filtered[1];
   // 5. 角速度误差转为角加速度参考：q_dot_ref=K_q*(q_ref-q_f)。
@@ -139,7 +134,7 @@ void PitchIndiController::updateRate(const ImuFeedback &imu, uint32_t sampleUs, 
   const float delta_e_delayed_rad = delayed_deflection * (delayed_deflection < 0.0f ? up_rad : down_rad);
   // 一阶舵机模型：估计舵偏逐渐追随“延迟后的目标舵偏”。
   // tau_actuator_s 很小时按即时跟随处理；否则 alpha=dt/(tau_actuator_s+dt)，tau_actuator_s 越大响应越慢。
-  float tau_actuator_s = indi_pitch_servo_tau_s;
+  const float tau_actuator_s = indi_pitch_servo_tau_ms / 1000.0f;
   if (tau_actuator_s < 1.0e-4f)
   {
     delta_e_hat_rad = delta_e_delayed_rad;

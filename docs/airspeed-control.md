@@ -56,8 +56,8 @@ throttle = constrain(throttle_cruise + Kp_airspeed * error + integral, 0, 1)
 | 参数 | 默认值 | 含义 |
 | --- | --- | --- |
 | `airspeed_control_enabled` | 0 | 0 直通；1 增稳时空速 PI |
-| `airspeed_min` | 8 m/s | 最低目标空速，必须小于 `airspeed_max` |
-| `airspeed_max` | 22 m/s | 最高目标空速；默认中杆目标为 15 m/s |
+| `airspeed_min` | 10 m/s | 目标空速和 IBS、INDI 舵效计算共用的下限，必须小于 `airspeed_max` |
+| `airspeed_max` | 20 m/s | 目标空速和 IBS、INDI 舵效计算共用的上限，默认中杆目标为 15 m/s |
 | `throttle_cruise` | 0.5 | PI 的基础油门 |
 | `Kp_airspeed` | 0.04 | 比例增益，油门/(m/s) |
 | `Ki_airspeed` | 0.01 | 积分增益，油门/((m/s)·s) |

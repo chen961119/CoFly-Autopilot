@@ -55,14 +55,14 @@ for _key,(_src,_gj) in EXPERIMENTS.items():
 def expected(raw,b,tag):
     q,G,fc,d,t,a,p=TRIALS[tag]
     settings={'pitch_controller:int':str(int(tag!='pid')),'indi_pitch_q_gain:float':str(q),'indi_pitch_effectiveness:float':str(-G),
-       'indi_pitch_cmd_lpf_fc_hz:float':str(fc),'indi_pitch_servo_delay_s:float':str(d/1000),'indi_pitch_servo_tau_s:float':str(t/1000),
+       'indi_pitch_cmd_lpf_fc_hz:float':str(fc),'indi_pitch_servo_delay_ms:float':str(d),'indi_pitch_servo_tau_ms:float':str(t),
        'pitch_des_local_rate_lpf_fc:float':str(p)}
     if tag=='prev':assert all(read(raw,b)[key]==x for key,x in settings.items())
     return patched(raw,b,settings) if tag!='prev' else raw
 def prepare(source,work):
     for b in 'ABC':
         raw=(source/b/'params.cfg').read_bytes()
-        for key,x in {**ROLL,**pitch(b),**MODE,'pitch_controller:int':'1','indi_pitch_up_rad:float':'0.34906584','indi_pitch_down_rad:float':'0.34906584'}.items():
+        for key,x in {**ROLL,**pitch(b),**MODE,'pitch_controller:int':'1','indi_pitch_up_deg:float':'20','indi_pitch_down_deg:float':'20'}.items():
             assert read(raw,b)[key]==x,(key,x)
         for tag,(q,G,fc,d,t,a,p) in TRIALS.items():
             dest=work/'profiles'/tag/b/'params.cfg'

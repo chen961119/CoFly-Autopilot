@@ -1,5 +1,6 @@
 #include "parameters/parameter_text.h"
 #include "config/aircraft_config.h"
+#include "math/units.h"
 #include <stdio.h>
 
 namespace ParameterText {
@@ -19,6 +20,24 @@ void LegacyIntegralMigration::apply(const FlightParameter *table, size_t count, 
     const size_t i = findParameterIndex(table, count, gain);
     if (i < count) values[i] = 0;
   }
+}
+
+const char *migrateControlUnits(const char *name, double &value) {
+  // Only legacy keys are scaled. Round as float before range checks (0.2f s -> 200 ms).
+  static constexpr struct { const char *oldKey, *newKey; float scale; } conversions[] = {
+      {"indi_pitch_servo_delay_s", "indi_pitch_servo_delay_ms", 1000.0f},
+      {"indi_pitch_servo_tau_s", "indi_pitch_servo_tau_ms", 1000.0f},
+      {"indi_pitch_up_rad", "indi_pitch_up_deg", Units::degreesPerRadian},
+      {"indi_pitch_down_rad", "indi_pitch_down_deg", Units::degreesPerRadian},
+      {"ibs_roll_up_rad", "ibs_roll_up_deg", Units::degreesPerRadian},
+      {"ibs_roll_down_rad", "ibs_roll_down_deg", Units::degreesPerRadian},
+  };
+  for (const auto &entry : conversions) {
+    if (strcmp(name, entry.oldKey)) continue;
+    value = static_cast<float>(value) * entry.scale;
+    return entry.newKey;
+  }
+  return name;
 }
 
 bool validAircraftMetadata(uint32_t aircraftCount, uint32_t aircraftId) {

@@ -38,7 +38,7 @@ def prepare(ref,work):
         for b in 'ABC':
             v=(ref/b/'params.cfg').read_bytes()
             actual=read(v,b)
-            params={**ROLL,**pitch(b),**MODE,'pitch_controller:int':'1','indi_pitch_effectiveness:float':'-275.768','indi_pitch_q_gain:float':'28','indi_pitch_servo_delay_s:float':'0.01','indi_pitch_servo_tau_s:float':'0.015','indi_pitch_cmd_lpf_fc_hz:float':'6','pitch_des_local_rate_lpf_fc:float':'5'}
+            params={**ROLL,**pitch(b),**MODE,'pitch_controller:int':'1','indi_pitch_effectiveness:float':'-275.768','indi_pitch_q_gain:float':'28','indi_pitch_servo_delay_ms:float':'10','indi_pitch_servo_tau_ms:float':'15','indi_pitch_cmd_lpf_fc_hz:float':'6','pitch_des_local_rate_lpf_fc:float':'5'}
             assert all(actual[t]==value for t,value in params.items())
             d=work/'profiles'/tag/b
             d.mkdir(exist_ok=True,parents=True)

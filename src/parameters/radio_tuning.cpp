@@ -47,8 +47,8 @@ bool eligible(const FlightParameter &p) {
       !strcmp(p.group, "Configuration")) return true;
   if (!strcmp(p.group, "Airspeed"))
     return strcmp(p.name, "airspeed_min") && strcmp(p.name, "airspeed_max");
-  return !strcmp(p.group, "INDI") && strcmp(p.name, "indi_pitch_up_rad") &&
-      strcmp(p.name, "indi_pitch_down_rad") && strcmp(p.name, "indi_pitch_pwm_to_rad_k");
+  return !strcmp(p.group, "INDI") && strcmp(p.name, "indi_pitch_up_deg") &&
+      strcmp(p.name, "indi_pitch_down_deg");
 }
 
 // The existing SD format is numeric. Bind by name, independent of registry order.

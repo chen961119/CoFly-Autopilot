@@ -1,6 +1,7 @@
 """Replay the lockstep protocol against the compiled SIL nodes, without sockets."""
 from binascii import crc_hqx, crc32
 import ctypes as ct
+from math import radians
 from pathlib import Path
 import struct
 import sys
@@ -57,7 +58,7 @@ class Board:
         return struct.unpack_from('<6I', reply, 8)
 
 
-def replay(nodes, session, steps, profiles=None):
+def replay(nodes, session, steps, profiles=None, pitch_stick=1350):
     count = len(nodes)
     for b in nodes:
         b.session = session
@@ -73,7 +74,7 @@ def replay(nodes, session, steps, profiles=None):
     trace = []
     for k in range(steps):
         for b in nodes:
-            state = struct.pack('<15fI', b.id, 2, 3, k * .1, .1, .2, 14, 1600, 1350, 1700, 1550,
+            state = struct.pack('<15fI', b.id, 2, 3, k * .1, .1, .2, 14, 1600, pitch_stick, 1700, 1550,
                                 1500, 1500, 1500, 1500, int(k != 0) | (2 if b.id == 1 else 0))
             assert b.send(PREPARE, state, k) == b.send(PREPARE, state, k)
         if count > 1:
@@ -163,21 +164,41 @@ def check_integral_migration(nodes, steps):
     print('OK flexible profiles: legacy on matches current, off matches six zero gains')
 
 
-def check_increment_gains(nodes, steps):
+def check_control_parameters(nodes, steps):
     # Drive the real parameter reader and compare only PWM, not metadata or logs.
-    def trial(session, roll=2, pitch=1, ibs=.2, indi=.7):
+    def trial(session, roll=2, pitch=1, ibs=.2, indi=.7, delay=10, tau=15,
+              legacy=False, pitch_stick=1350, ref=15, old_ibs=False, old_slopes=False, **overrides):
         profiles = []
         values = {b'roll_controller:int': roll, b'pitch_controller:int': pitch,
-                  b'ibs_roll_increment_gain:float': ibs, b'indi_pitch_increment_gain:float': indi}
+                  b'ibs_roll_increment_gain:float': ibs, b'indi_pitch_increment_gain:float': indi,
+                  b'indi_pitch_servo_delay_ms:float': delay, b'indi_pitch_servo_tau_ms:float': tau,
+                  b'indi_pitch_eff_ref_mps:float': ref}
+        values.update({(key + ':float').encode(): value for key,value in overrides.items()})
         for name in 'ABC':
             raw = (root / 'plants/flexible/params' / name / 'params.cfg').read_bytes()
             rows = raw.splitlines()[:-1]
+            if old_ibs:
+                rows = [r for r in rows if not r.startswith(b'ibs_roll_') or r.startswith(b'ibs_roll_increment_gain:')]
+                rows[1] = b'COUNT=%d' % (len(rows) - 2)
+            if old_slopes:
+                rows.extend([b'indi_pitch_pwm_to_rad_k:float=0.003', b'ibs_roll_pwm_to_rad_k:float=0.002'])
+                rows[1] = b'COUNT=%d' % (len(rows) - 2)
             for key, value in values.items():
                 index, = [i for i, row in enumerate(rows) if row.startswith(key + b'=')]
+                if value is None:
+                    del rows[index]
+                    rows[1] = b'COUNT=%d' % (len(rows) - 2)
+                    continue
+                if legacy and key.endswith(b'_ms:float'):
+                    key, value = key.replace(b'_ms:', b'_s:'), value / 1000
+                if legacy and key.endswith((b'_up_deg:float', b'_down_deg:float')):
+                    key, value = key.replace(b'_deg:', b'_rad:'), radians(value)
                 rows[index] = key + b'=' + str(value).encode()
             body = b'\n'.join(rows) + b'\n'
             profiles.append(body + b'CRC32=%08x\n' % crc32(body))
-        return [struct.unpack('<5H', row[:10]) for row in replay(nodes, session, steps, profiles)]
+        # The large pitch step stays rate-limited and hides changes to the servo model.
+        trace = replay(nodes, session, steps, profiles, pitch_stick=pitch_stick)
+        return [struct.unpack('<5H', row[:10]) for row in trace]
 
     baseline = trial(129)
     roll = trial(130, ibs=.1)
@@ -188,6 +209,42 @@ def check_increment_gains(nodes, steps):
     for mode in (0, 1):
         assert trial(133 + 2*mode, mode, 0) == trial(134 + 2*mode, mode, 0, .1, .35)
     print('OK SIL parameter import: IBS and INDI change PWM, both PID modes unchanged')
+    assert baseline == trial(137, legacy=True)
+    small_step = trial(138, pitch_stick=1524)
+    for i, settings in enumerate((dict(delay=30), dict(tau=40))):
+        changed = trial(139 + 2*i, pitch_stick=1524, **settings)
+        assert changed == trial(140 + 2*i, pitch_stick=1524, legacy=True, **settings)
+        assert any(a[2] != b[2] for a, b in zip(small_step, changed))
+    print('OK SIL servo model: both settings affect elevator PWM, seconds and ms give identical PWM')
+    for i, ref in enumerate((10, 17.5, 20)):
+        changed = trial(143 + i, pitch_stick=1524, ref=ref)
+        for board in range(3):
+            assert any(a[2] != b[2] for a, b in zip(small_step[board::3], changed[board::3]))
+    assert small_step == trial(146, pitch_stick=1524, ref=None)
+    assert small_step == trial(147, pitch_stick=1524, ref=None, legacy=True)
+    assert trial(148, pitch=0, ref=10) == trial(149, pitch=0, ref=20)
+    print('OK SIL reference airspeed: all three INDI elevators respond, legacy = 15 m/s, PID unchanged')
+
+    # Compare with pitch PID at fixed airspeed so only IBS responds.
+    fixed = trial(150, pitch=0)
+    assert fixed == trial(151, pitch=0, old_ibs=True)
+    for i, settings in enumerate((dict(ibs_roll_eff_ref_mps=11), dict(ibs_roll_eff_b=-170),
+                                  dict(airspeed_min=17), dict(airspeed_max=12),
+                                  dict(ibs_roll_servo_delay_ms=25), dict(ibs_roll_servo_tau_ms=30),
+                                  dict(ibs_roll_up_deg=9), dict(ibs_roll_down_deg=19))):
+        changed = trial(152+i, pitch=0, **settings)
+        assert any(a[:2] != b[:2] for a, b in zip(fixed, changed)), settings
+    travel = dict(indi_pitch_up_deg=17.5, indi_pitch_down_deg=22.5,
+                  ibs_roll_up_deg=10.5, ibs_roll_down_deg=26.5)
+    measured = trial(164, **travel)
+    assert measured == trial(165, legacy=True, **travel)
+    assert any(a[:2] != b[:2] for a, b in zip(baseline, measured))
+    assert any(a[2] != b[2] for a, b in zip(baseline, measured))
+    print('OK SIL INDI and IBS: asymmetric degree travel matches legacy radians')
+    assert baseline == trial(161, old_slopes=True)
+    print('OK SIL INDI and IBS: retired PWM slopes in old profiles ignored')
+    assert trial(162, roll=1, pitch=0) == trial(163, roll=1, pitch=0, ibs_roll_eff_ref_mps=12)
+    print('OK SIL IBS: live airspeed with throttle PI off, shared clamp, actuator, legacy and PID')
 
 
 def check(directory, count, steps=100):
@@ -200,7 +257,7 @@ def check(directory, count, steps=100):
     assert first == replay(nodes, 124, steps)
     if count == 3:
         check_integral_migration(nodes, steps)
-        check_increment_gains(nodes, steps)
+        check_control_parameters(nodes, steps)
     print(f'OK SIL count={count}: 2 sessions x {steps} steps, identical PWM and no duplicate runs')
 
 

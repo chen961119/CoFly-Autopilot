@@ -31,6 +31,7 @@ uint16_t applyFile(){
   if(!table||count>PARAMETER_COUNT_LIMIT||!indices.initialize(table,count))return 4;
   memset(present,0,sizeof(present));
   ParameterText::LegacyIntegralMigration legacyIntegral;
+  bool hasIbsModel=false;
   size_t offset=view.records;
   for(size_t row=0;row<view.rows;++row){
     char record[PARAMETER_RECORD_BUFFER_SIZE], *name, *type;
@@ -38,7 +39,11 @@ uint16_t applyFile(){
     const uint16_t error=uint16_t(1000+row+1);
     if(!ParameterText::line(file,total,offset,record,sizeof(record))||
        !ParameterText::decode(record,name,type,v))return error;
-    const size_t i=findParameterIndex(table,count,name);
+    // 旧表的两项 PWM 斜率已停用，行程只读上下偏角。
+    if(!strcmp(type,"float") && (!strcmp(name,"indi_pitch_pwm_to_rad_k") ||
+                                !strcmp(name,"ibs_roll_pwm_to_rad_k")))continue;
+    const char *key=ParameterText::migrateControlUnits(name,v);
+    const size_t i=findParameterIndex(table,count,key);
     if(i==count && legacyIntegral.consume(name,type,v))continue;
     if(i==count||present[i])return error;
     const auto &p=table[i];
@@ -46,12 +51,20 @@ uint16_t applyFile(){
        strcmp(p.type(),type)||!validParameterValue(p,v))return error;
     // 与 hilLoadReadOnlyProfile 一致，HIL 始终关闭这两个机间链路调试输出。
     if(!strcmp(name,"usb_commandlink_debug")||!strcmp(name,"usb_sensorlink_debug"))v=0;
+    if(!strcmp(p.group,"IBS") && strcmp(p.name,"ibs_roll_increment_gain"))hasIbsModel=true;
     values[i]=v;
     present[i]=true;
   }
   for(size_t i=0;i<count;++i){
     const auto &p=table[i];
-    if(p.storage==ParameterStorage::SD&&!p.readOnly&&p.effect==ParameterEffect::Immediate&&!present[i])return 5;
+    if(p.storage!=ParameterStorage::SD||p.readOnly||p.effect!=ParameterEffect::Immediate||present[i])continue;
+    // 旧文件的参考空速固定为 15 m/s，不继承本机或上次会话的调参值。
+    if(!strcmp(p.name,"indi_pitch_eff_ref_mps"))values[i]=15.0;
+    // 仅兼容整组缺失的旧 IBS 文件。缺少单项时仍报错，避免使用混合标定。
+    else if(!hasIbsModel && !strcmp(p.group,"IBS") && strcmp(p.name,"ibs_roll_increment_gain"))
+      values[i]=p.defaultValue;
+    else return 5;
+    present[i]=true;
   }
   legacyIntegral.apply(table,count,values);
   if(!validActuatorPwmParameters(table,count,values,indices.actuators))return 6;

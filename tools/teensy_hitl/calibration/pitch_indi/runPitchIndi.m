@@ -14,7 +14,7 @@ for tag=names
         assert(max(abs([a.Kp_roll_rate a.Ki_roll_rate a.Kd_roll_rate a.Kff_roll_rate]-[.18 .035 .0002 .1375]))<1e-7);
         ff=.5729578;if b=='C',ff=.5;end
         assert(max(abs([a.Kp_pitch_angle a.Ki_pitch_angle a.Kp_pitch_rate a.Ki_pitch_rate a.Kd_pitch_rate a.Kff_pitch_rate]-[5 0 .2 .3 0 ff]))<1e-7);
-        if tag~="pid",assert(abs(a.indi_pitch_servo_delay_s-.01)<1e-7);end
+        if tag~="pid",assert(abs(a.indi_pitch_servo_delay_ms-10)<1e-7);end
     end
 end
 for sc=scenarios

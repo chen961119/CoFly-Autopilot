@@ -56,8 +56,11 @@ bool readParameterFile(const char *path, double *values, bool *needsMigration = 
     if (!ParameterText::line(fileData, length, offset, line, sizeof(line)) ||
         !ParameterText::decode(line, name, type, value))
       return false;
+    const char *key = ParameterText::migrateControlUnits(name, value);
+    if (needsMigration && key != name)
+      *needsMigration = true;
     size_t index = 0;
-    while (index < count && strcmp(name, table[index].name))
+    while (index < count && strcmp(key, table[index].name))
       ++index;
     if (index == count) {
       legacyIntegral.consume(name, type, value);
@@ -66,6 +69,8 @@ bool readParameterFile(const char *path, double *values, bool *needsMigration = 
         *needsMigration = true;
       continue;
     }
+    if (fileSeen[index]) // A legacy key and its replacement cannot both specify the same value.
+      return false;
     if (strcmp(table[index].type(), type) || !validValue(index, value)) {
       ++parsedStats.skipped;
       if (needsMigration)

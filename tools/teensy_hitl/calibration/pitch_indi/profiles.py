@@ -41,13 +41,14 @@ def changes(tag):
     G,q,f=TRIALS[tag]
     return {'pitch_controller:int':'1','indi_pitch_q_gain:float':str(q),
         'indi_pitch_effectiveness:float':str(G),'indi_pitch_cmd_lpf_fc_hz:float':str(f),
-        'indi_pitch_servo_delay_s:float':'0.01'}
+        'indi_pitch_servo_delay_ms:float':'10'}
 def validate(raw,b,tag,pid):
     v=read(raw,b)
-    assert len(v)==141 and v=={**pid,**changes(tag)}
+    assert v=={**pid,**changes(tag)}
+    assert float(v.get('indi_pitch_eff_ref_mps:float',15))==15
     for k,x in {**ROLL,**pitch(b),**MODE,'pitch_controller:int':str(int(tag!='pid')),
-                'indi_pitch_servo_tau_s:float':'0.015','indi_pitch_up_rad:float':'0.34906584',
-                'indi_pitch_down_rad:float':'0.34906584','pwm_channel3_mode:int':'0'}.items():
+                'indi_pitch_servo_tau_ms:float':'15','indi_pitch_up_deg:float':'20',
+                'indi_pitch_down_deg:float':'20','pwm_channel3_mode:int':'0'}.items():
         assert v[k]==x,(k,v[k],x)
     return v
 def prepare(source,work):

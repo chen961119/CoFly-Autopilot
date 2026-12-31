@@ -1,5 +1,6 @@
-﻿三机飞控参数修改对照｜原值取自 2026-12-23 白鹿原「柔性1」A、B、C 参数表
-准备改到的值为 SIL 建议值，未实飞验证。
+﻿三机飞控参数修改对照｜2026-12-23 白鹿原「柔性1」A、B、C 参数表与当前 master 工作区
+原值优先取三机存档。标有“（固定）”的值写在对应版本的源码里。现值仍带此标记的项目不能通过参数表修改。
+两步调参表中的目标沿用整定方案，未实飞验证。下表只列原值和目标。
 
 【分段滚转 PID · 角度外环】
 名称                             | 原值         | 准备改到的值
@@ -31,31 +32,56 @@ Kd_pitch_rate                    | 0            | 0
 Kff_pitch_rate (A/B)             | 0.5729578    | 0.5729578
 Kff_pitch_rate (C)               | 0.5          | 0.5
 
+【空速控制、俯仰 INDI 和滚转 IBS 共用】
+名称                             | 原值                     | 准备改到的值
+airspeed_min                     | 8 m/s                    | 10 m/s
+airspeed_max                     | 22 m/s                   | 20 m/s
+旧版空速 PI 使用存档上下限。参数化前，INDI 限幅为 10～20 m/s（固定），IBS 限幅为 8～20 m/s（固定）。
+
 【俯仰 INDI · 备选】
-名称                             | 原值         | 准备改到的值
-pitch_controller                 | 0            | 1 INDI
-俯仰角外环 P                     | 未记录       | 5
-indi_pitch_q_gain                | 25           | 28
-角加速度修正系数                 | 未记录       | 0.70
-indi_pitch_effectiveness         | -113.65      | -275.768 (15 m/s)
-舵效随空速变化                   | 未记录       | 10～20 m/s，按空速平方
-indi_pitch_servo_delay_s         | 0.03 s       | 0.01 s
-indi_pitch_servo_tau_s           | 0.015 s      | 0.015 s
-indi_pitch_cmd_lpf_fc_hz         | 6 Hz         | 6 Hz
+名称                             | 原值                     | 准备改到的值
+pitch_controller                 | 0 PID                    | 1 INDI
+INDI 俯仰角外环 P                | 3（固定）                | 5（固定）
+indi_pitch_q_gain                | 25                       | 28
+indi_pitch_increment_gain        | 0.70（固定）             | 0.70
+indi_pitch_effectiveness         | -113.65                  | -275
+indi_pitch_eff_ref_mps           | 15 m/s（固定）           | 15 m/s
+舵效空速倍率                     | 1（固定）                | 按限幅空速与参考空速之比的平方计算
+indi_pitch_up_deg                | 20°                      | 20°
+indi_pitch_down_deg              | 20°                      | 20°
+indi_pitch_servo_delay_ms        | 30 ms                    | 10 ms
+indi_pitch_servo_tau_ms          | 15 ms                    | 15 ms
+indi_pitch_rate_limit_rad_s      | 13.962634 rad/s          | 13.962634 rad/s
+indi_pitch_cmd_lpf_fc_hz         | 6 Hz                     | 6 Hz
+俯仰指令导数限幅                 | ±10°/s（固定）          | ±10°/s（固定）
+目标角速度 q 限幅                | ±120°/s（固定）         | ±120°/s（固定）
+12 月 23 日版（e1e8b02）直接使用存档舵效，单位为 (rad/s²)/rad。参考空速 15 m/s（固定）取自加入空速修正后的版本（6cae26b）。
+indi_pitch_q_gain 的固件默认值为 25，整定目标为 28。旧偏角 0.34906584 rad 折合 20°。旧 PWM 备用斜率已移除。
 
 【增量式反步滚转 IBS · 备选】
-名称                             | 原值         | 准备改到的值
-roll_controller                  | 0 等效 PID   | 2 反步法
-角度误差增益 k1                  | 未记录       | 0.5
-角速度误差增益 k2                | 未记录       | 24
-角加速度反馈低通                 | 未记录       | 30 Hz
-同相增益 common                  | 未记录       | 0.20
-反相增益 opposing                | 未记录       | 0.10
-本机副翼差动阻尼（IBS）          | 未记录       | 关闭
-三机 IBS 舵角之和                | 未记录       | 0°
+名称                             | 原值                     | 准备改到的值
+roll_controller                  | 0 等效 PID               | 2 反步 IBS
+角度误差增益 k1                  | 0.5（固定）              | 0.5（固定）
+角速度误差增益 k2                | 6（固定）                | 24（固定）
+角加速度反馈低通                 | 30 Hz（固定）            | 30 Hz（固定）
+ibs_roll_increment_gain          | 0.20 / 0.10（固定）      | 0.20
+ibs_roll_eff_ref_mps             | 10 m/s（固定）           | 15 m/s
+ibs_roll_eff_a                   | -103.85833（固定）       | -233.68124
+ibs_roll_eff_b                   | -100.39639（固定）       | -225.89188
+ibs_roll_eff_c                   | -100.39639（固定）       | -225.89188
+ibs_roll_up_deg                  | 12°（固定）              | 12°
+ibs_roll_down_deg                | 24°（固定）              | 24°
+ibs_roll_servo_delay_ms          | 10 ms（固定）            | 10 ms
+ibs_roll_servo_tau_ms            | 15 ms（固定）            | 15 ms
+ibs_roll_rate_limit_rad_s        | 13.962634 rad/s（固定）  | 13.962634 rad/s
+本机副翼差动阻尼                 | 关闭（固定）             | 关闭（固定）
+三机 IBS 舵角增量之和            | 0°（固定）               | 0°（固定）
+12 月 23 日尚无 IBS。上表控制器选择取自飞行存档，IBS 原值取自首版 6cae26b。旧增益顺序为同相 / 反相，当前两段统一为 0.20。
+舵效单位为 (m/s²)/rad。10 m/s 换算至 15 m/s 时乘 2.25，参考空速和三项舵效配套使用。
 
 【IBS 滚转指令模型】
-名称                             | 原值         | 准备改到的值
-maxAcceleration                  | 未记录       | 6 rad/s²
-filterTime                       | 未记录       | 0.14 s
-maxJerk                          | 未记录       | 130 rad/s³
+名称                             | 原值                     | 当前值
+maxAcceleration                  | 6 rad/s²（固定）         | 6 rad/s²（固定）
+filterTime                       | 0.14 s（固定）           | 0.14 s（固定）
+maxJerk                          | 130 rad/s³（固定）       | 130 rad/s³（固定）
+角速度模型步长 h                 | 实际 dt                  | 实际 dt

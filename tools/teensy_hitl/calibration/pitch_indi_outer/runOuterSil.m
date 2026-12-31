@@ -15,7 +15,7 @@ for tag=["pid","p3","p5"]
         assert(max(abs([a.Kp_pitch_angle a.Ki_pitch_angle a.Kp_pitch_rate a.Ki_pitch_rate a.Kd_pitch_rate a.B_loop_pitch]-[5 0 .2 .3 0 1]))<1e-6)
         if tag~="pid"
             assert(isequal(fileread(fullfile(d,b,'params.cfg')),fileread(fullfile(work,'profiles','p3',b,'params.cfg'))))
-            assert(max(abs([a.indi_pitch_q_gain a.indi_pitch_effectiveness a.indi_pitch_cmd_lpf_fc_hz a.indi_pitch_servo_delay_s a.indi_pitch_servo_tau_s]-[35 -275.768 4 .01 .015]))<1e-5);
+            assert(max(abs([a.indi_pitch_q_gain a.indi_pitch_effectiveness a.indi_pitch_cmd_lpf_fc_hz a.indi_pitch_servo_delay_ms a.indi_pitch_servo_tau_ms]-[35 -275.768 4 10 15]))<1e-5);
         end
     end
 end

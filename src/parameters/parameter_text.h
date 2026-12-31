@@ -24,6 +24,8 @@ private:
   bool disabled = false;
 };
 
+// Convert legacy servo times (s to ms) and travel angles (rad to deg) by key.
+const char *migrateControlUnits(const char *name, double &value);
 bool validAircraftMetadata(uint32_t aircraftCount, uint32_t aircraftId);
 uint32_t checksum(const uint8_t *data, size_t size);
 bool line(const uint8_t *data, size_t available, size_t &offset, char *out, size_t capacity);
