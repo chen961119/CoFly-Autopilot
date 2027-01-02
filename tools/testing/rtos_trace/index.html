@@ -39,10 +39,10 @@ summary{font-weight:600;color:#006e6c;cursor:pointer}details ol{padding-left:22p
 <summary>读图指南 · 怎样检查一轮控制</summary>
 <ol>
 <li>先核对文件名、丢失数和结束标记。全程用于看启动、长时间停顿和粉红缺口。浅绿仅表示一个像素中出现了活动，放大后再判断是否连续运行。</li>
-<li>点 20 ms 看 IMU 是否大约每 2 ms 就绪一次，Logger 是否大约每 20 ms 就绪一次。点 2 ms 看一轮，滚轮继续放大，横拖平移。窗口宽度不会改变实际数据。</li>
-<li>看 IMU、Control、Mixer 三行。黄色起点表示就绪或切出后仍就绪，深绿表示在运行。点绿色或黄色看整次激活。总耗时等于首次等待、累计运行、切片间等待三者之和。多段运行可能由抢占或主动让出造成。</li>
+<li>点 20 ms 看 IMUSensor 是否大约每 2 ms 就绪一次，Logger 是否大约每 20 ms 就绪一次。点 2 ms 看一轮，滚轮继续放大，横拖平移。窗口宽度不会改变实际数据。</li>
+<li>看 IMUSensor、ImuBasedControl、Mixer 三行。黄色起点表示就绪或切出后仍就绪，深绿表示在运行。点绿色或黄色看整次激活。总耗时等于首次等待、累计运行、切片间等待三者之和。多段运行可能由抢占或主动让出造成。</li>
 <li>红线是当前时刻，深色框是所选激活。上一次和下一次切入跨线程查找。回放和滑块移动红线，底部保留所选事件。0.001× 下，图中 2 ms 约用 2 秒播放。点线程名可看任务职责和生命周期。</li>
-<li>自动定位只看完整激活。若记录到 Startup 删除，最长等待和总耗时从删除后统计。控制候选要求 Control 和 Mixer 各自唯一地在上游首次切入至结束间就绪。时间关系不能证明通知来源。模式书签来自外部实测记录。</li>
+<li>自动定位只看完整激活。若记录到 Startup 删除，最长等待和总耗时从删除后统计。控制候选要求 ImuBasedControl 和 Mixer 各自唯一地在上游首次切入至结束间就绪。时间关系不能证明通知来源。模式书签来自外部实测记录。</li>
 </ol>
 <p>优先级数字越大越优先，显示创建时的值。深绿时长含期间中断，空白常表示等待通知或下次周期。结合漏周期、FIFO 复位和日志丢样计数核对异常。CSV 按线程分组，统计时排除 complete=0 及缺口。</p>
 </details>
@@ -53,7 +53,7 @@ summary{font-weight:600;color:#006e6c;cursor:pointer}details ol{padding-left:22p
 <select id="speed" aria-label="回放速度" title="0.001× 时，2 ms 的调度过程约用 2 秒回放"><option value=".0001">0.0001×</option><option value=".001" selected>0.001×</option><option value=".01">0.01×</option><option value=".1">0.1×</option><option value="1">1×</option></select>
 <span id="position"></span><span id="current" class="badge"></span>
 <button class="push" id="zoomOut" title="缩小">−</button><button id="zoomIn" title="放大">＋</button>
-<button data-span="2000" title="显示约一个 IMU 周期">2 ms</button><button data-span="20000" title="显示约十个 IMU 周期">20 ms</button><button id="all">全程</button>
+<button data-span="2000" title="显示约一个 IMUSensor 周期">2 ms</button><button data-span="20000" title="显示约十个 IMUSensor 周期">20 ms</button><button id="all">全程</button>
 </nav>
 <div id="scroller"><input type="range" aria-label="全程时间位置" min="0" max="1000000" step="1" value="0" id="scrub"></div>
 <div id="canvasBox"><canvas id="canvas"></canvas></div>

@@ -70,7 +70,7 @@
 | 参数 | 类型 | 默认值 | 最小值 | 最大值 | 用途 |
 | --- | --- | ---: | ---: | ---: | --- |
 | `configurationAngle` | float | 0 | -30 | 30 | 对称分段角偏置（°），正值为上反 |
-| `configurationControlScale` | float | 0 | 0 | 2 | 构型输出系数，0 关闭，1 原始尺度 |
+| `configurationControlScale` | float | 0 | 0 | 2 | 仅等效滚转 PID 使用的构型输出系数，0 关闭，1 原始尺度 |
 | `Kp_Flap` | float | 6 | 0 | 300 | 相对滚转角比例 |
 | `Kp_FLAP_RATE` | float | 0.22918312 | 0 | 11.459156 | 相对滚转角速度比例 |
 | `Ki_FLAP_RATE` | float | 0.22918312 | 0 | 11.459156 | 相对滚转角速度积分 |

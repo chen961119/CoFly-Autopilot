@@ -9,7 +9,7 @@ namespace X6 {
 enum Type : uint8_t {
   Heartbeat=1, Data, Config, LinkStats, Ping, Tuning, DataReply, ConfigReply,
   Read=10, Begin, Definition, Batch, End, Repeat, Set, Ack, Storage, Response, LogError,
-  Caps=32, Times, Calibrate, CalStatus, SensorSet, RcMap, RcSave, Reboot, ResetSD, Help
+  Caps=32, Times, Calibrate, CalStatus, SensorSet, RcMap, RcSave, Reboot, ResetSD, Help, ParamSync
 };
 constexpr uint8_t version = 2;
 constexpr unsigned batchSize = 10;

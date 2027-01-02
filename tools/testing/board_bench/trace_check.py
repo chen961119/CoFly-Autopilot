@@ -11,11 +11,15 @@ from uuid import uuid4
 
 from .record import ROOT, save
 
-PRIORITY = {"Startup": 9, "Tmr Svc": 9, "EVENT": 8, "Links": 8, "IMU": 8,
-            "Control": 8, "Mixer": 8, "Airspeed": 7, "Radio": 4,
-            "Flight Mode Manager": 4, "Logger": 3, "Rotate": 3, "AirSensor": 3,
+PRIORITY = {"Startup": 9, "Tmr Svc": 9, "EVENT": 8, "Links": 8, "IMUSensor": 8,
+            "ImuBasedControl": 8, "Mixer": 8, "AirspeedBasedControl": 7, "Radio": 4,
+            "Flight Mode Manager": 4, "Logger": 3, "Rotate": 3, "AirspeedSensor": 3,
             "HMI": 2, "Telemetry": 2, "Parameters": 2, "Storage": 1, "IDLE": 0, "YIELD": 0}
-PERIOD = {"IMU": 2000, "Logger": 20000, "AirSensor": 5000, "Airspeed": 20000}
+PERIOD = {"IMUSensor": 2000, "Logger": 20000, "AirspeedSensor": 5000, "AirspeedBasedControl": 20000}
+TASK_NAMES = {"FlightMgr": "Flight Mode Manager", "Parameter": "Parameters",
+              "IMU": "IMUSensor", "AirSensor": "AirspeedSensor",
+              "Control": "ImuBasedControl", "Airspeed": "AirspeedBasedControl",
+              "AirspeedBasedCon": "AirspeedBasedControl"}
 TIMES = ("ready_us", "first_in_us", "finish_us", "wait_us", "running_us", "elapsed_us")
 
 
@@ -94,6 +98,7 @@ def inspect(path, meta, start=0, end=math.inf):
     # even for tasks that were blocked throughout a missing interval.
     boundaries = [round(g[1], 3) for g in gaps]
     def register(ident, name, priority):
+        name = TASK_NAMES.get(name, name)
         if ident not in tasks:
             tasks[ident] = dict(id=ident, name=name, priority=priority,
                                 expected_priority=PRIORITY.get(name), incomplete=0, excluded=0,
@@ -106,7 +111,7 @@ def inspect(path, meta, start=0, end=math.inf):
 
     for task in meta.get("tasks", []):
         t = register(task["id"], task["name"], task["priority"])
-        t.update(task)
+        t.update(task, name=t["name"])
         t["capture_running_us"] = t.pop("running_us")
     with path.open(encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
@@ -115,8 +120,7 @@ def inspect(path, meta, start=0, end=math.inf):
             raise ValueError("请提供调度查看器导出的激活 CSV")
         for r in reader:
             i = int(r["task_id"])
-            name = {"FlightMgr": "Flight Mode Manager", "Parameter": "Parameters"}.get(r["task"], r["task"])
-            t = register(i, name, int(r["priority_at_creation"]))
+            t = register(i, r["task"], int(r["priority_at_creation"]))
             if t["first_in_us"] is None and r["first_in_us"]:
                 t["first_in_us"] = float(r["first_in_us"])
             if r["end_event"] == "delete" and r["finish_us"]:
@@ -151,7 +155,8 @@ def inspect(path, meta, start=0, end=math.inf):
     for k, task in tasks.items():
         task.update(summary(rows[k]))
         task["nominal_period_us"] = PERIOD.get(task["name"])
-    paths = [("IMU", "Control", "Mixer"), ("Radio", "Flight Mode Manager"), ("AirSensor", "Airspeed")]
+    paths = [("IMUSensor", "ImuBasedControl", "Mixer"), ("Radio", "Flight Mode Manager"),
+             ("AirspeedSensor", "AirspeedBasedControl")]
     return dict(tasks=list(tasks.values()), incomplete=sum(t["incomplete"] for t in tasks.values()),
                 complete=sum(t["complete"] for t in tasks.values()),
                 priority_mismatch=[t["name"] for t in tasks.values() if t["expected_priority"] is not None

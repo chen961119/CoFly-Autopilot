@@ -65,7 +65,7 @@ PARAM SET 5 usb_loop_rate_debug 1
 - 启用调度追踪后，检查 Logger 的唤醒间隔约为 20 ms。三机增稳且两侧都有测量时，对 `dt > 0` 的新输出行，比较 `wingAttitude[0][0] - att[0]` 与 `configurationControlOutput.measuredAngles[0]`，容许 CSV 六位小数舍入。手动停帧时确认 `dt` 归零、命令保持、测量仍更新。
 - 每个工况保存起末两条时序诊断和对应串口原始记录。`missed` 表示未被 Mixer 采用的已发布控制版本数，`intervals_ge_2ms` 表示相邻两轮的混控输出间隔至少 2 ms，`execution_gt_1ms` 表示单轮执行超过 1 ms。区间内的新增事件用终值减初值。
 - 仅发送半帧 SBUS、半条指令或不带换行的命令，确认补齐前不发布。单独测试半帧时，检查 `rx_drop(L/R/X6/USB)` 无新增。停止发命令并保持调参通道不变，观察 `Parameters` 在无事件时是否阻塞。保存参数期间对比 `log_drops` 和 `log_write_errors` 的增量。50 Hz 日志队列能存 16 条，空队列可缓冲约 320 ms，已有积压会缩短可容忍的停写时间。
-- `max_period_us`、`max_execution_us`、`max_imu_pwm_us` 是本次启动以来的峰值。要比较每个独立工况的峰值，应分别冷启动。十四个 `stack_words` 依次对应 Storage、Parameters、AirSensor、Rotate、HMI、Links、IMU、Control、Airspeed、Mixer、Radio、Flight Mode Manager、Telemetry、Logger。从机的 Radio、Flight Mode Manager 均显示 0。未检测到的空速计和转角传感器对应 AirSensor、Rotate 的栈余量也显示 0。每字 4 字节，记录历史最小余量。USB 下载占用回复通道时诊断行可能暂缺，可比较会话前后计数。X6 不输出调试文字。[时序统计](../src/system/flight_clock.cpp) · [诊断字段](../src/telemetry/debug_print.cpp)
+- `max_period_us`、`max_execution_us`、`max_imu_pwm_us` 是本次启动以来的峰值。要比较每个独立工况的峰值，应分别冷启动。十四个 `stack_words` 依次对应 Storage、Parameters、AirspeedSensor、Rotate、HMI、Links、IMUSensor、ImuBasedControl、AirspeedBasedControl、Mixer、Radio、Flight Mode Manager、Telemetry、Logger。从机的 Radio、Flight Mode Manager 均显示 0。未检测到的空速计和转角传感器对应 AirspeedSensor、Rotate 的栈余量也显示 0。每字 4 字节，记录历史最小余量。USB 下载占用回复通道时诊断行可能暂缺，可比较会话前后计数。X6 不输出调试文字。[时序统计](../src/system/flight_clock.cpp) · [诊断字段](../src/telemetry/debug_print.cpp)
 - 建议每项登记：板号及固件哈希、工况及持续时间、计数增量、峰值、各已创建任务的栈余量、观测结果、证据文件名。优先留存异常首脉冲、一次正常冷启动、负载前后诊断及相应 CSV。
 - 出现意外解锁、锁定脉宽不符、反复重启或卡死时，保持动力断开，先保留波形与日志，暂停解锁和后续带载项目。完成后恢复原 trim 和调试开关，等待保存，冷启动核对恢复值。
 

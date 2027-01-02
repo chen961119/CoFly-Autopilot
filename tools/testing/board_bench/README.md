@@ -103,6 +103,8 @@ $python = "tools/ground_station/.venv/Scripts/python.exe"
 
 仅分析指定会话，附带日志须来自同一块板的同一次启动。无法确认时省略 `--flight-csv`。结果在 airspeed-会话名.json。缺少诊断的区段显示 null。air_read 是读取尝试，air 是完成的处理，均非传感器有效帧数。无传感器时结合 aux.air 和 TIMES 判断。开启控速且有有效非零杆量时才能验证反馈失效后的基础油门直通。正常采集、校零、失效及恢复应分段观测，50 Hz 日志不能还原全部采集过程。
 
+USB 诊断的 `stack_words` 保持原来的 14 项顺序。时序与空速报告将旧字段 `airSensor`、`imu`、`control`、`speed` 分别显示为 `AirspeedSensor`、`IMUSensor`、`ImuBasedControl`、`AirspeedBasedControl`。原始记录保留采集时的字段名。
+
 ## P7 实板调度追踪
 
 1. 在普通版记录相同接线、模式、调试输出和参数操作下的诊断计数。保留发布版 HEX 和 SHA-256，记录原参数、板号、锁定状态及测试卡上的文件名。

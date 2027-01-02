@@ -69,7 +69,8 @@ ControlIntent readControlIntent(const SlaveCommand &parent, bool haveRadio) {
     for (int s = 0; s < aircraftCount() - 1; ++s) {
       const float offset = s % 2 == 0 ? angle : -angle;
       intent.targets.segmentedRoll[s] = intent.targets.roll + offset;
-      intent.targets.configuration[s] = offset; // 独立构型 PID 跟踪子机减父机的角差。
+      if (intent.roll == RollController::EquivalentPid)
+        intent.targets.configuration[s] = offset; // 仅等效滚转控制子机减父机的相对角。
     }
   } else {
     // 与模式和目标同拍锁存，实飞参数任务在后台保存选择。

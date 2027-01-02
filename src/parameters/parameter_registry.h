@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -7,6 +8,8 @@
 enum class ParameterStorage { SD, EEPROM };
 enum class ParameterEffect { Immediate, Reboot };
 #include "parameters/parameter_storage_config.h"
+#include "config/aircraft_config.h"
+#include "config/hil_config.h"
 inline bool validParameterName(const char *name, size_t limit = MAX_PARAMETER_NAME) {
   if (!name || !*name)
     return false;
@@ -33,8 +36,16 @@ struct FlightParameter {
   int32_t *integer = nullptr;
   ParameterStorage storage;
   ParameterEffect effect;
+#if (!COFLY_BUILD_HIL || defined(COFLY_BUILD_SIL)) && COFLY_AIRCRAFT_COUNT == 3
+  // Each aircraft owns one live registry. Sync metadata uses the alignment gaps
+  // before defaultValue and after readOnly on Teensy, never the portable profile.
+  mutable uint32_t syncKey = 0;
+#endif
   double defaultValue;
   bool readOnly;
+#if (!COFLY_BUILD_HIL || defined(COFLY_BUILD_SIL)) && COFLY_AIRCRAFT_COUNT == 3
+  mutable uint8_t syncSlot = 0; // 1-based, zero if not selected
+#endif
   FlightParameter(const char *n, float *v, double lo, double hi, const char *g,
                   const char *d, ParameterStorage s = ParameterStorage::SD,
                   ParameterEffect e = ParameterEffect::Immediate, bool ro = false)
@@ -47,6 +58,16 @@ struct FlightParameter {
         integer(v), storage(s), effect(e), defaultValue(*v), readOnly(ro) {}
   const char *type() const { return integer ? "int" : "float"; }
   double read() const { return integer ? static_cast<double>(*integer) : *value; }
+  // One counter per aircraft, independent of SD persistence and the CAN checklist.
+  // Boot/import and session rollback use write() directly to establish a baseline.
+  inline static std::atomic<uint32_t> revision{0};
+  bool writeRuntime(double v) const {
+    const double previous = read();
+    write(v);
+    if (read() == previous) return false;
+    revision.fetch_add(1, std::memory_order_relaxed);
+    return true;
+  }
   void write(double v) const {
     if (integer)
       *integer = static_cast<int32_t>(v);

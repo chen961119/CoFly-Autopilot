@@ -294,16 +294,17 @@ void printLoopRate(int enabled) {
   output.print(F(" trace_error:")); output.print(RtosTrace::failed());
 #endif
   const FlightStackMargins stacks = flightStackMargins();
-  output.print(F(" stack_words(storage/params/airSensor/rotate/hmi/links/imu/control/speed/mixer/radio/flightModeManager/telemetry/logger):"));
+  output.print(F(" stack_words(storage/params/AirspeedSensor/rotate/hmi/links/IMUSensor/ImuBasedControl/"
+                 "AirspeedBasedControl/mixer/radio/flightModeManager/telemetry/logger):"));
   output.print(stacks.storage); output.print('/');
   output.print(stacks.parameter); output.print('/');
-  output.print(stacks.airSensor); output.print('/');
+  output.print(stacks.airspeedSensor); output.print('/');
   output.print(stacks.rotate); output.print('/');
   output.print(stacks.hmi); output.print('/');
   output.print(stacks.links); output.print('/');
-  output.print(stacks.imu); output.print('/');
-  output.print(stacks.control); output.print('/');
-  output.print(stacks.airspeed); output.print('/');
+  output.print(stacks.imuSensor); output.print('/');
+  output.print(stacks.imuBasedControl); output.print('/');
+  output.print(stacks.airspeedBasedControl); output.print('/');
   output.print(stacks.mixer); output.print('/');
   output.print(stacks.radio); output.print('/');
   output.print(stacks.flightModeManager); output.print('/');

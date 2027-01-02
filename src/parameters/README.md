@@ -34,9 +34,9 @@
 | `ibs_roll_increment_gain` | 0.2 | 三机主机的 IBS 滚转，BA、AC 两段角加速度增量共用 |
 | `indi_pitch_increment_gain` | 0.7 | 各机本地的 INDI 俯仰，缩放升降舵增量 |
 
-三机间只同步俯仰算法选择。要让三机的俯仰增量系数相同，需分别设置各机参数。两种 PID 的计算均不使用这两个值。SIL/HIL 虚拟文件须包含这两行并更新 COUNT 和 CRC32。
+三机可在地面站逐项勾选需要同步的俯仰增量系数。两种 PID 的计算均不使用这两个值。SIL/HIL 虚拟文件须包含这两行并更新 COUNT 和 CRC32。
 
-三机 IBS 的九项标定由 A 机分配器读取，各机的 PWM 端点仍由各机独立保存。参数和换算见[三机滚转分配](../../docs/roll-ibs.md#从角加速度增量到副翼)。旧 SIL 参数文件缺少完整九项时使用默认值，缺少单项时导入失败。
+三机 IBS 由 A 机读取段长 `ibs_roll_segment_length_m` 和九项舵效、执行器标定。段长为 BA 和 AC 共用的机身中心距，默认 1.5 m，输入范围 0.1～10 m。旧文件未提供段长时使用 1.5 m。段长和增量增益独立设置，各机的 PWM 端点仍由各机独立保存。参数和换算见[三机滚转分配](../../docs/roll-ibs.md#从角加速度增量到副翼)。旧 SIL 参数文件缺少完整九项时使用默认值，缺少单项时导入失败。
 
 俯仰 INDI 的舵机估计模型使用 `indi_pitch_servo_delay_ms`（纯延迟，默认 10 ms）和 `indi_pitch_servo_tau_ms`（一阶时间常数，默认 15 ms）。`indi_pitch_effectiveness` 是参考空速下的升降舵舵效，默认 −275 (rad/s²)/rad。
 
@@ -47,7 +47,7 @@ SD、SIL/HIL 和地面站导入旧文件时，会把 `indi_pitch_servo_delay_s` 
 Configuration 组中以下两个 float32 SD 参数由主机使用，在线修改在下一控制周期生效，旧卡缺项使用默认值。
 
 - `configurationAngle` 为对称滚转偏置，默认 0°，输入范围 −30°～+30°。正值表示上反。分段模式下左段加、右段减，所有同侧段偏置相同。CH7 不再改变目标。SD 及地面站按度输入，内部目标、CSV 日志和模式诊断使用弧度。
-- `configurationControlScale` 为独立构型 PID 输出系数，默认 0，范围 0～2。设为 0 时保留构型测量，清除构型积分、速率目标和输出，分段目标仍生效。设为正值时按该倍率叠加相邻机身角差控制，1 为原倍率。非零上反或下反时，段均角和相邻角差目标可能冲突，见[分段滚转内环](../../docs/segmented-roll.md#对称上反与下反)。
+- `configurationControlScale` 仅缩放等效滚转 PID 内部的构型输出，默认 0，范围 0～2。设为 0 时保留测量并清除构型积分、速率目标和输出，1 为原倍率。分段 PID 和 IBS 使用 `configurationAngle` 生成[两段目标](../../docs/segmented-roll.md#对称上反与下反)，构型倍率不参与这两种控制及其混控。
 
 控制器内部统一使用弧度，30、0.01 和执行器尺度补偿直接合入现有参数值，不再新增输出字段或输出增益参数。滚转/构型的 P/I/D/FF（有对应项时）变为旧值的 `0.02 / Units::toRadians(1.0f)`，俯仰变为旧值的 `0.05 / Units::toRadians(1.0f)`；角度外环 Kp/Ki 和 Kp_Flap 变为旧值的 30 倍。角度常量用 `Units::toRadians(原度数)` 定义；五项乘 Ki 前的误差积分限幅从 45 改为 `Units::toRadians(45.0f)`：角度积分为 rad*s，角速度积分为 rad。k_Clp 变为旧值的 `0.00625 / Units::toRadians(1.0f)`。偏航控制和空速控制参数不作此次换算。主从 mixer 直接使用最终舵面尺度，不再末尾乘 2/5；PID 等效性以提交 528c840 为基准；按明确选择，INDI 模式采用与 PID 相同的副翼主分配尺度，其滚转/构型贡献为该提交 INDI 分配的 2 倍，详见 [核对说明](../../docs/control-output-equivalence.md)。
 
@@ -65,9 +65,9 @@ EEPROM 参数 `sd_param_save_enabled` 默认 1。设为 0 时照常加载 SD 参
 
 五路执行器软件限幅为整数 SD 参数 `pwm_servo1_min_us/max_us` 至 `pwm_servo5_min_us/max_us`。五路均默认为 1000～2000 μs，配平默认 1500 μs。`pwm_channel1_mode` 至 `pwm_channel5_mode` 默认均为 0：模式 0 接收 -1～1，按 min/绝对 trim/max 三点插值；模式 1 接收 0～1，按 min/max 两点插值。五路统一调用 `actuatorCommandToPwm`，调用方负责匹配范围；当前舵面应使用 mode=0，油门必须设置并保存 mode=1，不再有油门专用转换函数。模式 0 要求 min<=trim<=max，模式 1 的 trim 仅为安全位置、可在解锁范围外（仍需在驱动范围内）。锁定或解锁时均可修改并立即生效，最后变动满 2 秒后保存；行程每周期使用当前参数，不缓存。各路锁定输出均直接使用本机绝对 trim。普通单向电调可设置油门 mode=1、trim=1000。旧 SD 文件缺少模式时补默认 0，因此油门模式须核对；已存上下限倒置或模式 0 中位越界时，按统一默认值修复问题通道的行程或中位，并迁移保存。旧相对偏置 trim 须按 1500+旧值手动转换后保存，不自动迁移。
 
-整数 SD 参数 `pitch_controller` 选择增稳俯仰算法，0 为默认 PID，1 为 INDI。单机使用本机设置。多机在 A 上修改，手动和增稳模式都通过 [CAN FD 指令](../links/README.md)同步。实飞从机首次收到有效选择或重连时也跟随 A，单独修改从机的值会被主机覆盖。俯仰增益和 `roll_controller` 不随此参数同步。
+整数 SD 参数 `pitch_controller` 选择增稳俯仰算法，0 为默认 PID，1 为 INDI。单机使用本机设置。多机实际执行 A 通过 [CAN FD 指令](../links/README.md)下发的选择。实机三机恢复了该项勾选、手动配置该项或收到该项参数写入后，本次上电期间不再用每帧飞行指令覆盖本机配置。实时控制仍跟随 A。
 
-从机的 Links 任务只提交最新选择。Parameters 在值变化时调用 `saveParameterValue("pitch_controller", value)`，锁定和解锁时均可修改。SD 卡可写且 `sd_param_save_enabled=1` 时，Storage 在最后一次 SD 参数变化约 2 秒后自动保存。相同指令不重启计时。
+尚未显式配置时，从机的 Links 任务只提交最新选择。Parameters 在值变化时调用 `saveParameterValue("pitch_controller", value)`，锁定和解锁时均可修改。SD 卡可写且 `sd_param_save_enabled=1` 时，Storage 在最后一次 SD 参数变化约 2 秒后自动保存。相同指令不重启计时。
 
 `V_cruise` 为 float32 SD 参数，默认 13 m/s，允许范围 0.1～100 m/s。偏航协调转弯计算直接读取该参数，修改后下一控制周期生效；通过现有参数保存/加载流程持久化，旧文件缺少该项时保留默认值。
 
@@ -120,10 +120,18 @@ LEVELS 为 0 时使用参数原来的调节方式。指定档数 N（2～65535�
 
 ## 当前控制参数单位
 
-升降舵 `indi_pitch_up_deg`、`indi_pitch_down_deg` 默认均为 20°，副翼 `ibs_roll_up_deg`、`ibs_roll_down_deg` 默认分别为 12°、24°。从中立位置量到上下端点，按度填正数，允许小数，最大 90°。例如上偏 17.5° 就在上偏参数填 `17.5`。控制器在限幅和归一化前转为弧度，舵效单位不变，舵面限速仍为 rad/s。详见[升降舵三点标定](../../docs/indi-variable-naming.md#升降舵三点标定)。
+升降舵 `indi_pitch_up_deg`、`indi_pitch_down_deg` 默认分别为 15°、20°，副翼 `ibs_roll_up_deg`、`ibs_roll_down_deg` 默认分别为 12°、24°。从中立位置量到上下端点，按度填正数，允许小数，最大 90°。例如上偏 17.5° 就在上偏参数填 `17.5`。控制器在限幅和归一化前转为弧度，舵效单位不变，舵面限速仍为 rad/s。详见[升降舵三点标定](../../docs/indi-variable-naming.md#升降舵三点标定)。
 
 旧参数文件中这四项的 `_rad` 字段由 SD、地面站和 HIL/SIL 导入程序按名称转换为度。不要同时提供新旧字段。在线 PARAM SET 使用新的 `_deg` 字段。
 
 ## 换算表达式与参数说明
 
 其他以弧度为单位的角度、角速度限值和积分限幅直接用 `Units::toRadians(原度数)` 表达。按角度倒数定义的增益使用 `分子 / Units::toRadians(1.0f)`，不能把增益本身直接传入 `toRadians`，否则换算方向相反。例：`Kp_roll_rate = 0.003 / Units::toRadians(1.0f)`，上限为 `0.2f / Units::toRadians(1.0f)`；`Kff_pitch_rate = 0.01 / Units::toRadians(1.0f)`；`k_Clp = 0.0003125 / Units::toRadians(1.0f)`。参数表说明同步列出这些默认表达式，数值列仍按实际浮点值传输。
+
+## 三机同步列表
+
+同步资格只取决于存储介质。169 个 SD 字段可选，12 个 EEPROM 字段只保留在本机。地面站参数页将 RC tuning 并入 Radio，仍由 RC_MAP 维护映射。同步时按字段分别发送，接收方须锁定才接受绑定变更。新目标通过原有的映射检查后，等待新的本机遥控输入再调值。PWM 端点和方向仍经过接收方的合法性检查。
+
+每台飞机独立勾选最多 32 个参数，列表仅决定从本机发起的写入。首次没有有效的本机列表时仅勾选 `flight_mode`。手动取消它并保存后，重启仍取消。手动勾选立即广播本机当前值，开机恢复和取消勾选不广播。地面站写入、批量恢复和遥控调参在原有的数值变化判断通过后，把已勾选项标成待发送。32 个名额共用一个 32 位待发送标记表。收到同名参数只修改数值，不改变本机列表，不回传。不做跨机列表比对或离线补发。
+
+列表由 Storage 随 SD 参数合并保存。根目录 `psync0.bin` 和 `psync1.bin` 轮换写入，每份只含格式标记、写卡序号、0～32 个参数编号和 CRC32，共 12～140 字节。启动读最新有效副本，旧版共享列表文件不参与恢复。参数实际值仍来自 `params.cfg`。关闭 `sd_param_save_enabled` 时仍然读卡，本次修改仅在内存中生效。操作见[地面站说明](../../tools/ground_station/README.md#三机共同调参)。

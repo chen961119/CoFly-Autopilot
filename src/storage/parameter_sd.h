@@ -21,4 +21,8 @@ bool load(double *values, bool &needsMigration, MigrationStats &stats);
 // Preserve a validated previous snapshot before replacing the primary.
 bool save(const double *values, bool preserveStoredFile = false);
 bool hasRecord(size_t index);
+#if !COFLY_BUILD_HIL && COFLY_AIRCRAFT_COUNT == 3
+// Run on Storage after the local registry and actual values are initialized.
+void loadSync();
+#endif
 } // namespace ParameterSD

@@ -15,7 +15,7 @@ extern Binding bindings[Count];
 // Validate all channels and stage their current values in the pending snapshot.
 const char *stageBindings(const FlightParameter *table, size_t count, char *const *fields,
                           Binding *result, char *const *levels, double *snapshot);
-void resolve(const FlightParameter *table, size_t count);
+void resolve(const FlightParameter *table, size_t count, bool fromCan = false);
 // Parameters 专用。返回本批次是否修改了需要延迟保存的 SD 参数。
 bool update();
 void clearActivity();

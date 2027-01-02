@@ -47,7 +47,7 @@ indi_pitch_increment_gain        | 0.70（固定）             | 0.70
 indi_pitch_effectiveness         | -113.65                  | -275
 indi_pitch_eff_ref_mps           | 15 m/s（固定）           | 15 m/s
 舵效空速倍率                     | 1（固定）                | 按限幅空速与参考空速之比的平方计算
-indi_pitch_up_deg                | 20°                      | 20°
+indi_pitch_up_deg                | 20°                      | 15°
 indi_pitch_down_deg              | 20°                      | 20°
 indi_pitch_servo_delay_ms        | 30 ms                    | 10 ms
 indi_pitch_servo_tau_ms          | 15 ms                    | 15 ms
@@ -65,6 +65,7 @@ roll_controller                  | 0 等效 PID               | 2 反步 IBS
 角速度误差增益 k2                | 6（固定）                | 24（固定）
 角加速度反馈低通                 | 30 Hz（固定）            | 30 Hz（固定）
 ibs_roll_increment_gain          | 0.20 / 0.10（固定）      | 0.20
+ibs_roll_segment_length_m        | 1.5 m（固定）            | 1.5 m
 ibs_roll_eff_ref_mps             | 10 m/s（固定）           | 15 m/s
 ibs_roll_eff_a                   | -103.85833（固定）       | -233.68124
 ibs_roll_eff_b                   | -100.39639（固定）       | -225.89188
@@ -85,3 +86,29 @@ maxAcceleration                  | 6 rad/s²（固定）         | 6 rad/s²（�
 filterTime                       | 0.14 s（固定）           | 0.14 s（固定）
 maxJerk                          | 130 rad/s³（固定）       | 130 rad/s³（固定）
 角速度模型步长 h                 | 实际 dt                  | 实际 dt
+
+【姿态控制补充 · 限幅、滤波与混控】
+名称                             | 原值                     | 保留值
+滚转 PID 目标角速度限幅          | ±240°/s（固定）         | ±240°/s（固定）
+俯仰 PID 目标角速度限幅          | ±240°/s（固定）         | ±240°/s（固定）
+i_limit_roll_angle               | 0.8                      | 0.8
+i_limit_roll_rate                | 0.8                      | 0.8
+i_limit_pitch_angle              | 0.8                      | 0.8
+i_limit_pitch_rate               | 0.8                      | 0.8
+roll_pid_lpf_fc                  | 7 Hz                     | 7 Hz
+roll_pid_dot_lpf_fc              | 10 Hz                    | 10 Hz
+pitch_des_local_rate_lpf_fc      | 5 Hz                     | 5 Hz
+k_Clp                            | 0.018                    | 0.018
+elevator_aileron_gain            | -0.05                    | -0.05
+configurationControlScale (A)    | 0                        | 0
+configurationControlScale (B/C)  | 1                        | 1
+两种滚转 PID 共用角速度限幅。IBS 增稳时关闭本机副翼差动阻尼，保留 k_Clp 存档值。
+
+【三机同步与行程核对】
+实体三机通过 CAN FD 同步。各机独立保存勾选项，首次默认只选 flight_mode。手动勾选立即广播本机当前值，上电恢复不广播。
+保留机间差异时，在每台飞机上分别取消该项勾选，再逐机写入并回读。
+第 1 步的 Kp_pitch_angle 分机写入，A 为 4.05，B/C 为 4.3。第 2 步三机同为 5。
+Kff_pitch_rate 保持 A/B 为 0.5729578、C 为 0.5。configurationControlScale 保持 A 为 0、B/C 为 1。
+indi_pitch_up_deg 的原值为 20°，当前默认 15°，下偏仍为 20°。17.5° 仅为算术中点，行程按各机实测正度数填写。
+已有 SD 有效行程会保留。实测行程不一致时分机写入。每机 PWM 端点、配平、方向和遥控绑定各自保存。
+本机写卡状态仅对应当前连接的飞机。避免同时从多机写入同一项，离线后需重新发送并逐机回读。

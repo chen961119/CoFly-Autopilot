@@ -1,21 +1,21 @@
 'use strict';
 const T=SchedulerTrace, $=id=>document.getElementById(id);
 const canvas=$('canvas'), c=canvas.getContext('2d');
-const topPad=32, row=26, label=204;
+const topPad=32, row=26, label=234;
 const roles=new Map(Object.entries({
   Startup:'CoFly 启动任务。初始化硬件、存储和控制器，创建业务任务后自删除。',
   'Tmr Svc':'FreeRTOS 软件定时器服务。Teensy 每 1 ms 用 event_t 推进 MillisTimer。系统 Tick 中断本身没有单独的线程行。',
   EVENT:'Teensy 事件服务。等待 EventResponder 通知，处理挂起的回调。没有事件时可一直阻塞。',
   YIELD:'Teensy 兼容任务。每 10 ms 计划调用 yield()，按启用标志处理串口和 EventResponder 回调。优先级低，可能推迟运行。',
   IDLE:'FreeRTOS 空闲任务。空闲时运行并回收自删除任务的资源。它通常一直就绪，频繁切入或完整激活数为零都可能正常。',
-  IMU:'约每 2 ms 读 FIFO、滤波、发布本机状态。有效陀螺仪批次可唤醒 Control。',
-  Control:'按本轮模式执行手动或增稳控制。成功提交结果后通知 Mixer。',
+  IMUSensor:'约每 2 ms 读 FIFO、滤波、发布本机状态。有效陀螺仪批次可唤醒 ImuBasedControl。',
+  ImuBasedControl:'按本轮模式执行手动或增稳控制。成功提交结果后通知 Mixer。',
   Mixer:'接收混控或锁定通知，分配并写入输出。调度切片不显示实际 PWM 边沿。',
   Links:'处理左右机状态和指令收发。可由接收、新状态或新指令唤醒。切入次数不等于单侧帧数。',
   Radio:'接收遥控数据并通知 Flight Mode Manager。在 SBUS 配置下，无新输入时通常处于阻塞状态。',
   'Flight Mode Manager':'根据遥控快照和参数生成飞行模式、目标与杆量。参数变更也可能唤醒本任务。',
-  AirSensor:'启动时检测到空速计才创建。校零后，约每 5 ms 采集滤波，主机约每 20 ms 发布。',
-  Airspeed:'等待空速样本，更新控速油门或回退值。无空速计时可能仅启动切入一次。',
+  AirspeedSensor:'启动时检测到空速计才创建。校零后，约每 5 ms 采集滤波，主机约每 20 ms 发布。',
+  AirspeedBasedControl:'等待空速样本，更新控速油门或回退值。无空速计时可能仅启动切入一次。',
   HMI:'处理按键、模式指示和屏幕传输。任务调度周期与整屏刷新周期不同。',
   Rotate:'检测到角度传感器时创建，负责角度采集和标定。',
   Logger:'约每 20 ms 采集一份日志快照，交给 Storage 写入。',
@@ -309,7 +309,7 @@ function demo() {
   const d=new T.Decoder(), t=new Uint8Array(4096), v=new DataView(t.buffer);
   v.setUint32(0,0x31544643,true); v.setUint32(4,600000000,true);
   let p=512;
-  const names=['','Startup','Mixer','IMU','Pitch','Radio','Telemetry','Storage','IDLE'];
+  const names=['','Startup','Mixer','IMUSensor','Pitch','Radio','Telemetry','Storage','IDLE'];
   const priorities=[0,9,5,8,8,4,2,1,0];
   function emit(us,id,k) {
     v.setUint32(p,us*600,true);

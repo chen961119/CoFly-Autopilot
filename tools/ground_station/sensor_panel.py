@@ -20,7 +20,7 @@ SENSORS = {
 
 def sensor_states(caps, times, data, parameters):
     """All timestamps use the flight controller clock, including its uint32 wrap."""
-    if caps.get("hil_usb") == "1":
+    if caps.get("hil_usb") == "1" or caps.get("imu") == "SIM":
         current = times.get("hil_valid") == "1"
         return {
             "IMU": ("姿态和角速度已注入" if current else "等待仿真", "—"),
@@ -148,8 +148,8 @@ class SensorPanel:
 
     def enter(self):
         s = self.station
-        self.pending = not s.hitl
-        self.reset("仿真模式" if s.hitl else "查询中" if s.connected and not s.reconnecting else "等待连接")
+        self.pending = not s.hitl or s._streaming()
+        self.reset("仿真模式" if not self.pending else "查询中" if s.connected and not s.reconnecting else "等待连接")
 
     def refresh(self):
         s = self.station
@@ -165,6 +165,10 @@ class SensorPanel:
     def receive(self, times):
         s = self.station
         self.states = sensor_states(s.caps, times, s.data, {} if s.parameters_stale else s.parameters)
+        # A completed job's message remains below the table. Its old label must
+        # not hide a newer zero offset or calibration flag from another station.
+        if not s.sensor_calibration:
+            self.results = {key: (None, progress, note) for key, (_, progress, note) in self.results.items()}
         self.gps_detail = gps_diagnostics(times) if s.caps.get("gps") == GPS_RECEIVER else ""
         self.draw()
 
@@ -178,7 +182,7 @@ class SensorPanel:
 
     def draw(self):
         for key, (state, calibration) in self.states.items():
-            if key in self.results:
+            if key in self.results and self.results[key][0]:
                 calibration = self.results[key][0]
             self.tree.item(key, values=(*SENSORS[key][:3], state, calibration))
         self.describe()
@@ -196,9 +200,9 @@ class SensorPanel:
         if state == "未接线":
             note = "启动时未检测到传感器，请断电接好后重新上电。\n" + note
         elif key != "GPS" and state in ("通讯中断", "数据异常", "采样异常"):
-            note = "请检查供电和接线，重新进入本页可再次检测。\n" + note
+            note = "请检查供电和接线，状态变化时自动刷新。\n" + note
         elif state in ("查询失败", "数据过期"):
-            note = "请在连接恢复后重新进入本页获取传感器状态。\n" + note
+            note = "请在连接恢复后点击“刷新状态”重新检测。\n" + note
         _, progress, result = self.results.get(key, ("", 0, ""))
         self.note.set(note + ("\n" + result if result else ""))
         self.progress.set(progress)

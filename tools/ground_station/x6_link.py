@@ -27,6 +27,7 @@ class RadioLink:
         self.table_schema = None
         self.last_heartbeat = None
         self.boot_changed = False
+        self.revision_heartbeat = False
         self.writes = {}
 
     def has_cached_definitions(self):
@@ -55,7 +56,8 @@ class RadioLink:
             if not 0 < ident < 2**32:
                 raise ValueError("请求编号超出范围")
             if verb == "GCS PING":
-                packet = x.pack(x.PING, ident, bytes([int(args[3])]))
+                flags = int(args[3]) | (2 if self.revision_heartbeat else 0)
+                packet = x.pack(x.PING, ident, bytes([flags]))
             elif verb == "PARAM READ":
                 self.read = x.Snapshot(ident, self.folder, self.schema)
                 packet = self.read.request()
@@ -136,17 +138,23 @@ class RadioLink:
     def decode(self, kind, ident, body):
         stream = kind in (x.HEARTBEAT, x.LINK, x.DATA, x.CONFIG)
         if kind == x.HEARTBEAT:
-            ms, node, locked, revision = struct.unpack("<IBBH", body)
+            if len(body) not in (8, 16):
+                raise ValueError("心跳长度无效")
+            ms, node, locked, revision = struct.unpack_from("<IBBH", body)
             if self.last_heartbeat is not None and (ms - self.last_heartbeat) % 2**32 >= 2**31:
                 self.schema = self.table_schema = self.revision = None
                 self.read = None
                 self.writes.clear()
                 self.boot_changed = True
+                self.revision_heartbeat = False
                 self.parameters, self.tuning = {}, []
             self.last_heartbeat = ms
             if self.query_tuning and self.revision != revision:
                 self.write(x.pack(x.TUNING, 0xfffffffd))
             label, values = "HEARTBEAT", x.fields(ms=ms, aircraft_id=node, locked=locked)
+            if len(body) == 16:
+                param_rev, cal_rev = struct.unpack_from("<II", body, 8)
+                values.extend(x.fields(param_rev=param_rev, cal_rev=cal_rev))
         elif kind in (x.DATA, x.CONFIG, x.DATA_REPLY, x.CONFIG_REPLY):
             label, values = x.sample(kind, body, self.tuning)
         elif kind == x.LINK:
@@ -170,6 +178,7 @@ class RadioLink:
                 values.append(field)
             self.schema = schema
             if label == "CAPS":
+                self.revision_heartbeat = "rev_heartbeat=1" in values
                 values.extend(x.fields(wire=2, schema=f"{schema:08x}"))
             if label == "ERROR":
                 if self.read and ident == self.read.id:

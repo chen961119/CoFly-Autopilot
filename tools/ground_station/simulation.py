@@ -7,17 +7,19 @@ import queue
 import re
 import struct
 import time
+import zlib
 from contextlib import contextmanager
 
 from serial_worker import SerialWorker
 
 PREFIX = "Local\\CoFlyLiveV1_"
+SYNC, SYNC_ROW, SYNC_STRIDE = 3072, 80, 304
 TABLE = 4096
 LIMIT = 16384
 META = TABLE + 7 * LIMIT
 SIZE = META + 65536
 SWITCH = "sd_param_save_enabled"
-NO_WRITE = {"aircraft_id", "usb_commandlink_debug", "usb_sensorlink_debug"}
+HIL_DEBUG_OVERRIDES = {"usb_commandlink_debug", "usb_sensorlink_debug"}
 
 
 def local_port(name):
@@ -68,25 +70,72 @@ def snapshot(view, node, full=False):
     raise OSError("仿真会话已结束")
 
 
-def parameters(data, node):
-    flags = _uint(data, 256 + node * 256)
+def definitions_by_name(data):
     definitions = {}
     for line in data[META:].rstrip(b"\0").decode("ascii").splitlines():
         key, dtype, lo, hi, group, description = line.split("\t")
         definitions[key] = dtype, lo, hi, group, description
+    return definitions
+
+
+def sync_enabled(data, node):
+    return (_uint(data, 4) == 3 and _uint(data, SYNC) == _uint(data, 0)
+            and _uint(data, SYNC + SYNC_ROW + node * SYNC_STRIDE + 4) == 32)
+
+
+def profile_writable(data, node):
+    return bool(_uint(data, 256 + node * 256) & (1 << 24)) and not (_uint(data, 28) & (1 << node))
+
+
+def sync_fields(data, node, rows):
+    # The PC file skips some registry entries and appends EEPROM fields.
+    # Verify the full registry before translating the firmware masks by name.
+    base = SYNC + SYNC_ROW + node * SYNC_STRIDE
+    indices = {key: i for i, key in enumerate(definitions_by_name(data))}
+
+    def signature(names):
+        return zlib.crc32(b"".join(k.encode("ascii") + b"\0" for k in names))
+
+    if _uint(data, base) != signature(indices):
+        raise ValueError("SIL registry changed. Rebuild SIL.")
+
+    def mask(offset):
+        result = [0] * ((len(rows) + 3) // 4)
+        for bit, name in enumerate(rows):
+            i = indices[name]
+            if int(chr(data[base+offset+i//4]), 16) & (1 << (i%4)):
+                result[bit//4] |= 1 << (bit%4)
+        return "".join(format(v, "x") for v in result)
+
+    storage = "SAVED" if rows[SWITCH][2] == "1" else "RAM_ONLY"
+    return [f"names={signature(rows)}", f"limit={_uint(data, base+4)}",
+            f"allowed={mask(16)}", f"checked={mask(145)}", f"storage={storage}"]
+
+
+def parameters(data, node):
+    flags = _uint(data, 256 + node * 256)
+    definitions = definitions_by_name(data)
     start = TABLE + node * LIMIT
     records = data[start:start + LIMIT].rstrip(b"\0").decode("ascii").splitlines()[2:-1]
     records += [f"{SWITCH}:int={int(bool(flags & (1 << 25)))}", f"aircraft_id:int={node+1}"]
     values = {}
+    writable = profile_writable(data, node)
+    sil_sync = sync_enabled(data, node)
     for record in records:
         field, text = record.split("=")
         key, dtype = field.split(":")
         if key not in definitions or definitions[key][0] != dtype:
             raise ValueError("参数定义不一致，请重新构建")
-        readonly = key in NO_WRITE or not flags & (1 << 24) or (_uint(data, 28) & (1 << node))
+        readonly = (key == "aircraft_id" or definitions[key][3] == "RC tuning"
+                    or (key in HIL_DEBUG_OVERRIDES and not sil_sync) or not writable)
         storage = "EEPROM" if key in (SWITCH, "aircraft_id") else "SD"
         values[key] = [key, dtype, text, *definitions[key][1:], storage, "IMMEDIATE",
                        "READ_ONLY" if readonly else "EDITABLE"]
+    # Legacy PC files omit inactive bindings. The node initializes those slots to zero.
+    if sil_sync:
+        for key, (dtype, lo, hi, group, description) in definitions.items():
+            if group == "RC tuning" and key not in values:
+                values[key] = [key, dtype, "0", lo, hi, group, description, "SD", "IMMEDIATE", "READ_ONLY"]
     return values
 
 
@@ -157,13 +206,38 @@ class LocalWorker(SerialWorker):
         if len(fields) < 3 or not fields[2].isdigit():
             return
         cmd, request = fields[:2], fields[2]
-        data = snapshot(view, node, full=cmd[0] == "PARAM")
+        data = snapshot(view, node, full=cmd[0] == "PARAM" or cmd == ["GCS", "SYNC"])
         if cmd == ["GCS", "CAPS"]:
             self.reply(request, "CAPS", "version=1", "imu=SIM", "imu_sampled=1", "airspeed=SIM",
                        "rotate=DISABLED", "radio=SIM", "calibration=DISABLED", "stream=1",
-                       "flight_modes=MANUAL,STABILIZE", "virtual=1")
+                       "flight_modes=MANUAL,STABILIZE", "virtual=1",
+                       f"param_sync={2 if sync_enabled(data, node) else 0}")
+        elif cmd == ["GCS", "SYNC"] and sync_enabled(data, node):
+            extra = []
+            if len(fields) != 3:
+                key = fields[3]
+                row = parameters(data, node).get(key)
+                if (len(fields) != 5 or fields[4] not in ("0", "1") or not row or row[-3] != "SD"
+                        or not profile_writable(data, node)):
+                    self.reply(request, "ERROR", "SYNC_INVALID", key)
+                    return
+                enabled = fields[4] == "1"
+                record = ("@sync" + ("+" if enabled else "-") + key).encode("ascii")
+                status = change(view, sid, node, record, self.stopping) if len(record) < 64 else 3
+                if status not in (0, 9):
+                    self.reply(request, "ERROR", {7: "BUSY", 8: "PC_SAVE_FAILED", 10: "UNCONFIRMED",
+                                                   11: "SYNC_FULL"}.get(status, "SYNC_INVALID"), key)
+                    return
+                data = snapshot(view, node, full=True)
+                if enabled:
+                    extra = ["name=" + key, "value=" + parameters(data, node)[key][2]]
+            self.reply(request, "SYNC", *sync_fields(data, node, parameters(data, node)), *extra)
         elif cmd == ["GCS", "PING"]:
             self.reply(request, "PING", f"ms={(_uint(data, 8)*2) & 0xffffffff}")
+        elif cmd == ["GCS", "TIMES"]:
+            ms = (_uint(data, 8)*2) & 0xffffffff
+            self.reply(request, "TIMES", f"ms={ms}", "hil_valid=1", f"airspeed_ms={ms}",
+                       "rotate_ms=0", "left_ms=0", "right_ms=0", "parent_ms=0")
         elif cmd == ["PARAM", "READ"]:
             rows = parameters(data, node)
             failed = _uint(data, 28) & (1 << node)
@@ -207,7 +281,11 @@ class LocalWorker(SerialWorker):
                             state, config = frames(data, node)
                             messages = [("DATA", state), ("CONFIG", config)]
                             if now >= heartbeat:
-                                messages.insert(0, ("HEARTBEAT", {"ms": state["ms"]}))
+                                beat = {"ms": state["ms"]}
+                                if sync_enabled(data, node):
+                                    beat["param_rev"] = _uint(data, SYNC + SYNC_ROW + node*SYNC_STRIDE + 276)
+                                    beat["cal_rev"] = 0  # No physical sensors in the virtual session.
+                                messages.insert(0, ("HEARTBEAT", beat))
                                 heartbeat = now + 1
                             for name, values in messages:
                                 seq = (seq + 1) & 0xffffffff

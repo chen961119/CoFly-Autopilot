@@ -4,5 +4,5 @@
 extern ControlTargets targets;
 extern SlaveControlTargets slaveTargets[CONTROL_AIRCRAFT_SLOTS];
 extern SlaveCommand slaveCommands[CONTROL_AIRCRAFT_SLOTS];
-// 在主机分配之后生成从机目标、作动器贡献及独立发送命令。
+// 将已分配的从机目标和作动器贡献整理为独立发送命令。
 void generateSlaveCommand();

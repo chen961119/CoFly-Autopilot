@@ -6,12 +6,12 @@
 
 struct AircraftPeerState;
 
-// 等效滚转与构型使用同一组测量。分段模式仅替代滚转通道，构型仍可独立启用。
+// 整机滚转和相对构型均属于等效 PID。其他算法只复用静态测量函数。
 class EquivalentRollController {
 public:
   void updateAttitude(const ControlSample &input, const AircraftPeerState &peers,
                       const RollFeedback &feedback, bool restartRoll, EquivalentRollResult &out);
-  void updateRate(const ImuFeedback &imu, bool restartConfiguration, EquivalentRollResult &out);
+  void updateRate(const ImuFeedback &imu, EquivalentRollResult &out);
   static void measureRoll(const RollFeedback &feedback, bool equivalent, EquivalentRollControlOutput &out);
   static void measureConfiguration(const ImuFeedback &imu, const AircraftPeerState &peers,
                                    ConfigurationControlOutput &out);

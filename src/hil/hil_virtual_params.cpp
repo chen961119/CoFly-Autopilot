@@ -21,6 +21,10 @@ size_t received=0, total=0;
 bool applied=false, ramOnly=false;
 int32_t originalSave=0;
 
+bool bindingField(const FlightParameter &p) {
+  return p.readOnly && p.storage == ParameterStorage::SD && !strcmp(p.group, "RC tuning");
+}
+
 uint16_t applyFile(){
   ParameterText::View view{};
   if(!ParameterText::valid(file,total,view)||view.used!=total||view.legacy)return 2;
@@ -47,20 +51,29 @@ uint16_t applyFile(){
     if(i==count && legacyIntegral.consume(name,type,v))continue;
     if(i==count||present[i])return error;
     const auto &p=table[i];
-    if(p.storage!=ParameterStorage::SD||p.effect!=ParameterEffect::Immediate||p.readOnly||
+    if(p.storage!=ParameterStorage::SD||p.effect!=ParameterEffect::Immediate||(p.readOnly&&!bindingField(p))||
        strcmp(p.type(),type)||!validParameterValue(p,v))return error;
+#if !defined(COFLY_BUILD_SIL)
     // 与 hilLoadReadOnlyProfile 一致，HIL 始终关闭这两个机间链路调试输出。
     if(!strcmp(name,"usb_commandlink_debug")||!strcmp(name,"usb_sensorlink_debug"))v=0;
+#endif
     if(!strcmp(p.group,"IBS") && strcmp(p.name,"ibs_roll_increment_gain"))hasIbsModel=true;
     values[i]=v;
     present[i]=true;
   }
   for(size_t i=0;i<count;++i){
     const auto &p=table[i];
+    // Earlier PC profiles omit the firmware-managed CH5..8 bindings (all off).
+    if(!present[i] && bindingField(p)){
+      values[i]=p.defaultValue;
+      present[i]=true;
+    }
     if(p.storage!=ParameterStorage::SD||p.readOnly||p.effect!=ParameterEffect::Immediate||present[i])continue;
     // 旧文件的参考空速固定为 15 m/s，不继承本机或上次会话的调参值。
     if(!strcmp(p.name,"indi_pitch_eff_ref_mps"))values[i]=15.0;
-    // 仅兼容整组缺失的旧 IBS 文件。缺少单项时仍报错，避免使用混合标定。
+    // 旧版的 BA、AC 段长固定为 1.5 m，独立于原有的九项舵效和执行器标定。
+    else if(!strcmp(p.name,"ibs_roll_segment_length_m"))values[i]=p.defaultValue;
+    // 原有 IBS 标定仅兼容整组缺失的旧文件。
     else if(!hasIbsModel && !strcmp(p.group,"IBS") && strcmp(p.name,"ibs_roll_increment_gain"))
       values[i]=p.defaultValue;
     else return 5;
@@ -94,8 +107,12 @@ uint16_t receiveParameters(const Decoded& d){
 bool editableInSession(const FlightParameter &p){
   if(p.readOnly || p.effect!=ParameterEffect::Immediate)return false;
   if(p.integer==&ParameterSD::saveEnabled)return applied;
+#if defined(COFLY_BUILD_SIL)
+  return p.storage==ParameterStorage::SD;
+#else
   return p.storage==ParameterStorage::SD &&
     strcmp(p.name,"usb_commandlink_debug") && strcmp(p.name,"usb_sensorlink_debug");
+#endif
 }
 // Without a PC file, take a reversible copy before the first USB write.
 void beginRamTuning(){
@@ -111,20 +128,11 @@ void beginRamTuning(){
   ramOnly=true;
 }
 // 参数表仅覆盖本会话的 RAM。before 在首次导入时保存，直到停止才还原。
-uint16_t tuneParameter(const Decoded& d){
-  if((!applied && !ramOnly) || d.length!=64 || d.payload[63])return 1;
-  char record[64], *name, *type;
-  memcpy(record,d.payload,sizeof(record));
-  double value;
-  if(!ParameterText::decode(record,name,type,value))return 2;
-  size_t count=0;
-  const auto *table=flightParameterTable(count);
-  const size_t i=findParameterIndex(table,count,name);
-  if(i==count || !editableInSession(table[i]) || strcmp(type,table[i].type()))return 3;
+static uint16_t applyValue(const FlightParameter *table,size_t count,size_t i,double value){
   if(table[i].integer==&ParameterSD::saveEnabled){
     if(!validParameterValue(table[i],value))return 4;
     // 模拟 EEPROM 开关，本次会话结束恢复实板设置。
-    table[i].write(value);
+    table[i].writeRuntime(value);
     return 0;
   }
   if(!present[i])return 3;
@@ -140,8 +148,40 @@ uint16_t tuneParameter(const Decoded& d){
     values[i]=old;
     return 6;
   }
-  table[i].write(value);
+  table[i].writeRuntime(value);
   return 0;
+}
+
+#if defined(COFLY_BUILD_SIL) && COFLY_AIRCRAFT_COUNT == 3
+// The receiving aircraft validates its own coupled limits. Never enqueue this write.
+bool applySilPeerValue(size_t i,double value){
+  size_t count=0;
+  const auto *table=flightParameterTable(count);
+  return applied && i<count && table[i].storage==ParameterStorage::SD && !applyValue(table,count,i,value);
+}
+#endif
+
+uint16_t tuneParameter(const Decoded& d){
+  if((!applied && !ramOnly) || d.length!=64 || d.payload[63])return 1;
+  char record[64], *name, *type;
+  memcpy(record,d.payload,sizeof(record));
+#if defined(COFLY_BUILD_SIL) && COFLY_AIRCRAFT_COUNT == 3
+  if(!strncmp(record,"@sync",5))return silSelect(record+5);
+#endif
+  double value;
+  if(!ParameterText::decode(record,name,type,value))return 2;
+  size_t count=0;
+  const auto *table=flightParameterTable(count);
+  const size_t i=findParameterIndex(table,count,name);
+  if(i==count || !editableInSession(table[i]) || strcmp(type,table[i].type()))return 3;
+#if defined(COFLY_BUILD_SIL) && COFLY_AIRCRAFT_COUNT == 3
+  const double previous=table[i].read();
+  const uint16_t status=applyValue(table,count,i,value);
+  if(!status)silFinishTune(table[i],previous!=table[i].read());
+  return status;
+#else
+  return applyValue(table,count,i,value);
+#endif
 }
 bool parametersPending(){return received&&!applied;}
 bool parametersActive(){return applied;}

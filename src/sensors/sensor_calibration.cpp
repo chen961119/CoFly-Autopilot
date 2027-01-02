@@ -150,7 +150,7 @@ void pollImuCalibration() {
 
 void pollAirspeedCalibration() {
   if (!readyToSample(Job::Airspeed)) return;
-  // AirSensor 仅在 20 ms 发布时刻推进校零，遇到旧压力数据时等下次采样。
+  // AirspeedSensor 仅在 20 ms 发布时刻推进校零，遇到旧压力数据时等下次采样。
   float pressure;
   if (!readAirspeedCalibrationSample(pressure)) return;
   sums[0] += pressure;

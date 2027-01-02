@@ -87,8 +87,8 @@ struct ParameterTransfer {
 inline bool command(uint8_t type, uint32_t id, const uint8_t *p, size_t n,
                     char *out, size_t size) {
   static const char *const names[] = {"GCS CAPS","GCS TIMES","GCS CALIBRATE","GCS CAL_STATUS",
-    "GCS SENSOR_SET","GCS RC_MAP","GCS RC_SAVE","GCS REBOOT","PARAM RESET_SD","PARAM HELP"};
-  if (type < Caps || type > Help) return false;
+    "GCS SENSOR_SET","GCS RC_MAP","GCS RC_SAVE","GCS REBOOT","PARAM RESET_SD","PARAM HELP","GCS SYNC"};
+  if (type < Caps || type > ParamSync) return false;
   size_t used = snprintf(out,size,"%s %lu",names[type-Caps],(unsigned long)id);
   while (n) {
     const unsigned len = *p++; --n;

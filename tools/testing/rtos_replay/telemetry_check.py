@@ -8,6 +8,7 @@ sys.path.insert(0, str(HERE.parents[1] / "ground_station"))
 import tempfile
 from protocol import parameter_from_fields
 from x6_link import RadioLink
+import x6_protocol as x6
 from station_protocol import decode_fields
 from telemetry_monitor import STREAM_KINDS, TelemetryMonitor
 from terminal_filter import AutomaticQueryFilter
@@ -17,8 +18,11 @@ def check_telemetry(exe):
     wire = subprocess.check_output([exe])
     replies = []
     with tempfile.TemporaryDirectory() as cache:
-        radio = RadioLink(lambda _: None, Path(cache), query_tuning=False)
+        outbound = []
+        radio = RadioLink(outbound.append, Path(cache), query_tuning=False)
         radio.select("binary")
+        radio.send(b"GCS PING 90 0\n")
+        assert x6.unpack(outbound[-1][:-1]) == (x6.PING, 90, b"\x00")
         radio.send(b"PARAM READ 2\n")
         for i in range(0, len(wire), 19):
             for message in radio.feed(wire[i:i+19]):
@@ -27,9 +31,12 @@ def check_telemetry(exe):
                 if message[1] != "PROGRESS":
                     replies.append(message)
         assert radio.bad == 0 and not radio.buf
+        radio.send(b"GCS PING 91 1\n")
+        assert x6.unpack(outbound[-1][:-1]) == (x6.PING, 91, b"\x03")
     by_id = [(rid, kind) for rid, kind, _ in replies]
     times = decode_fields("TIMES", replies[by_id.index((9, "TIMES"))][2])
     caps = decode_fields("CAPS", replies[by_id.index((1, "CAPS"))][2])
+    assert caps["git_commit"] == "0123456789abcdef0123456789abcdef01234567"
     if caps.get("gps") == "M8N":
         assert caps["gps_module"] == "CUAV_NEO_V2"
         from sensor_panel import gps_diagnostics, sensor_states
@@ -56,6 +63,12 @@ def check_telemetry(exe):
     stream = [(kind, decode_fields(kind, fields)) for rid, kind, fields in replies
               if not rid and kind in STREAM_KINDS]
     assert [v["seq"] for _, v in stream] == list(range(len(stream)))
+    beats = [v for kind, v in stream if kind == "HEARTBEAT"]
+    assert "param_rev" not in beats[0]  # before the negotiated PING
+    extended = [v for v in beats if "param_rev" in v]
+    assert {v["param_rev"] for v in extended} == {0, 1}
+    assert {v["cal_rev"] for v in extended} == {0, 1, 2, 3}
+    assert all(v["cal_rev"] == 1 for v in extended if 3100 <= v["ms"] < 5100)
     stats = [v for kind, v in stream if kind == "LINK"]
     assert {v["config_hz"] for v in stats} == {2.5, 10} and stats[-1]["config_hz"] == 10
     assert stats[-1]["stalls"] == 1 and stats[-1]["skipped"] >= 1
@@ -137,6 +150,31 @@ def check_ui(replies):
                 assert not station.sensors.pending and not station.gcs_pending
             sent = [c.args[0] for c in station.worker.send.call_args_list]
             assert len(sent) == 2 and all(cmd.startswith(b"GCS TIMES ") for cmd in sent)
+            # Idle heartbeats, wrap, coalescing and a change during an outstanding query.
+            def revision(cal):
+                station._observe_revisions(dict(param_rev=0, cal_rev=cal))
+                station._station_tick()
+
+            revision(0xffffffff)
+            revision(0xffffffff)
+            assert not station.gcs_pending and not station.sensors.pending
+            revision(0)
+            first = station.gcs_pending["id"]
+            for value in (0, 1, 2, 2):
+                revision(value)
+            assert station.sensors.pending and station.gcs_pending["id"] == first
+            station._handle_reply((first, "TIMES", times_fields))
+            revision(2)
+            second = station.gcs_pending["id"]
+            assert second != first
+            station._handle_reply((second, "TIMES", times_fields))
+            revision(2)
+            assert station.sensors.selected() == "GPS" and not station.gcs_pending
+            assert station.worker.send.call_count == 4
+            station.show_page("飞行")
+            revision(3)
+            assert not station.gcs_pending and not station.sensors.pending
+            station.param_rev = station.cal_rev = None
             station.request_id = 0
             station.worker.send.reset_mock()
             station.sensors.receive(dict(times, gps_frames=12))
@@ -172,9 +210,25 @@ def check_ui(replies):
             if kind == "DATA" and station.pending and station.pending["kind"] == "READ":
                 data_while_reading += 1
         assert station.caps["stream"] == "1" and station.monitor.lost == 1
+        assert station.firmware_commit.get() == "0123456789abcdef0123456789abcdef01234567"
         assert data_while_reading >= 1 and station.configuration["count"] == 3 and station.data
+        # Each confirmed change queues one read. Publish only at END.
+        def complete_refresh():
+            station._station_tick()
+            assert station.pending["kind"] == "READ" and not station.refresh_pending
+            rid = station.pending["id"]
+            for previous_id, kind, fields in replies:
+                if previous_id == 2 and kind in ("BEGIN", "VALUE", "END"):
+                    if kind == "VALUE" and fields[0] == "value_10":
+                        fields = list(fields)
+                        fields[2] = "2"  # The earlier SET was accepted after the first listing.
+                    station._handle_reply((rid, kind, fields))
+            assert not station.pending and not station.parameters_stale
+            assert len(station.parameters) == 122 and station.read_bar["value"] == 100
+
         assert not station.pending and station.parameters["value_10"].value == 2
-        station._station_tick()
+        assert station.refresh_pending and station.param_rev == 1 and station.cal_rev == 3
+        complete_refresh()
         assert station.link_summary.get() and "在线" in station.heartbeat_label.get()
         # Neither a timeout nor a later acknowledgement may retransmit a write.
         station._start_request("SET", "value_10", 3)
@@ -187,19 +241,8 @@ def check_ui(replies):
         sent = [call.args[0] for call in station.worker.send.call_args_list]
         assert sent.count(f"PARAM SET {unconfirmed} value_10 3\n".encode()) == 1
         assert station.parameters["value_10"].value == 2
-        assert sum(command.startswith(b"PARAM READ ") for command in sent) == 1
+        assert sum(command.startswith(b"PARAM READ ") for command in sent) == 2
         assert not any(command.startswith((b"GCS DATA ", b"GCS CONFIG ")) for command in sent)
-        # Each confirmed change queues one read. Publish only at END.
-        def complete_refresh():
-            station._station_tick()
-            assert station.pending["kind"] == "READ" and not station.refresh_pending
-            rid = station.pending["id"]
-            for previous_id, kind, fields in replies:
-                if previous_id == 2 and kind in ("BEGIN", "VALUE", "END"):
-                    station._handle_reply((rid, kind, fields))
-            assert not station.pending and not station.parameters_stale
-            assert len(station.parameters) == 122 and station.read_bar["value"] == 100
-
         station.show_page("参数")
         station._start_request("RESET_SD")
         station._handle_reply((station.pending["id"], "RESET_SD", ["100", "SAVED"]))
@@ -212,7 +255,7 @@ def check_ui(replies):
         complete_refresh()
         station._calibration_result(dict(sensor="IMU", status="APPLIED", progress=100, storage="PENDING"))
         complete_refresh()
-        assert sum(c.args[0].startswith(b"PARAM READ ") for c in station.worker.send.call_args_list) == 4
+        assert sum(c.args[0].startswith(b"PARAM READ ") for c in station.worker.send.call_args_list) == 5
         station.monitor.heartbeat -= 4
         station._monitor_tick(time.monotonic())
         assert "超时" in station.heartbeat_label.get() and station.connected and station.data

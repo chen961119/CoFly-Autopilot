@@ -16,6 +16,7 @@
 #include "control/control_pipeline.h"
 #include "control/control_snapshots.h"
 #include "mixer/mix_controls.h"
+#include "mixer/common_master_mixer.h"
 #include "mixer/command_generation.h"
 #include "control/control_output.h"
 #include "links/interaircraft_comm.h"
@@ -432,29 +433,30 @@ static void checkIndividualIntegrals() {
     for (int i = 0; i < 6; ++i) sample.intent.targets.configuration[i] = .1f * (i + 1);
     Ki_FLAP_RATE = 1.f;
     controller.updateAttitude(sample, {}, {}, false, out);
-    controller.updateRate(sample.imu, false, out);
+    controller.updateRate(sample.imu, out);
     for (float value : out.configuration.pidOutputs) near(value, 0);
     for (float gain : {1.f, 0.f, 1.f}) {
       Ki_FLAP_RATE = gain;
       controller.updateAttitude(sample, {}, {}, false, out);
-      controller.updateRate(sample.imu, false, out);
+      controller.updateRate(sample.imu, out);
       for (int i = 0; i < 6; ++i)
         near(out.configuration.pidOutputs[i], gain * sample.intent.targets.configuration[i] * imu.dt);
     }
 
     // A 120 ms gap used to discard the segmented result and reset its PID.
     SegmentedRollController segments;
+    SegmentedRollControlOutput split{};
     RollFeedback feedback;
     feedback.valid = true;
     for (float &rate : feedback.rate) rate = -1.f;
-    segments.updateAttitude(sample.intent.targets.segmentedRoll, feedback, imu, true, out.segmented);
-    segments.updateRate(imu, out.segmented);
+    segments.updateAttitude(sample.intent.targets.segmentedRoll, feedback, imu, true, split);
+    segments.updateRate(imu, split);
     imu.dt = .120f;
-    segments.updateAttitude(sample.intent.targets.segmentedRoll, feedback, imu, false, out.segmented);
-    segments.updateRate(imu, out.segmented);
-    assert(out.segmented.valid);
+    segments.updateAttitude(sample.intent.targets.segmentedRoll, feedback, imu, false, split);
+    segments.updateRate(imu, split);
+    assert(split.valid);
     for (int i = 0; i < aircraftCount() - 1; ++i)
-      near(out.segmented.pidOutputs[i], .120f);
+      near(split.pidOutputs[i], .120f);
   }
 
   ThrottleController speed;
@@ -927,23 +929,24 @@ static void checkControllerHistory() {
     for (float &a : feedback.angle) a = Units::toRadians(angle);
     sample.intent.targets.roll = Units::toRadians(-angle);
     equivalent.updateAttitude(sample, {}, feedback, true, result);
-    equivalent.updateRate(imu, false, result);
+    equivalent.updateRate(imu, result);
     near(result.roll.equivalentRollAngle, Units::toRadians(angle));
     if (std::fabs(angle) == 179.f)
       near(result.roll.rateTarget, Units::toRadians(std::copysign(2.f, angle)));
   }
 
   SegmentedRollController segments;
+  SegmentedRollControlOutput split{};
   for (float &a : feedback.angle) a = 0;
   for (float rate : {.2f, 0.f, -.2f}) {
     const bool valid = rate != 0;
     feedback.valid = valid;
     for (float &v : feedback.rate) v = rate;
-    segments.updateAttitude(sample.intent.targets.segmentedRoll, feedback, imu, false, result.segmented);
-    segments.updateRate(imu, result.segmented);
-    assert(result.segmented.valid == valid);
+    segments.updateAttitude(sample.intent.targets.segmentedRoll, feedback, imu, false, split);
+    segments.updateRate(imu, split);
+    assert(split.valid == valid);
     for (int i = 0; i < aircraftCount() - 1; ++i)
-      near(result.segmented.pidOutputs[i], -.52f * rate);
+      near(split.pidOutputs[i], -.52f * rate);
   }
 }
 
@@ -1021,7 +1024,8 @@ static void checkModeIntegrals() {
         check(equivalentRollControlOutput.pidOutput);
       }
       for (int i = 0; i < aircraftCount() - 1; ++i) {
-        check(configurationControlOutput.pidOutputs[i]);
+        if (segmented) assert(configurationControlOutput.pidOutputs[i] == 0);
+        else check(configurationControlOutput.pidOutputs[i]);
         if (segmented) {
           check(segmentedRollControlOutput.rateTarget[i]);
           check(segmentedRollControlOutput.pidOutputs[i]);
@@ -1101,7 +1105,7 @@ static void checkAlgorithmSwitches() {
     assert(rollRate() > 0);
     const auto old = frame;
     const float pitchBefore = pitchPidControlOutput.rateTarget;
-    const float jointBefore = configurationControlOutput.pidOutputs[0];
+    assert((configurationControlOutput.pidOutputs[0] != 0) == !segmented);
     roll_controller = !segmented;
     updateFlightModeManager();
     roll_controller = segmented;
@@ -1109,10 +1113,16 @@ static void checkAlgorithmSwitches() {
     assert(controlModeChanged && frame.rollEpoch != old.rollEpoch && frame.modeEpoch == old.modeEpoch);
     assert(frame.pitchEpoch == old.pitchEpoch && frame.throttleEpoch == old.throttleEpoch);
     assert(rollRate() == 0 && pitchPidControlOutput.rateTarget > pitchBefore);
-    assert(configurationControlOutput.pidOutputs[0] > jointBefore);
+    assert(configurationControlOutput.pidOutputs[0] == 0);
     step();
     assert(!controlModeChanged && rollRate() > 0);
+    assert((configurationControlOutput.pidOutputs[0] != 0) == !segmented);
   }
+  roll_controller = 0;
+  step();
+  assert(configurationControlOutput.pidOutputs[0] == 0);
+  step();
+  assert(configurationControlOutput.pidOutputs[0] > 0);
   configurationControlScale = 0;
   step();
   assert(configurationControlOutput.pidOutputs[0] == 0);
@@ -1514,6 +1524,7 @@ static void checkRollIbs() {
     ibs_roll_rate_limit_rad_s = rate;
   }
   assert(ibs_roll_increment_gain == .2f && ibs_roll_eff_ref_mps == 15.f);
+  assert(ibs_roll_segment_length_m == 1.5f);
   airspeed_min = 10.f;
   airspeed_max = 20.f;
   sample.rollAirspeed = 10.f;
@@ -1532,7 +1543,8 @@ static void checkRollIbs() {
     assert(std::fabs(c-a + .75f*gain)<1e-6f);
   }
   ibs_roll_increment_gain = .2f;
-  auto verifySchedule = [&](float actual, float bounded) {
+  auto verifySchedule = [&](float actual, float bounded, float length = 1.5f) {
+    ibs_roll_segment_length_m = length;
     sample.rollAirspeed = actual;
     IbsAllocator allocator;
     RollIbsControlOutput demand{};
@@ -1543,9 +1555,11 @@ static void checkRollIbs() {
     const float a = ibs_roll_eff_a * demand.deflectionRad[0]*ratio*ratio;
     const float b = ibs_roll_eff_b * demand.deflectionRad[1]*ratio*ratio;
     const float c = ibs_roll_eff_c * demand.deflectionRad[2]*ratio*ratio;
-    assert(std::fabs(a-b - .3f) < 1.e-6f && std::fabs(c-a + .15f) < 1.e-6f);
+    assert(std::fabs(a-b - length*.2f) < 1.e-6f && std::fabs(c-a + length*.1f) < 1.e-6f);
     assert(std::fabs(demand.deflectionRad[0]+demand.deflectionRad[1]+demand.deflectionRad[2])<1.e-7f);
   };
+  verifySchedule(10.f,10.f,.75f);
+  verifySchedule(15.f,15.f,2.f);
   verifySchedule(8.f,10.f);
   verifySchedule(15.f,15.f);
   verifySchedule(21.f,20.f);
@@ -1630,6 +1644,98 @@ static void checkRollIbs() {
   std::puts("OK three-aircraft IBS: TD, allocation, freshness, rollover, reset and switching");
 }
 
+// 模拟切换时残留的等效控制量，逐一检查副翼和从机俯仰指令的隔离。
+static void checkMixerIgnoresEquivalentOutputs() {
+  const auto savedRoll = equivalentRollControlOutput;
+  const auto savedConfig = configurationControlOutput;
+  const auto savedStrategy = mixerStrategyCommand;
+  for (float strategy : {1.f, 0.f, -1.f}) {
+    mixerStrategyCommand = strategy;
+    auto mix = [] {
+      commands = {};
+      mixMasterCommands();
+      generateSlaveCommand();
+    };
+    equivalentRollControlOutput = {};
+    configurationControlOutput = {};
+    mix();
+    const auto baseline = commands;
+    equivalentRollControlOutput.pidOutput = .35f;
+    equivalentRollControlOutput.filteredPidOutput = .23f;
+    configurationControlOutput.pidOutputs[0] = .7f;
+    configurationControlOutput.pidOutputs[1] = -.4f;
+    mix();
+    assert(!std::memcmp(&baseline, &commands, sizeof(commands)));
+    for (int i = 0; i < 2; ++i) assert(slaveCommands[i].target.pitch == targets.pitch);
+  }
+  mixerStrategyCommand = savedStrategy;
+  equivalentRollControlOutput = savedRoll;
+  configurationControlOutput = savedConfig;
+  commands = {};
+  mixMasterCommands();
+  generateSlaveCommand();
+}
+
+static void checkConfigurationRouting() {
+  if (aircraftCount() != 3) return;
+  using namespace ControlParameters;
+  flight_mode = 1;
+  configurationAngle = 3;
+  maxRoll = 20;
+  radio_channel1_normalized = .5f;
+  Kp_Flap = 3;
+  Kp_FLAP_RATE = .2f;
+  Ki_FLAP_RATE = .1f;
+  Kff_FLAP_RATE = .1f;
+  att[0] = .02f;
+  ang_vel_filtered[0] = .1f;
+  AircraftPeerState peers{};
+  peers.attitude[0][0] = .14f;
+  peers.attitude[1][0] = -.09f;
+  peers.rollRate[0] = -.2f;
+  peers.rollRate[1] = .25f;
+  for (int pitch : {0,1}) {
+    pitch_controller = pitch;
+    for (int mode : {0,1,2}) {
+      roll_controller = mode;
+      ControlCycleOutput reference[32]{};
+      for (int scale : {0,1}) {
+        resetControlPipeline();
+        configurationControlScale = scale;
+        ControlSample frame;
+        for (int n=0;n<32;++n) {
+          nowUs += 2000;
+          for (auto &d : peers.dynamics) d = {0,0,nowUs,true};
+          publishPeerSamples(LinkSide::Both,peers);
+          assert(publishStep(n,nowUs) == ControlWork::Stabilize);
+          finishLocal(frame);
+          const auto &cfg = configurationControlOutput;
+          assert(std::fabs(cfg.measuredAngles[0] - .12f) < 1.e-6f);
+          assert(std::fabs(cfg.measuredRates[0] + .3f) < 1.e-6f);
+          if (mode == 2) assert(rollIbsControlOutput.valid);
+          if (mode == 1) assert(segmentedRollControlOutput.valid);
+          for (int k=0;k<2;++k) {
+            assert(std::fabs(frame.intent.targets.segmentedRoll[k] - Units::toRadians(k ? 7.f : 13.f)) < 1.e-6f);
+            if (mode || !scale) {
+              assert(!cfg.pidOutputs[k] && !cfg.rateTargets[k] && !cfg.angleErrors[k]);
+            } else {
+              assert(cfg.pidOutputs[k] && cfg.rateTargets[k] && cfg.angleErrors[k]);
+            }
+          }
+          if (mode && n == 31) checkMixerIgnoresEquivalentOutputs();
+          if (!scale) reference[n] = commands;
+          else if (mode) {
+            assert(!std::memcmp(&reference[n],&commands,sizeof(commands)));
+          } else {
+            assert(reference[n].local.aileron1 != commands.local.aileron1);
+          }
+        }
+      }
+    }
+  }
+  std::puts("OK equivalent-only configuration, 2 pitch x 3 roll modes, 0/1 scale, retained 13/7 deg targets");
+}
+
 int main(int argc, char **argv) {
   extern int runCanFd();
   if (argc == 1) return runCanFd();
@@ -1672,6 +1778,7 @@ int main(int argc, char **argv) {
     checkMissingPressure();
     checkThrottleHandover();
     checkRollIbs();
+    checkConfigurationRouting();
   }
   assert(!criticalDepth);
   std::printf("OK count=%d role=%s\n", aircraftCount(), argv[1]);

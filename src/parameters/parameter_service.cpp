@@ -3,6 +3,7 @@
 #include "telemetry/parameter_channel.h"
 #if !COFLY_BUILD_HIL
 #include "parameters/x6_parameters.h"
+#include "parameters/parameter_sync.h"
 #endif
 #if COFLY_BUILD_HIL
 #include "links/interaircraft_comm.h"
@@ -67,7 +68,7 @@ std::atomic<bool> rebootRequired{false};
 std::atomic<bool> maintenanceBusy{false};
 constexpr unsigned diagnosticDepth = 6;
 struct QueuedDiagnostic {
-  char text[LINE_SIZE];
+  char text[UsbDiagnosticCapacity];
   uint16_t length;
 };
 QueuedDiagnostic diagnosticQueue[diagnosticDepth];
@@ -138,20 +139,14 @@ void formatValue(size_t index, double value, char *text, size_t capacity) {
 #if !COFLY_BUILD_HIL
 bool tuningPending = false;
 int32_t pendingPitchController = -1;
-
-void servicePitchControllerSync() {
-  int32_t value;
-  {
-    SharedStateGuard guard;
-    value = pendingPitchController;
-  }
-  if (value < 0) return;
-  if (value != ControlParameters::pitch_controller)
-    saveParameterValue("pitch_controller", value);
-  // 提交期间 Links 可能已收到反向切换，保留新请求及其唤醒通知。
-  SharedStateGuard guard;
-  if (pendingPitchController == value) pendingPitchController = -1;
+#if COFLY_AIRCRAFT_COUNT == 3
+// After explicit configuration, A's live flight command must not undo a local
+// setting or make an incoming parameter write look like another local edit.
+bool pitchConfigured = false;
+void noteExplicitPitch(size_t i) {
+  if (table[i].integer == &ControlParameters::pitch_controller) pitchConfigured = true;
 }
+#endif
 
 bool affectsFlightMode(const FlightParameter &p) {
   using namespace ControlParameters;
@@ -163,7 +158,10 @@ bool affectsFlightMode(const FlightParameter &p) {
 }
 #endif
 
-void applyCandidateParameters(bool reloadImu = false, bool rebinding = false) {
+enum class WriteSource { Local, Can };
+
+void applyCandidateParameters(bool reloadImu = false, bool rebinding = false,
+                              WriteSource source = WriteSource::Local) {
 #if !COFLY_BUILD_HIL
   bool normalize = false, refreshMode = false;
 #endif
@@ -173,7 +171,7 @@ void applyCandidateParameters(bool reloadImu = false, bool rebinding = false) {
     const bool changed = hilConfiguredValues[i] != candidate[i];
     if (table[i].effect == ParameterEffect::Reboot && changed) rebootRequired = true;
     // 未显式修改的重启参数保留RAM覆盖（例如临时A身份），不因修改一个PID而偷偷换机号。
-    if (table[i].effect != ParameterEffect::Reboot || changed) table[i].write(candidate[i]);
+    if (table[i].effect != ParameterEffect::Reboot || changed) table[i].writeRuntime(candidate[i]);
     hilConfiguredValues[i] = candidate[i];
 #else
     const auto &p = table[i];
@@ -181,7 +179,10 @@ void applyCandidateParameters(bool reloadImu = false, bool rebinding = false) {
     if (p.effect == ParameterEffect::Reboot) rebootRequired = true;
     normalize |= !strcmp(p.group, "Radio");
     refreshMode |= affectsFlightMode(p);
-    p.write(candidate[i]);
+    p.writeRuntime(candidate[i]);
+#if COFLY_AIRCRAFT_COUNT == 3
+    if (source == WriteSource::Local) ParameterSync::local.queue(p);
+#endif
 #endif
   }
 #if COFLY_BUILD_HIL
@@ -222,15 +223,18 @@ void markParameterWrites(bool sd, bool ee) {
 }
 
 bool requiresFlightLock(const FlightParameter &parameter) {
-  return parameter.storage == ParameterStorage::EEPROM;
+  // A remote binding change follows the same lock requirement as RC_MAP.
+  return parameter.storage == ParameterStorage::EEPROM || !strcmp(parameter.group, "RC tuning");
 }
 
 enum class SaveResult { Rejected, Pending, Saved };
-SaveResult saveOne(size_t index, double value) {
+SaveResult saveOne(size_t index, double value, WriteSource source = WriteSource::Local) {
 #if COFLY_BUILD_HIL
   if (!hilConfiguration) return SaveResult::Rejected;
 #endif
-  if (index == count || table[index].readOnly || !validValue(index, value))
+  if (index >= count || !validValue(index, value))
+    return SaveResult::Rejected;
+  if (table[index].readOnly && !(source == WriteSource::Can && table[index].storage == ParameterStorage::SD))
     return SaveResult::Rejected;
   if (!table[index].integer)
     value = static_cast<float>(value);
@@ -267,8 +271,15 @@ SaveResult saveOne(size_t index, double value) {
     SharedStateGuard guard;
     if (requiresFlightLock(table[index]) && !isFlightLocked())
       return SaveResult::Rejected;
-    applyCandidateParameters(calibrationOffset);
+    applyCandidateParameters(calibrationOffset, false, source);
   }
+#if !COFLY_BUILD_HIL && COFLY_AIRCRAFT_COUNT == 3
+  if (source == WriteSource::Can && !strcmp(table[index].group, "RC tuning")) {
+    RadioTuning::resolve(table, count, true);
+    RadioTuning::publishStatus();
+    notifyFlightModeManager();
+  }
+#endif
   // Initialization enforces one medium for the entire IMU group, including its marker.
   // Keep unsaved edits in RAM while disabled. Re-enable starts a fresh debounce interval.
   if (table[index].integer == &ParameterSD::saveEnabled && ParameterSD::saveEnabled && ParameterStore::dirty(ParameterStorage::SD))
@@ -277,6 +288,26 @@ SaveResult saveOne(size_t index, double value) {
                       table[index].storage == ParameterStorage::EEPROM);
   return SaveResult::Pending;
 }
+
+#if !COFLY_BUILD_HIL
+void servicePitchControllerSync() {
+  int32_t value;
+  {
+    SharedStateGuard guard;
+    value = pendingPitchController;
+  }
+  if (value < 0) return;
+#if COFLY_AIRCRAFT_COUNT == 3
+  if (!pitchConfigured && value != ControlParameters::pitch_controller)
+#else
+  if (value != ControlParameters::pitch_controller)
+#endif
+    saveOne(findParameterIndex(table, count, "pitch_controller"), value, WriteSource::Can);
+  // 提交期间 Links 可能已收到反向切换，保留新请求及其唤醒通知。
+  SharedStateGuard guard;
+  if (pendingPitchController == value) pendingPitchController = -1;
+}
+#endif
 
 void ParameterSession::queueReply(uint32_t id, const char *format, ...) {
   txOffset = 0;
@@ -486,6 +517,9 @@ void ParameterSession::handleCommand(char *line) {
       error(id, "SAVE_FAILED", "Configuration invalid; parameter unchanged");
       return;
     }
+#if !COFLY_BUILD_HIL && COFLY_AIRCRAFT_COUNT == 3
+    noteExplicitPitch(index);
+#endif
     char formatted[VALUE_SIZE];
     formatValue(index, value, formatted, sizeof(formatted));
     queueReply(id, "OK\t%s\t%s\t%s\t%s", table[index].name, table[index].type(), formatted,
@@ -677,6 +711,15 @@ void initializeParameterService(bool sdReady) {
   initializeParametersWithPolicy(sdReady, true, nullptr);
 #if !COFLY_BUILD_HIL
   transfer.initialize(table,count);
+#if COFLY_AIRCRAFT_COUNT == 3
+  pitchConfigured = false;
+  auto &sync = ParameterSync::local;
+  sync.begin(table, aircraftConfigurationValid() ? count : 0);
+  if (sync.ready()) {
+    ParameterSD::loadSync();
+    pitchConfigured = sync.selected(findParameterIndex(table, count, "pitch_controller"));
+  }
+#endif
 #endif
 }
 #if COFLY_BUILD_HIL
@@ -687,6 +730,44 @@ bool initializeHilParameterProfile(bool sdReady, HilParameterInitReport &report)
 #endif
 
 #if !COFLY_BUILD_HIL
+void parameterSyncCommand(uint32_t id, const char *name, const char *flag, char *out, size_t capacity) {
+  const char *error = "UNSUPPORTED";
+#if COFLY_AIRCRAFT_COUNT == 3
+  auto &sync = ParameterSync::local;
+  if (sync.ready() && !parameterRebootRequired()) {
+    const size_t index = findParameterIndex(table, count, name);
+    if (name && (!sync.eligible(index) || !flag || (strcmp(flag,"1") && strcmp(flag,"0")))) {
+      error = "SYNC_INVALID";
+    } else if (name && *flag == '1' && !sync.selected(index) && sync.full()) {
+      error = "SYNC_FULL";
+    } else {
+      if (name && sync.select(index, *flag == '1')) {
+        if (*flag == '1') noteExplicitPitch(index);
+        markParameterWrites(true, false);
+      }
+      char allowed[ParameterSync::maskBytes], checked[ParameterSync::maskBytes];
+      uint32_t names;
+      sync.masks(allowed, checked, names);
+      char value[VALUE_SIZE]{};
+      const bool showValue = name && *flag == '1';
+      if (showValue) formatValue(index, table[index].read(), value, sizeof(value));
+      snprintf(out, capacity, "@COFLY\t%lu\tSYNC\tallowed=%s\tchecked=%s\tnames=%lu\tlimit=%u\tstorage=%s%s%s%s%s\n",
+               (unsigned long)id, allowed, checked, (unsigned long)names,
+               static_cast<unsigned>(ParameterSync::capacity),
+               !storageReady || !ParameterSD::saveEnabled ? "RAM_ONLY" :
+               ParameterStore::dirty(ParameterStorage::SD) ? "PENDING" : "SAVED",
+               showValue ? "\tname=" : "",
+               showValue ? name : "", showValue ? "\tvalue=" : "", value);
+      return;
+    }
+  }
+#else
+  (void)name; (void)flag;
+#endif
+  snprintf(out, capacity, "@COFLY\t%lu\tERROR\t%s\tParameter synchronization unavailable\n",
+           (unsigned long)id, error);
+}
+
 void requestPitchControllerSync(int32_t value) {
   if (aircraftId() < 2 || (value != 0 && value != 1)) return;
   {
@@ -1038,8 +1119,26 @@ void ParameterSession::service(ParameterChannel &channel) {
 void pollParameterService() {
   collectStorageResults();
   servicePitchControllerSync();
+#if COFLY_AIRCRAFT_COUNT == 3
+  auto &sync = ParameterSync::local;
+  auto &mail = ParameterSync::bus;
+  if (sync.ready() && !parameterRebootRequired() && !deviceRebootPending()) {
+    ParameterSync::Packet message;
+    for (size_t n = 0; n < ParameterSync::capacity && mail.take(message); ++n) {
+      sync.receive(message, [](size_t i, double value) {
+        // Only actual value changes enter the normal validation and SD save path.
+        if (saveOne(i, value, WriteSource::Can) == SaveResult::Rejected) return false;
+        noteExplicitPitch(i);
+        return true;
+      });
+    }
+  }
+#endif
   usbSession.service(usbParameters);
   radioSession.service(x6Parameters);
+#if COFLY_AIRCRAFT_COUNT == 3
+  if (!parameterRebootRequired() && !deviceRebootPending() && mail.produce()) notifyLinks();
+#endif
   if (deviceRebootPending()) confirmRebootReplyQueued();
 }
 #endif
@@ -1063,7 +1162,7 @@ bool takeDiagnosticOutput(char *text, size_t capacity, size_t &length) {
 
 bool queueUsbDiagnosticOutput(const char *text, size_t length) {
   if (!text || !length ||
-      length >= LINE_SIZE || text[length - 1] != '\n' || deviceRebootPending())
+      length >= UsbDiagnosticCapacity || text[length - 1] != '\n' || deviceRebootPending())
     return false;
   SharedStateGuard guard;
   if (diagnosticCount == diagnosticDepth) return false;

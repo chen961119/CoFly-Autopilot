@@ -5,6 +5,13 @@ const SchedulerTrace = (() => {
   const labels=['','创建','就绪','切入','切出 · 仍就绪','切出 · 阻塞','删除','缺口','结束'];
   const running=k=>k===IN;
   const waiting=k=>k===RUNNABLE || k===READY;
+  // Legacy names and the 16-byte CFT1 prefix of AirspeedBasedControl.
+  const taskNames=new Map([
+    ['Parameter','Parameters'],['FlightMgr','Flight Mode Manager'],
+    ['IMU','IMUSensor'],['AirSensor','AirspeedSensor'],
+    ['Control','ImuBasedControl'],['Airspeed','AirspeedBasedControl'],
+    ['AirspeedBasedCon','AirspeedBasedControl']
+  ]);
 
   class Lane {
     constructor(id,name,priority) {
@@ -117,8 +124,7 @@ const SchedulerTrace = (() => {
           const name=String.fromCharCode(...bytes.subarray(p,p+16)).split('\0')[0];
           p+=16;
           if(this.tasks.has(id)) throw Error('任务编号重复，请检查文件。');
-          // This port stores at most nine visible characters in pcTaskName.
-          this.tasks.set(id,new Lane(id,name==='Parameter'?'Parameters':name==='FlightMgr'?'Flight Mode Manager':name,priority));
+          this.tasks.set(id,new Lane(id,taskNames.get(name) ?? name,priority));
         }
         if(!this.tasks.has(id)) this.tasks.set(id,new Lane(id,'Task '+id,priority));
         const lane=this.tasks.get(id);
@@ -166,7 +172,7 @@ const SchedulerTrace = (() => {
       const matches=trace.lanes.filter(lane=>lane.name===name);
       if(matches.length===1) return matches[0];
     };
-    const imu=one('IMU'), control=one('Control'), mixer=one('Mixer'), storage=one('Storage');
+    const imu=one('IMUSensor'), control=one('ImuBasedControl'), mixer=one('Mixer'), storage=one('Storage');
     const since=one('Startup')?.deletedAt ?? 0, marks=[];
     function add(label,lane,a,span) {
       if(!a) return;
@@ -197,9 +203,9 @@ const SchedulerTrace = (() => {
       if(a.complete && a.ready>=since && (!longest || a.stop-a.ready>longest.stop-longest.ready))
         longest=a;
     }
-    add('首次 IMU',imu,first,700);
+    add('首次 IMUSensor',imu,first,700);
     add('最长控制候选',imu,chain,Math.max(280,duration*1.5));
-    if(wait) add('IMU 首次等待最长',imu,wait,Math.max(280,(wait.stop-wait.ready)*1.5));
+    if(wait) add('IMUSensor 首次等待最长',imu,wait,Math.max(280,(wait.stop-wait.ready)*1.5));
     if(longest) add('Storage 总耗时最长',storage,longest,Math.max(1000,(longest.stop-longest.ready)*1.25));
     return {marks,focus:chain ? 1 : 0};
   }

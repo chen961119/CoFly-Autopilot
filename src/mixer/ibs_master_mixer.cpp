@@ -8,40 +8,41 @@
 using namespace ControlParameters;
 
 void IbsAllocator::update(const ControlSample &sample, RollIbsControlOutput &out) {
-  // BA、AC 从左向右。aA-aB=left，aC-aA=right，三机 IBS 舵角增量之和为零。
+  // BA、AC 从左向右。left = ΔaA − ΔaB，right = ΔaC − ΔaA。
   const float u = out.increment[0], vAC = out.increment[1];
-  const float gain = ControlParameters::ibs_roll_increment_gain;
-  float left = 1.5f * (gain * u);
-  float right = 1.5f * (gain * vAC);
+  // 段长将两段滚转角加速度增量 (rad/s²) 换成相邻机身的法向加速度差 (m/s²)。
+  const float length = ibs_roll_segment_length_m;
+  const float gain = ibs_roll_increment_gain;
+  float left = length * (gain * u);
+  float right = length * (gain * vAC);
 #if defined(COFLY_BUILD_SIL) && COFLY_BUILD_SIL
   // Only explicit SIL trials can override the uniform gain for historical comparisons.
   if (ibsAllocationSettings.trial) {
     const float kc = ibsAllocationSettings.common, kd = ibsAllocationSettings.opposing;
     if (kc == kd) {
-      left = 1.5f * (kc * u);
-      right = 1.5f * (kc * vAC);
+      left = length * (kc * u);
+      right = length * (kc * vAC);
     } else {
       const float common = 0.5f * kc * (u + vAC);
       const float bending = 0.5f * kd * (u - vAC);
-      left = 1.5f * (common + bending);
-      right = 1.5f * (common - bending);
+      left = length * (common + bending);
+      right = length * (common - bending);
     }
   }
 #endif
-  // a_i = G_i * Δδ_i。两段加速度差保持不变，只用第三个方程确定公共分量。
-  // 三个负舵效受参数表约束。公共空速倍率在求解 center 时约掉。
-  const float invA = 1.0f / ibs_roll_eff_a, invB = 1.0f / ibs_roll_eff_b, invC = 1.0f / ibs_roll_eff_c;
-  const float center = (left * invB - right * invC) / (invA + invB + invC);
+  // BA、AC 的两端等大反向。两段增量 dL、dR 对应 B=dL、A=dR−dL、C=−dR。
+  // [left; right] = [−(GA+GB), GA; GA, −(GA+GC)] [dL; dR]，公共空速倍率单独处理。
+  const float ga = ibs_roll_eff_a, gb = ibs_roll_eff_b, gc = ibs_roll_eff_c;
+  const float det = ga * gb + ga * gc + gb * gc; // 三个舵效均为负，展开后各项均为正。
   const float v = sample.rollAirspeed;
   // 与俯仰 INDI 共享空速控制的限幅。主机空速缺失或过期时使用参考舵效。
   const float ratio = finiteRollValue(v) && v > 0 ? effectivenessSpeedRatio(v, ibs_roll_eff_ref_mps) : 1.0f;
-  const float scale = 1.0f / (ratio * ratio);
-  const float b = position[1] + (center - left) * invB * scale;
-  const float c = position[2] + (center + right) * invC * scale;
-  // 三路估计同参数、从零同步启动。直接闭合 A 机命令以免浮点余差累积。
-  const float target[] = {-(b + c), b, c};
+  const float scale = 1.0f / (det * ratio * ratio);
+  const float dL = (-(ga + gc) * left - ga * right) * scale;
+  const float dR = (-(ga + gb) * right - ga * left) * scale;
+  const float target[] = {position[0] + (dR - dL), position[1] + dL, position[2] - dR};
 
-  // 共同比例限制行程，再同步从上一拍走向新目标，避免逐机裁剪破坏零和。
+  // 共同比例限制行程，再同步从上一拍走向新目标。
   const float up = Units::toRadians(ibs_roll_up_deg), down = Units::toRadians(ibs_roll_down_deg);
   float travel = 1.0f;
   for (float angle : target) {
@@ -55,10 +56,10 @@ void IbsAllocator::update(const ControlSample &sample, RollIbsControlOutput &out
     peak = fmaxf(peak, fabsf(travel * target[j] - previous[j]));
   }
   const float slew = peak > step ? step / peak : 1.0f;
-  for (int j = 1; j < 3; ++j)
+  for (int j = 0; j < 3; ++j) {
     previous[j] += slew * (travel * target[j] - previous[j]);
-  previous[0] = -(previous[1] + previous[2]);
-  for (int j = 0; j < 3; ++j) out.deflectionRad[j] = previous[j];
+    out.deflectionRad[j] = previous[j];
+  }
   servo.update(sample.sampleUs, sample.imu.dt, position, out.deflectionRad);
 }
 

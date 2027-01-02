@@ -32,6 +32,10 @@ def decode_fields(kind, fields):
         _uint32(result, "seq")
     if kind in ("HEARTBEAT", "LINK", "PING"):
         _uint32(result, "ms")
+        if kind == "HEARTBEAT":
+            for key in ("param_rev", "cal_rev"):
+                if key in result:
+                    _uint32(result, key)
         if kind == "LINK":
             for key in ("stalls", "skipped"):
                 _uint32(result, key)
@@ -44,6 +48,9 @@ def decode_fields(kind, fields):
                 raise ValueError("构型上报频率无效")
             result["config_hz"] = hz
     elif kind == "CAPS":
+        # An old or non-Git build can still provide all other capabilities.
+        if not re.fullmatch(r"[0-9a-f]{40}", result.get("git_commit", "")):
+            result.pop("git_commit", None)
         required = ("version", "imu", "airspeed", "rotate", "radio", "calibration", "flight_modes")
         if any(key not in result for key in required) or result["version"] != "1":
             raise ValueError("不支持的地面站协议版本")
@@ -173,6 +180,15 @@ def decode_fields(kind, fields):
             raise ValueError("传感器校准完成状态无效")
         if result["status"] == "FAILED" and result["error"] == "NONE":
             raise ValueError("传感器校准缺少失败原因")
+    elif kind == "SYNC":
+        _uint32(result, "names")
+        _uint32(result, "limit")
+        if not 1 <= result["limit"] <= 512:
+            raise ValueError("同步上限无效")
+        if (result.get("storage") not in ("RAM_ONLY", "PENDING", "SAVED")
+                or ("name" in result) != ("value" in result)
+                or any(not re.fullmatch(r"[0-9a-f]{1,128}", result.get(k, "")) for k in ("allowed", "checked"))):
+            raise ValueError("本机同步列表格式无效")
     elif kind == "RC_MAP":
         if result not in ({"status": "SAVED"}, {"status": "RAM_ONLY"}, {"status": "PENDING"}):
             raise ValueError("遥控映射保存响应无效")

@@ -1,6 +1,6 @@
 # 无中心迎角的分段滚转 PID
 
-主机在增稳模式按 `roll_controller` 选择反馈方式。默认 0 保留整机等效 PID，1 启用相邻分段 PID。三机实验选择 **`roll_controller=1`、`configurationControlScale=0`、`pitch_controller=0`**。俯仰算法跟随 A，俯仰增益由各机独立读取。构型控制默认关，旧 SD 卡保存的值优先，特别要核对原来的 `configurationControlScale=1`。
+主机在增稳模式按 `roll_controller` 选择反馈方式。默认 0 保留整机等效 PID，1 启用相邻分段 PID。三机实验选择 **`roll_controller=1`、`configurationControlScale=0`、`pitch_controller=0`**。俯仰算法跟随 A，俯仰增益由各机独立读取。分段控制只使用 `configurationAngle` 设置段目标，`configurationControlScale` 只对等效滚转生效。
 
 ## 从一套增益到 n−1 路输出
 
@@ -9,7 +9,7 @@ CH1 给滚转角，CH2 给俯仰角。单机保留原 PID，手动保留直通�
 - **等效滚转** 由 [EquivalentRollController](../src/control/equivalent_roll/equivalent_roll_controller.cpp) 用 `atan2(Σsin φ, Σcos φ)` 计算整机滚转角，以最短角差进入外环。角速度反馈取各机 p 的平均值。
 - **分段滚转** 沿用 TonyAircraftReality 的相邻区段划分。用两端 IMU 滚转角的短弧中点近似梁段平均滚转角，机体滚转角速度 p 取两端均值。每段调用同一份 [RollPid](../src/control/roll_common/roll_pid.cpp)，独立存储积分、差分和滤波历史。
 - **分段目标** 由 [readControlIntent()](../src/flight_mode_manager/control_modes.cpp) 写入 `targets.segmentedRoll[]`。每段跟踪自己的绝对滚转角。主机 SD 参数 `configurationAngle` 使用度，默认 0，生成目标时转换为弧度。CH5～8 默认不改变目标，也可在地面站将其中一路绑定到 `configurationAngle`。
-- **等效滚转内部的构型 PID** 读取 `targets.configuration[]`，跟踪子机减父机的滚转角差。倍率 `configurationControlScale=0` 时保留测量，构型输出为零，积分历史失效。恢复首拍积分为零。分段偏置仍然有效。倍率大于 0 时，构型 PID 的输出会另外叠加到副翼上。
+- **等效滚转内部的构型 PID** 读取 `targets.configuration[]`，跟踪子机减父机的滚转角差。倍率 `configurationControlScale=0` 时保留测量，构型输出为零，积分历史失效。恢复首拍积分为零。分段偏置仍然有效。倍率大于 0 时，由等效滚转混控在副翼分配内部叠加构型修正。
 
 ## 对称上反与下反
 
@@ -22,7 +22,7 @@ CH1 给滚转角，CH2 给俯仰角。单机保留原 PID，手动保留直通�
 | 10 | 5 | +15 | +5 |
 | 0 | −5 | −5 | +5 |
 
-分段 PID 跟踪两端机身滚转角的均值。假设 A 机水平，要满足 BA 均角 +5° 和 AC 均角 −5°，B、C 机的滚转角应分别为 +10°、−10°。若此时也启用构型 PID，它会要求 B、C 相对 A 的角差分别为 +5°、−5°，与上述段均角目标不兼容。仅通过分段滚转控制对称变形时，保持 `configurationControlScale=0`。
+分段 PID 跟踪两端机身滚转角的均值。假设 A 机水平，要满足 BA 均角 +5° 和 AC 均角 −5°，B、C 机的滚转角应分别为 +10°、−10°。分段 PID 和 IBS 只跟踪两段目标，即使 `configurationControlScale=1` 也不会叠加相邻角差闭环。
 
 角度 PI 给出限幅、滤波后的速率目标，角速度 PID 加前馈给出原尺度滚转控制量。共用原机的 `Kp_roll_angle`、`Ki_roll_angle`、`Kp_roll_rate`、`Ki_roll_rate`、`Kd_roll_rate`、`Kff_roll_rate`、限幅和滤波参数。无增量反步、跟踪微分器或法向加速度分配。滚转仅需滚转角与 p，不读取中心迎角、空速或上一拍舵偏，也没有用俯仰角代替迎角。
 
@@ -57,7 +57,7 @@ B、C 沿用策略 1 的原滚转系数。两端机身各自两片副翼的平�
 - 手动、单机和等效滚转使用 [mixEquivalentRoll()](../src/mixer/equivalent_master_mixer.cpp)。单路滚转量按原系数分到各机副翼，三机策略 2、3 保留滚转差动油门，三机策略 3 保留升降舵前馈。
 - 多机分段增稳使用 [mixSegmentedRoll()](../src/mixer/segmented_master_mixer.cpp)。每段只读取自己的 PID 输出，计算两端机身的副翼贡献。共享机身逐片累加，本拍分段数据无效时返回全零滚转贡献。
 
-两条路径都返回 `RollAllocation`，按 A、B、C… 顺序保存各机左右副翼的滚转贡献。`mixCommonAilerons()` 每周期调用一次，将滚转与构型项合成，再施加主机刹车、交联和阻尼。从机命令生成、通信协议和最终 PWM 限幅保持原样。
+两条路径都返回 `RollAllocation`，按 A、B、C… 顺序保存各机左右副翼的滚转贡献。`mixCommonAilerons()` 每周期调用一次，接收所选算法的完整滚转分配，再施加主机刹车、交联和阻尼。从机命令生成、通信协议和最终 PWM 限幅保持原样。
 
 五机和七机也按段两端分配。每段只读自己的 PID 输出。为使各段相同时恢复当前策略 1 的原滚转列，外端两舵的同向系数等于该端到同侧翼尖各机原滚转系数均值的总和，内端取反。每架机的差动系数由其相邻段均分。等效与分段混控文件各自保留系数，后续调整时需同步核对。
 

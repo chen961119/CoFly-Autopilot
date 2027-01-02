@@ -6,8 +6,8 @@
 #include "flight_mode_manager/control_modes.h"
 #include "control/control_output.h"
 #include "mixer/mix_controls.h"
+#include "mixer/command_generation.h"
 #include "math/math_utils.h"
-#include "math/units.h"
 #include "parameters/control_parameters.h"
 
 namespace {
@@ -27,7 +27,13 @@ void mixCommonChannels(bool manual, MixerStrategy strategy) {
   commands.local.elevator = -pitch; // 抬头指令为正，舵面下偏为正。
   commands.local.rudder = -yaw;
   commands.local.throttle = throttle;
-  for (int i = 0; i < aircraftCount() - 1; ++i) commands.slaves[i].rudder = -yaw;
+  for (unsigned i = 0; i < CONTROL_AIRCRAFT_SLOTS; ++i) {
+    slaveTargets[i] = {};
+    if (i < static_cast<unsigned>(aircraftCount() - 1)) {
+      slaveTargets[i].pitch = targets.pitch;
+      commands.slaves[i].rudder = -yaw;
+    }
+  }
 
   auto &s = commands.slaves; // B、C、D、E、F、G
   switch (aircraftCount()) {
@@ -62,105 +68,12 @@ void mixCommonChannels(bool manual, MixerStrategy strategy) {
   }
 }
 
-// 构型角误差超过 20° 时，按误差与阈值的比例放大标称增益。
-float configurationGain(unsigned joint, float nominal) {
-  const float error = fabsf(configurationControlOutput.angleErrors[joint]);
-  constexpr float limit = Units::toRadians(20.0f);
-  if (!(error > limit)) return nominal;
-  return nominal*error / limit;
-}
-
-void mixConfiguration(MixerStrategy strategy, const RollAllocation &roll) {
-  const auto &a = roll.aircraft;
-  const auto &pid = configurationControlOutput.pidOutputs;
-  const float ab = pid[0], ac = pid[1], bd = pid[2], ce = pid[3], df = pid[4], eg = pid[5];
-  auto &s = commands.slaves; // B、C、D、E、F、G
-  switch (aircraftCount()) {
-    case 1:
-      commands.local.aileron1 = a[0].left;
-      commands.local.aileron2 = a[0].right;
-      break;
-    case 3: {
-      const float kab = configurationGain(0, 0.8f);
-      const float kac = configurationGain(1, 0.8f);
-      if (strategy == MixerStrategy::One) {
-        commands.local.aileron1 = a[0].left - kab * 1.186 * ab + kac * 0.71 * ac;
-        commands.local.aileron2 = a[0].right + kac * 1.186 * ac - kab * 0.71 * ab;
-        s[0].aileron1 = a[1].left + kab * ab - kac * 0.68 * ac;
-        s[0].aileron2 = a[1].right - kac * 0.12 * ac - kab * 0.34 * ab;
-        s[1].aileron1 = a[2].left + kab * 0.12 * ab + kac * 0.34 * ac;
-        s[1].aileron2 = a[2].right - kac * ac + kab * 0.68 * ab;
-      } else {
-        commands.local.aileron1 = a[0].left - kab * 1.0 * ab + kac * 0.65 * ac;
-        commands.local.aileron2 = a[0].right - kab * 0.65 * ab + kac * 1.0 * ac;
-        s[0].aileron1 = a[1].left + kab * 0.864 * ab - kac * 0.62 * ac;
-        s[0].aileron2 = a[1].right - kab * 0.27 * ab - kac * 0.08 * ac;
-        s[1].aileron1 = a[2].left + kab * 0.08 * ab + kac * 0.27 * ac;
-        s[1].aileron2 = a[2].right + kab * 0.62 * ab - kac * 0.864 * ac;
-      }
-      break;
-    }
-    case 5: {
-      const float kab = configurationGain(0, 1.0f);
-      const float kac = configurationGain(1, 1.0f);
-      const float kbd = configurationGain(2, 0.9f);
-      const float kce = configurationGain(3, 0.9f);
-      commands.local.aileron1 = a[0].left - 0.88 * kab * ab + 0.66 * kac * ac - 0.42 * kbd * bd
-          + 0.26 * kce * ce;
-      commands.local.aileron2 = a[0].right - 0.66 * kab * ab + 0.88 * kac * ac - 0.27 * kbd * bd
-          + 0.38 * kce * ce;
-      s[0].aileron1 = a[1].left - 0.36 * kab * ab + 0.05 * kac * ac - 0.7 * kbd * bd - 0.01 * kce * ce;
-      s[0].aileron2 = a[1].right - 0.76 * kab * ab + 0.31 * kac * ac - 0.6 * kbd * bd + 0.08 * kce * ce;
-      s[1].aileron1 = a[2].left - 0.31 * kab * ab + 0.76 * kac * ac - 0.08 * kbd * bd + 0.6 * kce * ce;
-      s[1].aileron2 = a[2].right - 0.05 * kab * ab + 0.36 * kac * ac - 0.01 * kbd * bd + 0.7 * kce * ce;
-      s[2].aileron1 = a[3].left + 1.0 * kab * ab - 0.72 * kac * ac + 1.0 * kbd * bd - 0.38 * kce * ce;
-      s[2].aileron2 = a[3].right + 0.44 * kab * ab - 0.42 * kac * ac + 0.06 * kbd * bd - 0.23 * kce * ce;
-      s[3].aileron1 = a[4].left + 0.42 * kab * ab - kac * 0.44 * ac + 0.23 * kbd * bd - 0.06 * kce * ce;
-      s[3].aileron2 = a[4].right + 0.72 * kab * ab - 1.0 * kac * ac + 0.38 * kbd * bd - 1.0 * kce * ce;
-      break;
-    }
-    case 7: {
-      const float kab = configurationGain(0, 1.0f);
-      const float kac = configurationGain(1, 1.0f);
-      const float kbd = configurationGain(2, 0.9f);
-      const float kce = configurationGain(3, 0.9f);
-      const float kdf = configurationGain(4, 0.6f);
-      const float keg = configurationGain(5, 0.6f);
-      commands.local.aileron1 = a[0].left - 0.89 * kab * ab + 0.70 * kac * ac - 0.46 * kbd * bd
-          + 0.31 * kce * ce - 0.18 * kdf * df + 0.14 * keg * eg;
-      commands.local.aileron2 = a[0].right - 0.70 * kab * ab + 0.89 * kac * ac - 0.31 * kbd * bd
-          + 0.46 * kce * ce - 0.14 * kdf * df + 0.18 * keg * eg;
-      s[0].aileron1 = a[1].left - 0.50 * kab * ab + 0.2 * kac * ac - 0.65 * kbd * bd + 0.05 * kce * ce
-          - 0.41 * kdf * df + 0.01 * keg * eg;
-      s[0].aileron2 = a[1].right - 0.83 * kab * ab + 0.47 * kac * ac - 0.57 * kbd * bd + 0.17 * kce * ce
-          - 0.27 * kdf * df + 0.08 * keg * eg;
-      s[1].aileron1 = a[2].left - 0.47 * kab * ab + 0.83 * kac * ac - 0.17 * kbd * bd + 0.57 * kce * ce
-          - 0.08 * kdf * df + 0.27 * keg * eg;
-      s[1].aileron2 = a[2].right - 0.2 * kab * ab + 0.50 * kac * ac - 0.05 * kbd * bd + 0.65 * kce * ce
-          - 0.01 * kdf * df + 0.41 * keg * eg;
-      s[2].aileron1 = a[3].left + 0.31 * kab * ab - 0.32 * kac * ac + 0.06 * kbd * bd - 0.21 * kce * ce
-          - 0.27 * kdf * df - 0.12 * keg * eg;
-      s[2].aileron2 = a[3].right - 0.12 * kab * ab - 0.06 * kac * ac - 0.44 * kbd * bd - 0.07 * kce * ce
-          - 0.41 * kdf * df - 0.05 * keg * eg;
-      s[3].aileron1 = a[4].left + 0.06 * kab * ab + kac * 0.12 * ac + 0.07 * kbd * bd + 0.44 * kce * ce
-          + 0.05 * kdf * df + 0.41 * keg * eg;
-      s[3].aileron2 = a[4].right + 0.32 * kab * ab - 0.31 * kac * ac + 0.21 * kbd * bd - 0.06 * kce * ce
-          + 0.12 * kdf * df + 0.27 * keg * eg;
-      s[4].aileron1 = a[5].left + 1.0 * kab * ab - 0.77 * kac * ac + 1.0 * kbd * bd - 0.44 * kce * ce
-          + 1.0 * kdf * df - 0.24 * keg * eg;
-      s[4].aileron2 = a[5].right + 0.69 * kab * ab - 0.56 * kac * ac + 0.54 * kbd * bd - 0.33 * kce * ce
-          + 0.19 * kdf * df - 0.18 * keg * eg;
-      s[5].aileron1 = a[6].left + 0.56 * kab * ab - kac * 0.69 * ac + 0.33 * kbd * bd - 0.54 * kce * ce
-          + 0.18 * kdf * df - 0.19 * keg * eg;
-      s[5].aileron2 = a[6].right + 0.77 * kab * ab - 1.0 * kac * ac + 0.44 * kbd * bd - 1.0 * kce * ce
-          + 0.24 * kdf * df - 1.0 * keg * eg;
-      break;
-    }
+void mixCommonAilerons(const RollAllocation &roll) {
+  for (int i = 0; i < aircraftCount(); ++i) {
+    auto &target = i == 0 ? commands.local : commands.slaves[i - 1];
+    target.aileron1 = roll.aircraft[i].left;
+    target.aileron2 = roll.aircraft[i].right;
   }
-}
-
-void mixCommonAilerons(MixerStrategy strategy, const RollAllocation &roll) {
-  mixConfiguration(strategy, roll);
   auto &local = commands.local;
   const float brake = brakeEnabled ? ControlParameters::brake_aileron_offset : 0.0f;
   local.aileron1 += brake;
@@ -183,5 +96,5 @@ void mixMasterCommands() {
     roll = mixSegmentedRoll(segmentedRollControlOutput);
   else
     roll = mixEquivalentRoll(manual, strategy);
-  mixCommonAilerons(strategy, roll);
+  mixCommonAilerons(roll);
 }

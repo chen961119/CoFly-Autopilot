@@ -10,6 +10,7 @@ CoFly Autopilot（Collaborative Distributed Autopilot，分布式协同飞控系
 | [测试脚本提示词](three-board-bench-prompts.md) | 分阶段开发多端口采集、控制与链路分析、日志核对和报告 |
 | [Teensy 4.1 真板测试单](teensy41-rtos-bench-test.md) | 仪器、信号注入、追踪及电脑端回放扩展项目 |
 | [系统架构](architecture.md) | 实现边界、模块职责、主循环及修改入口 |
+| [线程、全局变量与日志](thread-dataflow.md) · [交互索引](thread-dataflow.html) | 按线程和变量查读写关系、整包与分散更新、外部来源、参数持久化和实飞 CSV 列 |
 | [控制架构](control-architecture.md) | 主从流程、目标与输出接口、模式、混控和融合 |
 | [分段滚转内环](segmented-roll.md) | 原机 PID 参数复用、两段到六片副翼的映射及无中心迎角闭环对照 |
 | [三机增量式反步滚转](roll-ibs.md) | 两级指令模型、角加速度反馈、舵效分配与柔性 SIL 对照 |

@@ -9,11 +9,14 @@ void pollParameterService();
 #if !COFLY_BUILD_HIL
 // Links 只提交最新有效选择，Parameters 负责校验、修改和延迟保存。
 void requestPitchControllerSync(int32_t value);
+void parameterSyncCommand(uint32_t id, const char *name, const char *flag, char *out, size_t capacity);
 // Flight Mode Manager 在映射待提交时保留新帧，Parameters 完成后再次通知。
 bool requestRadioTuning();
 void serviceRadioTuning(bool enabled);
 #endif
-// Telemetry drains best-effort diagnostics on idle USB only.
+// Telemetry drains best-effort diagnostics on idle USB only. The full task labels
+// and counters in the loop-rate report can exceed the parameter command limit.
+constexpr size_t UsbDiagnosticCapacity = 1024;
 bool takeDiagnosticOutput(char *text, size_t capacity, size_t &length);
 void discardDiagnosticOutput();
 bool queueUsbDiagnosticOutput(const char *text, size_t length);

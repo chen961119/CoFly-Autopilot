@@ -35,6 +35,10 @@ if strcmp(endpoint,'sil')
     script=fullfile(root,'host','sil','sil_boards.py');
     info.Arguments=sprintf('-B "%s" --ready-file "%s" --output "%s" --count %d',...
         script,ready,fullfile(folder,'sil.json'),n);
+    profiles=evalin('base','CL_RT_ParamDir');
+    if n==3 && ~isempty(profiles)
+        info.Arguments=[char(info.Arguments) sprintf(' --params "%s"',profiles)];
+    end
 else
     script=fullfile(root,'host','mock','mock_boards.py');
     mode='preset';

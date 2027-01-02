@@ -116,7 +116,7 @@ const FlightParameter *flightParameterTable(size_t &count) {
        "Symmetric roll offset (deg): positive dihedral, left +, right - (master only)",
        ParameterStorage::SD, ParameterEffect::Immediate},
       {"configurationControlScale", &configurationControlScale, 0.0, 2.0,
-       "Configuration", "Configuration output scale (0 off by default, 1 original; master only)",
+       "Configuration", "Equivalent roll PID only: configuration scale (0 off, 1 original; master only)",
        ParameterStorage::SD, ParameterEffect::Immediate},
       {"Kp_FLAP_RATE", &Kp_FLAP_RATE, 0, 0.2f / Units::toRadians(1.0f), "Configuration", "Relative rate P (s/rad); default 0.004 / Units::toRadians(1.0f)"},
       {"Ki_FLAP_RATE", &Ki_FLAP_RATE, 0, 0.2f / Units::toRadians(1.0f), "Configuration", "Relative rate I (1/rad); default 0.004 / Units::toRadians(1.0f)"},
@@ -324,6 +324,8 @@ const FlightParameter *flightParameterTable(size_t &count) {
        "Aileron model time constant (ms, 0 bypasses lag)"},
       {"ibs_roll_rate_limit_rad_s", &ibs_roll_rate_limit_rad_s, Units::toRadians(1.0f), Units::toRadians(5000.0f), "IBS",
        "Aileron rate limit (rad/s)"},
+      {"ibs_roll_segment_length_m", &ibs_roll_segment_length_m, 0.1, 10, "IBS",
+       "BA and AC center spacing (m, 3-aircraft master, default 1.5)"},
   };
   count = sizeof(parameters) / sizeof(parameters[0]);
   return parameters;

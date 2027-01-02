@@ -42,9 +42,13 @@ struct PitchResult {
 
 struct EquivalentRollResult {
   EquivalentRollControlOutput roll;
+  ConfigurationControlOutput configuration;
+};
+
+struct RollResult {
+  EquivalentRollResult equivalent;
   SegmentedRollControlOutput segmented;
   RollIbsControlOutput ibs;
-  ConfigurationControlOutput configuration;
 };
 
 namespace LinkSide {

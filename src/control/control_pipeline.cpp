@@ -39,7 +39,7 @@ void runRateLoops(const Inputs &in, bool modeChanged, Outputs &out) {
     controllers.pitchPid.updateRate(input.imu, out.pitch.pid);
   else
     controllers.pitchIndi.updateRate(input.imu, input.sampleUs, out.pitch.indi);
-  if (in.rollReady()) runRollRate(input.imu, modeChanged, out.roll);
+  if (in.rollReady()) runRollRate(input, out.roll);
   if (aircraftId() == 1) runYawController(input, modeChanged, out.yaw);
 }
 
@@ -54,7 +54,7 @@ void updateLocalFeedback(const Inputs &in, Outputs &out) {
   else
     controlControllers().rollDamping.update(in.sample.imu, out.damping);
   if (aircraftId() != 1 && in.sides)
-    EquivalentRollController::measureConfiguration(in.sample.imu, in.sample.peers, out.roll.configuration);
+    EquivalentRollController::measureConfiguration(in.sample.imu, in.sample.peers, out.roll.equivalent.configuration);
 }
 
 void stabilize(Inputs &in, Outputs &out) {
@@ -76,9 +76,9 @@ void stabilize(Inputs &in, Outputs &out) {
 void measureManualRoll(const Inputs &in, Outputs &out) {
   if (!in.rollReady()) return;
   const auto feedback = readRollFeedback(in.sample.imu, in.sample.peers);
-  EquivalentRollController::measureRoll(feedback, false, out.roll.roll);
+  EquivalentRollController::measureRoll(feedback, false, out.roll.equivalent.roll);
   if (!aircraftIsSingle())
-    EquivalentRollController::measureConfiguration(in.sample.imu, in.sample.peers, out.roll.configuration);
+    EquivalentRollController::measureConfiguration(in.sample.imu, in.sample.peers, out.roll.equivalent.configuration);
 }
 } // namespace
 

@@ -66,7 +66,7 @@ delta_e_cmd      = delta_e_hat + delta_delta_e
 
 通道 3 的 `pwm_servo3_min_us`、`pwm_channel3_trim`、`pwm_servo3_max_us` 默认分别为 1000、1500、2000 μs，安装方向默认为 +1，模式默认为 0。各机的实际标定由本机 SD 卡保存，切换机号不会替换已有标定。舵角以下偏为正。
 
-`indi_pitch_up_deg` 和 `indi_pitch_down_deg` 按度数填写，默认各为 20。分别量取从中立位置到上下端点的偏角，两项都填正数，可带小数。如果一侧的 PWM 端点与配平重合，该侧可用舵角为零。默认的俯仰控制器为 PID（`pitch_controller=0`），INDI（`pitch_controller=1`）使用这两项角行程。
+`indi_pitch_up_deg` 和 `indi_pitch_down_deg` 按度数填写，默认上偏 15°、下偏 20°。分别量取从中立位置到上下端点的偏角，两项都填正数，可带小数。如果一侧的 PWM 端点与配平重合，该侧可用舵角为零。默认的俯仰控制器为 PID（`pitch_controller=0`），INDI（`pitch_controller=1`）使用这两项角行程。
 
 令 `P0` 为配平脉宽，在模式 0 取 `pwm_channel3_trim`。令 `Pu` 和 `Pd` 分别为上打和下打的 PWM 端点，安装方向为 +1 时依次取通道最小值和最大值，为 −1 时依次取最大值和最小值。设 `U`、`D` 为两侧实测偏角转为弧度后的可用幅值。对已限制在 [−U, +D] 的舵角，分段换算如下。
 

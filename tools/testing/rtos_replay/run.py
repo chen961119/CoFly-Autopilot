@@ -75,19 +75,29 @@ subprocess.run([compiler, "-std=c++17", "-O2", "-ffast-math",
                 "-o", calibration], check=True)
 subprocess.run([calibration], check=True)
 
+sync = work / "parameter_sync.exe"
+subprocess.run([compiler, "-std=c++17", "-O2", "-ffast-math", "-I", here / "stubs/params",
+                "-I", here / "stubs", "-I", src, here / "parameter_sync.cpp",
+                src / "parameters/parameter_sync.cpp", src / "parameters/parameter_record.cpp",
+                src / "parameters/parameter_text.cpp", src / "storage/parameter_sd.cpp",
+                src / "config/aircraft_config.cpp", "-o", sync], check=True)
+subprocess.run([sync], check=True)
+
 telemetry = work / "telemetry.exe"
 subprocess.run([compiler, "-std=c++17", "-O2", "-I", here / "stubs", "-I", src,
+                '-DCOFLY_GIT_COMMIT="0123456789abcdef0123456789abcdef01234567"',
                 here / "telemetry.cpp", src / "telemetry/telemetry.cpp", *rx_sources,
                 src / "sensors/sensor_calibration.cpp",
                 src / "storage/parameter_storage.cpp", src / "storage/storage_files.cpp",
                 src / "telemetry/ground_station_service.cpp",
                 src / "parameters/parameter_record.cpp", src / "parameters/parameter_text.cpp",
                 src / "parameters/radio_tuning.cpp", src / "parameters/control_parameters.cpp",
+                src / "parameters/parameter_sync.cpp",
                 src / "config/aircraft_config.cpp", src / "system/flight_lock.cpp",
                 "-o", telemetry], check=True)
 check_telemetry(telemetry)
 
-files = [here / "replay.cpp", *rx_sources, src / "config/aircraft_config.cpp",
+files = [here / "replay.cpp", src / "parameters/parameter_sync.cpp", *rx_sources, src / "config/aircraft_config.cpp",
          src / "radio/radio_comm.cpp", root / "lib/SBUS/SBUS.cpp",
          src / "imu/filters.cpp", src / "parameters/control_parameters.cpp"]
 files.extend(sorted((src / "control").rglob("*.cpp")))

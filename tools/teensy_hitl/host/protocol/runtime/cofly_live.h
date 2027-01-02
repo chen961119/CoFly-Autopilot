@@ -7,7 +7,10 @@
 #include <sys/stat.h>
 enum { LIVE_TABLE=4096, LIVE_METADATA=LIVE_TABLE+MAX_NODES*PARAM_LIMIT,
        LIVE_SIZE=LIVE_METADATA+65536,
-       LIVE_SAMPLE=256, LIVE_STRIDE=256, LIVE_REQUEST=32 };
+       LIVE_SAMPLE=256, LIVE_STRIDE=256, LIVE_REQUEST=32,
+       /* SIL writes the staging area before its TUNED datagram (sync_store.py).
+        * The GCS sees the committed copy only, never a partially updated mask. */
+       SYNC_STAGE=2048, SYNC_VISIBLE=3072, SYNC_SIZE=1024, SYNC_ROW=80, SYNC_STRIDE=304 };
 static void close_live(Live *l) {
     if (l->view) {
         InterlockedExchange((volatile LONG *)l->view,0);
@@ -55,6 +58,8 @@ static int open_live(Bench *b,const mxArray *spec) {
     if (!mxIsUint8(descriptors) || mxGetNumberOfElements(descriptors)>65536) return 0;
     memcpy(l->view+LIVE_METADATA,mxGetData(descriptors),mxGetNumberOfElements(descriptors));
     write32(l->view+4,b->count);
+    if (b->count==3 && mxGetScalar(mxGetCell(spec,0)))
+        write32(l->view+SYNC_STAGE,b->session);
     return 1; /* Session ID remains zero until a committed sample. */
 }
 #endif
@@ -83,6 +88,7 @@ static void publish_sample(Bench *b) {
         if (fprintf(f,"\r\n")<0 || ferror(f) || (b->step%500==0 && fflush(f))) l->io_error=1;
     }
     if (v) {
+        if (!b->step) memcpy(v+SYNC_VISIBLE,v+SYNC_STAGE,SYNC_SIZE);
         write32(v+8,b->step);
         InterlockedIncrement((volatile LONG *)(v+12));
         InterlockedExchange((volatile LONG *)v,(LONG)b->session);
@@ -109,39 +115,69 @@ static unsigned usb_poll_node(Bench *b) {
     return node+1;
 }
 
+#ifndef COFLY_PROTOCOL_TEST
+static unsigned commit_record(Bench *b,unsigned node,const char *record) {
+    Live *l=&b->live;
+    uint8_t *v=l->view;
+    unsigned status=0;
+    mxArray *args[]={mxCreateDoubleScalar(node+1),mxCreateString(record),
+                     mxCreateDoubleScalar(b->step),mxCreateLogicalScalar(!!(b->profile_flags[node]&(1u<<25)))};
+    mxArray *outputs[2]={NULL,NULL};
+    mxArray *err=mexCallMATLABWithTrap(2,outputs,4,args,"coflyCommitParameter");
+    mxArray *result=outputs[0];
+    for (int k=0;k<4;k++) mxDestroyArray(args[k]);
+    if (err || !result || !mxIsUint8(result) || mxGetNumberOfElements(result)>PARAM_LIMIT) {
+        status=8; /* Board applied. Station must not claim a successful save. */
+        if (err) mxDestroyArray(err);
+    } else {
+        InterlockedIncrement((volatile LONG *)(v+12));
+        write32(v+LIVE_SAMPLE+node*LIVE_STRIDE,b->profile_flags[node]);
+        uint8_t *dst=v+LIVE_TABLE+node*PARAM_LIMIT;
+        memset(dst,0,PARAM_LIMIT);
+        memcpy(dst,mxGetData(result),mxGetNumberOfElements(result));
+        InterlockedIncrement((volatile LONG *)(v+12));
+        if (!outputs[1] || !mxIsLogicalScalarTrue(outputs[1])) {
+            int temporary=!(b->profile_flags[node]&(1u<<25)) ||
+                !strncmp(record,"sd_param_save_enabled:",sizeof("sd_param_save_enabled:")-1);
+            status=temporary ? 9 : 8;
+        }
+    }
+    if (status==8) write32(v+28,read32(v+28)|(1u<<node));
+    if (outputs[1]) mxDestroyArray(outputs[1]);
+    if (result) mxDestroyArray(result);
+    return status;
+}
+
+static unsigned commit_tune(Bench *b) {
+    Live *l=&b->live;
+    uint8_t *v=l->view;
+    const uint8_t *sync=v+SYNC_STAGE;
+    if (b->count!=3 || read32(sync)!=b->session || !read32(sync+SYNC_ROW+4))
+        return commit_record(b,l->node,l->record);
+    if (read32(sync+4)!=(uint32_t)b->step || read32(sync+8)!=l->node+1 || sync[79]) return 8;
+    /* A checkbox changes the sender's list, not its value. Mirror only the
+     * peers that accepted a new value, respecting each one's own save switch. */
+    unsigned status=!strncmp(l->record,"@sync",5) ?
+        ((b->profile_flags[l->node]&(1u<<25)) ? 0 : 9) : commit_record(b,l->node,l->record);
+    const unsigned peers=read32(sync+SYNC_ROW+l->node*SYNC_STRIDE+12);
+    for (unsigned i=0;i<b->count;i++) {
+        if (i==l->node || !(peers&(1u<<i))) continue;
+        if (commit_record(b,i,(const char *)(sync+16))==8) status=8;
+    }
+    if (read32(sync+12)) status=8;
+    InterlockedIncrement((volatile LONG *)(v+12));
+    memcpy(v+SYNC_VISIBLE,sync,SYNC_SIZE);
+    InterlockedIncrement((volatile LONG *)(v+12));
+    return status;
+}
+#endif
+
 static void acknowledge(Bench *b,unsigned status) {
     Live *l=&b->live;
     uint8_t *v=l->view;
     if (!v && !status) status=9; /* No linked file: session RAM only. */
 #ifndef COFLY_PROTOCOL_TEST
-    if (!status) {
-        mxArray *args[]={mxCreateDoubleScalar(l->node+1),mxCreateString(l->record),
-                         mxCreateDoubleScalar(b->step),mxCreateLogicalScalar(!!(b->profile_flags[l->node]&(1u<<25)))};
-        mxArray *outputs[2]={NULL,NULL};
-        mxArray *err=mexCallMATLABWithTrap(2,outputs,4,args,"coflyCommitParameter");
-        mxArray *result=outputs[0];
-        for (int k=0;k<4;k++) mxDestroyArray(args[k]);
-        if (err || !result || !mxIsUint8(result) || mxGetNumberOfElements(result)>PARAM_LIMIT) {
-            status=8; /* Board applied. Station must not claim a successful save. */
-            if (err) mxDestroyArray(err);
-
-        } else {
-            InterlockedIncrement((volatile LONG *)(v+12));
-            write32(v+LIVE_SAMPLE+l->node*LIVE_STRIDE,b->profile_flags[l->node]);
-            uint8_t *dst=v+LIVE_TABLE+l->node*PARAM_LIMIT;
-            memset(dst,0,PARAM_LIMIT);
-            memcpy(dst,mxGetData(result),mxGetNumberOfElements(result));
-            InterlockedIncrement((volatile LONG *)(v+12));
-            if (!outputs[1] || !mxIsLogicalScalarTrue(outputs[1])) {
-                int temporary=!(b->profile_flags[l->node]&(1u<<25)) ||
-                    !strncmp(l->record,"sd_param_save_enabled:",sizeof("sd_param_save_enabled:")-1);
-                status=temporary ? 9 : 8;
-            }
-        }
-        if (status==8) write32(v+28,read32(v+28)|(1u<<l->node));
-        if (outputs[1]) mxDestroyArray(outputs[1]);
-        if (result) mxDestroyArray(result);
-    }
+    if (!status) status=commit_tune(b);
 #endif
     if (l->usbNode) {
         l->usbAck=l->usbNode;

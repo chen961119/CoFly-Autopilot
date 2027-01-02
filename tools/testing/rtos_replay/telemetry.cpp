@@ -9,6 +9,7 @@
 #include "tasks/scheduler.h"
 #include "parameters/parameter_service.cpp"
 #include "telemetry/telemetry.h"
+#include "telemetry/ground_station_service.h"
 #include "logger/flight_service_sample.h"
 #include "logger/logger.h"
 #include "storage/flight_storage.h"
@@ -34,6 +35,7 @@ static unsigned saves, eeSaves;
 static double written;
 static int writtenPitch = -1;
 void notifyParameterTask() { paramReady = true; }
+void notifyLinks() {}
 void wakeStorage() { storageReadyEvent = true; }
 bool runStorageOperation(StorageOperation op, void *arg) {
   bool prior = onStorage;
@@ -43,6 +45,7 @@ bool runStorageOperation(StorageOperation op, void *arg) {
   return result;
 }
 namespace ParameterSD {
+void loadSync() {}
 int32_t saveEnabled = 0;
 void initialize(bool, const FlightParameter *, size_t, const double *, ValueValidator) {}
 bool load(double *, bool &, MigrationStats &) { return false; }
@@ -105,7 +108,8 @@ bool readTuningChannel(unsigned ch, float &input) {
   return haveTuning;
 }
 uint32_t sbusLostFrameCount() { return 0; }
-AuxiliarySampleTimes lastAuxiliarySampleTimes() { return {}; }
+static AuxiliarySampleTimes aux;
+AuxiliarySampleTimes lastAuxiliarySampleTimes() { return aux; }
 AuxiliarySensorPresence detectedAuxiliarySensors() { return {true, true}; }
 ImuPipelineStats imuPipelineStats() { return {}; }
 LinkReceiveTimes lastLinkReceiveTimes() { return {}; }
@@ -279,9 +283,9 @@ static void checkModeManager(std::vector<FlightParameter> &registry) {
       indices.radioTuning[i][j] = registry.size();
       snprintf(names[i][j], sizeof(names[i][j]), "map%u_%u", i, j);
       if (j == 0 || j == 3)
-        registry.emplace_back(names[i][j], j == 0 ? &b.key : &b.levels, 0, INT32_MAX, "RC tuning", "Map");
+        registry.emplace_back(names[i][j], j == 0 ? &b.key : &b.levels, 0, INT32_MAX, "RC tuning", "Map", ParameterStorage::SD, ParameterEffect::Immediate, true);
       else
-        registry.emplace_back(names[i][j], j == 1 ? &b.low : &b.high, -10, 10, "RC tuning", "Map");
+        registry.emplace_back(names[i][j], j == 1 ? &b.low : &b.high, -10, 10, "RC tuning", "Map", ParameterStorage::SD, ParameterEffect::Immediate, true);
     }
   }
   table = registry.data();
@@ -289,6 +293,12 @@ static void checkModeManager(std::vector<FlightParameter> &registry) {
   ParameterStore::initialize(table, count);
   storageReady = true;
   ParameterSD::saveEnabled = 1;
+  auto &sync = ParameterSync::local;
+  sync.begin(table,count);
+  sync.restore();
+  ParameterSync::Packet frame;
+  const auto mode = findParameterIndex(table,count,"flight_mode");
+  assert(sync.selected(mode) && !sync.next(frame));
   auto bind = [](const char *expected) {
     char line[] = "GCS RC_MAP 42 flight_mode 0 1 brake_enabled 0 1 OFF 0 0 OFF 0 0 0 0 0 0";
     char response[768]{};
@@ -306,12 +316,13 @@ static void checkModeManager(std::vector<FlightParameter> &registry) {
   setFlightLocked(true);
   failSD = tryUnlock = true;
   bind("SAVE_FAILED");
-  assert(!tryUnlock && !RadioTuning::bindings[0].key && !managerWakes);
+  assert(!tryUnlock && !RadioTuning::bindings[0].key && !managerWakes && !sync.next(frame));
   failSD = false;
   tryUnlock = true;
   bind("SAVED");
   assert(!tryUnlock && isFlightLocked() && managerWakes == 1);
   assert(flight_mode == 1 && brake_enabled == 0 && !requestRadioTuning());
+  assert(sync.next(frame) && frame.key==table[mode].syncKey && frame.bits==1 && !sync.next(frame));
   setFlightLocked(false);
   assert(!isFlightLocked());
   // Bindings remain usable after unlock. Both switches change in the same frame.
@@ -325,12 +336,14 @@ static void checkModeManager(std::vector<FlightParameter> &registry) {
   assert(requestRadioTuning() && !paramReady && flight_mode == 1 && brake_enabled == 0);
   serviceRadioTuning(true);
   assert(flight_mode == 0 && brake_enabled == 1 && !requestRadioTuning());
+  assert(sync.next(frame) && frame.key==table[mode].syncKey && frame.bits==0 && !sync.next(frame));
   assert(version() == before + 1 && managerWakes == 2);
   // Knob jitter within a switch position still releases the pending sticks.
   knobs[0] = -.99f;
   assert(requestRadioTuning());
   serviceRadioTuning(true);
   assert(!requestRadioTuning() && version() == before + 1 && managerWakes == 3);
+  assert(!sync.next(frame));
   knobs[0] = 1;
   assert(requestRadioTuning());
   knobs[0] = -1; // a newer sample overtakes the request
@@ -339,6 +352,8 @@ static void checkModeManager(std::vector<FlightParameter> &registry) {
   assert(saveParameterValue("Kp_pitch_angle", 4) && managerWakes == 4);
   assert(saveParameterValue("maxRoll", 42) && managerWakes == 5);
   assert(saveParameterValue("maxRoll", 42) && managerWakes == 5);
+  assert(!sync.next(frame) && sync.select(mode,false));
+  sync.begin(nullptr,0);
   setFlightLocked(true);
   assert(!criticalDepth);
   fprintf(stderr, "OK RC_MAP lock through SD success/failure, atomic tuning, Flight Mode Manager notifications\n");
@@ -397,6 +412,205 @@ static void checkPitchSync(std::vector<FlightParameter> &registry) {
   }
   assert(saves == before + 2 && !criticalDepth);
   fprintf(stderr, "OK pitch sync: unlocked PID/INDI, newest request, 500 Hz repeats and delayed SD snapshots\n");
+}
+
+static void checkSharedSettings(std::vector<FlightParameter> &registry) {
+  static float additional[32]{};
+  static char names[32][16];
+  for (int i=0;i<32;++i) {
+    snprintf(names[i],sizeof(names[i]),"sync_gain_%d",i);
+    registry.emplace_back(names[i], &additional[i],0,10,"Attitude","Gain");
+  }
+  table = registry.data();
+  count = registry.size();
+  ParameterStore::initialize(table, count);
+  using namespace ControlParameters;
+  using namespace ParameterSync;
+  const auto mode = findParameterIndex(table,count,"flight_mode");
+  const auto gain = findParameterIndex(table,count,"Kp_pitch_angle");
+  local.begin(table,count);
+  assert(local.eligible(mode) && local.eligible(gain) && !local.eligible(0));
+  auto command = [](const char *text, const char *expected) {
+    char line[120];
+    strcpy(line,text);
+    usbSession.reset();
+    usbSession.handleCommand(line);
+    assert(strstr(usbSession.txLine,expected));
+  };
+  command("GCS SYNC 700 aircraft_id 1","\tERROR\tSYNC_INVALID");
+  assert(!ParameterStore::dirty(ParameterStorage::SD));
+  command("GCS SYNC 701 flight_mode 1","\tSYNC\tallowed=");
+  assert(strstr(usbSession.txLine,"\tname=flight_mode\tvalue=0"));
+  assert(strstr(usbSession.txLine,"\tstorage=PENDING") && !strstr(usbSession.txLine,"peers="));
+  assert(local.selected(mode) && ParameterStore::dirty(ParameterStorage::SD));
+  pollParameterService();
+  assert(bus.pending && bus.tx.key == table[mode].syncKey && bus.tx.bits == 0);
+  bus.pending = false; // Simulate Links accepting the message.
+  command("PARAM SET 702 flight_mode 1","\tOK\tflight_mode\tint\t1");
+  pollParameterService();
+  assert(bus.pending && bus.tx.bits == 1);
+  bus.pending = false;
+  // A remote change updates the value once and does not transmit a response.
+  Packet received{table[mode].syncKey,0};
+  unsigned before = managerWakes;
+  const auto priorRevision = FlightParameter::revision.load();
+  assert(bus.accept(received));
+  pollParameterService();
+  assert(FlightParameter::revision.load() == priorRevision + 1);
+  assert(!bus.pending && flight_mode == 0 && managerWakes == before+1 && ParameterStore::dirty(ParameterStorage::SD));
+  const auto revision = ParameterStore::currentVersion(ParameterStorage::SD).revision;
+  assert(bus.accept(received));
+  pollParameterService();
+  assert(!bus.pending && managerWakes == before+1 && local.selected(mode));
+  assert(FlightParameter::revision.load() == priorRevision + 1);
+  assert(ParameterStore::currentVersion(ParameterStorage::SD).revision == revision);
+  command("GCS SYNC 703 flight_mode 0","\tSYNC\t");
+  assert(!local.selected(mode));
+  assert(saveParameterValue("flight_mode",1));
+  pollParameterService();
+  assert(!bus.pending);
+  assert(bus.accept(received));
+  pollParameterService();
+  assert(flight_mode == 0 && !local.selected(mode) && !bus.pending);
+  const auto pitch = findParameterIndex(table,count,"pitch_controller");
+  assert(bus.accept({table[pitch].syncKey,1}));
+  pollParameterService();
+  requestPitchControllerSync(0);
+  pollParameterService();
+  assert(pitch_controller == 1 && !local.selected(pitch) && !bus.pending);
+  // Same GCS command through the X6 length-prefixed transport.
+  uint8_t msg[64] = {2, X6::ParamSync, 0,0, 7,0,0,0};
+  size_t n = 8;
+  for (auto field : {"Kp_pitch_angle","1"}) {
+    msg[n++] = strlen(field);
+    memcpy(msg+n,field,strlen(field)); n += strlen(field);
+  }
+  msg[2] = n-8;
+  radioSession.reset();
+  radioSession.radioCommand(msg);
+  assert(local.selected(gain) && radioSession.txLength);
+  Packet tx;
+  assert(local.next(tx) && tx.key == table[gain].syncKey);
+  assert(saveParameterValue("Kp_pitch_angle",3.75));
+  assert(local.next(tx) && tx.bits == 0x40700000 && !local.next(tx));
+  assert(saveParameterValue("Kp_pitch_angle",3.75) && !local.next(tx)); // same, still SD pending
+  assert(!saveParameterValue("Kp_pitch_angle",99) && !local.next(tx));
+  // A CAN update overtakes a queued edit while Links is busy.
+  assert(saveParameterValue("Kp_pitch_angle",3.5));
+  assert(bus.accept({table[gain].syncKey,0x40800000}));
+  pollParameterService();
+  assert(Kp_pitch_angle==4 && !bus.pending && !local.next(tx));
+  setFlightLocked(true);
+  assert(saveParameterValue("Kp_pitch_angle",6.25) && local.next(tx));
+  failSD=true;
+  command("PARAM RESET_SD 808 CONFIRM","\tERROR\tSAVE_FAILED");
+  assert(Kp_pitch_angle==6.25f && !local.next(tx));
+  failSD=false;
+  command("PARAM RESET_SD 809 CONFIRM","\tRESET_SD\t");
+  assert(Kp_pitch_angle==table[gain].defaultValue);
+  assert(local.next(tx) && tx.key==table[gain].syncKey && !local.next(tx));
+  command("PARAM RESET_SD 810 CONFIRM","\tRESET_SD\t");
+  assert(!local.next(tx));
+  const auto key = indices.radioTuning[0][0];
+  command("PARAM SET 811 map0_0 1","\tERROR\tREAD_ONLY");
+  command("GCS SYNC 812 map0_0 1","\tSYNC\t");
+  assert(local.next(tx) && tx.key == table[key].syncKey && !local.next(tx));
+  const char target[] = "Kp_pitch_angle";
+  tx.bits = ParameterText::checksum(reinterpret_cast<const uint8_t *>(target),strlen(target)) & INT32_MAX;
+  auto beforeGain = Kp_pitch_angle;
+  setFlightLocked(false);
+  assert(bus.accept(tx));
+  pollParameterService();
+  assert(!RadioTuning::bindings[0].key && !bus.pending);
+  setFlightLocked(true);
+  assert(bus.accept(tx));
+  pollParameterService();
+  const auto status = RadioTuning::readStatus();
+  assert(status.slots[0].name == table[gain].name && Kp_pitch_angle == beforeGain);
+  assert(!bus.pending && !local.next(tx) && local.select(key,false));
+  fprintf(stderr,"OK RC_MAP sync: read-only, lock, re-resolve, no target write or echo\n");
+  fprintf(stderr,"OK event triggers: RC, changed RESET_SD only, same/rejected values, remote overtaking queued edit\n");
+  for (unsigned i=0;i<31;++i) assert(local.select(count-32+i,true));
+  command("GCS SYNC 704 sync_gain_31 1","\tERROR\tSYNC_FULL");
+  command("GCS SYNC 705 sync_gain_0 0","\tlimit=32\t");
+  command("GCS SYNC 706 sync_gain_31 1","\tSYNC\t");
+  assert(local.full() && local.selected(count-1) && !local.selected(count-32));
+  fprintf(stderr,"OK USB and X6 sync settings, remote flight_mode, duplicates and SD debounce\n");
+}
+
+// Switch between three independent copies of the tested parameter and checklist.
+// Each step exercises the real GCS handler, poll loop, CAN inbox and TX mailbox.
+static void checkThreeWaySync(const std::vector<FlightParameter> &registry) {
+  using namespace ParameterSync;
+  const size_t gain = findParameterIndex(table,count,"Kp_pitch_angle");
+  struct Node {
+    std::vector<FlightParameter> fields;
+    LocalList list;
+    float value;
+    unsigned sent = 0;
+  } nodes[3];
+  for (unsigned i=0; i<3; ++i) {
+    auto &n = nodes[i];
+    n.fields = registry;
+    n.value = 3.f + 2.f*i;
+    n.fields[gain].value = &n.value;
+    n.list.begin(n.fields.data(),count);
+    n.list.restore();
+  }
+  auto step = [&](unsigned i, const char *command, const Packet *input, Packet *output) {
+    auto &n = nodes[i];
+    table = n.fields.data();
+    local = n.list;
+    assert(!bus.pending);
+    if (input) assert(bus.accept(*input));
+    if (command) {
+      char line[96];
+      strcpy(line,command);
+      usbSession.reset();
+      usbSession.handleCommand(line);
+      assert(strstr(usbSession.txLine, !strncmp(command,"GCS",3) ? "\tSYNC\t" : "\tOK\t"));
+    }
+    pollParameterService();
+    assert(local.selected(gain));
+    n.list = local;
+    if (bus.pending) {
+      ++n.sent;
+      assert(output && bus.tx.key == table[gain].syncKey);
+      *output = bus.tx;
+      bus.pending = false;
+    } else assert(!output);
+  };
+  Packet first[3];
+  // All three checks occur before ANY of their messages is delivered.
+  for (unsigned i=0;i<3;++i) step(i,"GCS SYNC 901 Kp_pitch_angle 1",nullptr,&first[i]);
+  for (unsigned i=0;i<3;++i)
+    for (unsigned j=0;j<3;++j)
+      if (j!=i) step(j,nullptr,&first[i],nullptr);
+  for (auto &n:nodes) assert(n.sent==1);
+  // Last incoming write wins locally: C does not receive its own value of 7.
+  assert(nodes[0].value==7 && nodes[1].value==7 && nodes[2].value==5);
+  fprintf(stderr,"OK ABC checks, initial 3/5/7, delivery order A-B-C, after checks %.0f/%.0f/%.0f, no echoes\n",
+          nodes[0].value,nodes[1].value,nodes[2].value);
+  const char *writes[] = {"PARAM SET 902 Kp_pitch_angle 4", "PARAM SET 903 Kp_pitch_angle 6",
+                          "PARAM SET 904 Kp_pitch_angle 8"};
+  for (unsigned i=0;i<3;++i) {
+    Packet edit;
+    step(i,writes[i],nullptr,&edit);
+    step(i,writes[i],nullptr,nullptr); // same value while SD storage is still pending
+    for (unsigned j=0;j<3;++j) {
+      if (j==i) continue;
+      step(j,nullptr,&edit,nullptr);
+      step(j,nullptr,&edit,nullptr); // duplicate CAN packet
+    }
+    for (auto &n:nodes) assert(n.value==4.f+2.f*i);
+  }
+  for (unsigned tick=0;tick<1000;++tick)
+    for (unsigned i=0;i<3;++i) step(i,nullptr,nullptr,nullptr);
+  for (auto &n:nodes) assert(n.sent==2);
+  fprintf(stderr,"OK ABC simultaneous checks: 3 initial frames, 3 local edits, 0 echoes, "
+                 "0 duplicate sends, 1000 idle polls per board, final values 8/8/8\n");
+  table = registry.data();
+  local.begin(table,count);
 }
 
 static void checkUsbReconnect(float &gain) {
@@ -493,7 +707,7 @@ int main() {
   static float gains[120];
   static char names[120][16];
   std::vector<FlightParameter> registry;
-  registry.emplace_back("aircraft_id", &aircraftIdParameter, 0, 3, "Test", "ID");
+  registry.emplace_back("aircraft_id", &aircraftIdParameter, 0, 3, "Test", "ID",ParameterStorage::EEPROM);
   registry.emplace_back("trim", &pwm, 1000, 2000, "Test", "Trim");
   for (unsigned i = 0; i < 120; ++i) {
     snprintf(names[i], sizeof(names[i]), "value_%u", i);
@@ -527,9 +741,11 @@ int main() {
     if (t == 1) inject(Serial8, caps.substr(4) + request(X6::Read, 2));
     if (t == 40) inject(Serial, "PS 30\nSD KEEP 32\n");
     if (t == 750) inject(Serial8, request(X6::Ping, 3));
-    if (t == 1250) inject(Serial8, request(X6::Ping, 4, 1));
+    if (t == 1250) inject(Serial8, request(X6::Ping, 4, 3)); // slow + revision heartbeat
     if (t == 1550) inject(Serial, "GCS DATA 31\n");
     if (t == 2500) inject(Serial, "GCS TIMES 33\n");
+    if (t >= 3100 && t < 6500) aux.rotateMs = t; // Fresh timestamps alone must not increment.
+    if (t == 5100) aux.rotateZero = 12.5f;
     if (t == 6000) inject(Serial, "GCS PING 56 0\n");
     if (t == 14100) inject(Serial8, request(X6::Set, 5, 2));
     if (t == 14500) inject(Serial8, request(X6::Repeat, 77));
@@ -570,8 +786,12 @@ int main() {
   checkModeManager(registry);
   const std::string usb(Serial.tx.begin(), Serial.tx.end());
   assert(usb.find("@COFLY\t30\tCAPS") != std::string::npos);
+  assert(usb.find("\tgit_commit=" COFLY_GIT_COMMIT) != std::string::npos);
   assert(usb.find("@COFLY\t32\tSD_KEEP\n") != std::string::npos);
   assert(usb.find("@COFLY\t31\tDATA") != std::string::npos);
+  assert(usb.find("\tparam_rev=0\tcal_rev=0\n") != std::string::npos ||
+         usb.find("\tparam_rev=0\tcal_rev=0\tseq=") != std::string::npos);
+  assert(usb.find("\tparam_rev=1\tcal_rev=3") != std::string::npos);
 #if USE_GPS_M8N
   assert(usb.find("gps=M8N\tgps_module=CUAV_NEO_V2\n") != std::string::npos);
   assert(usb.find("@COFLY\t33\tTIMES") != std::string::npos && usb.find("gps_online=0") != std::string::npos);
@@ -581,5 +801,7 @@ int main() {
   while (end && Serial8.tx[end-1] != 0) --end;
   checkUsbReconnect(gains[10]);
   checkPitchSync(registry);
+  checkSharedSettings(registry);
+  checkThreeWaySync(registry);
   std::fwrite(Serial8.tx.data(), 1, end, stdout);
 }

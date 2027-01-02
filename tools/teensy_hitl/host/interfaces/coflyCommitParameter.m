@@ -60,8 +60,16 @@ function bytes=patch(bytes,record)
 body=char(bytes(1:end-15).');
 key=record(1:find(record=='=',1));
 expr=['(?m)^' key '[^\n]+$'];
-assert(numel(regexp(body,expr))==1,'Parameter missing from active profile')
-body=regexprep(body,expr,record);
+matches=regexp(body,expr);
+if isempty(matches) && ~isempty(regexp(key,'^RC[5-8]_TUNE_((KEY|LEVELS):int|(LOW|HIGH):float)=$','once'))
+    % Older profiles omit inactive RC bindings. Materialize only the received field.
+    count=numel(strfind(body,newline))-2;
+    body=regexprep(body,'(?m)^COUNT=[0-9]+$',sprintf('COUNT=%d',count+1));
+    body=[body record newline];
+else
+    assert(numel(matches)==1,'Parameter missing from active profile')
+    body=regexprep(body,expr,record);
+end
 crc=java.util.zip.CRC32();crc.update(typecast(uint8(body),'int8'));
 bytes=uint8([body sprintf('CRC32=%08x\n',crc.getValue())]).';
 assert(numel(bytes)<=16384,'Parameter file too large')

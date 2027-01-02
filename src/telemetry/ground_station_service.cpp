@@ -72,6 +72,49 @@ void calibrationReply(uint32_t id, const char *kind, char *response, size_t capa
 FLASHMEM __attribute__((noinline))
 #endif
 #if !COFLY_BUILD_HIL
+uint32_t groundCalibrationRevision() {
+  // USB and X6 share this single state in the telemetry task. Never compare
+  // sample timestamps, GPS coordinates or running frame counts for equality.
+  struct State {
+    uint32_t flags, baud;
+    float zero;
+    const char *sensor, *status, *error, *storage;
+    bool operator==(const State &other) const {
+      return flags == other.flags && baud == other.baud && zero == other.zero &&
+             !strcmp(sensor, other.sensor) && !strcmp(status, other.status) &&
+             !strcmp(error, other.error) && !strcmp(storage, other.storage);
+    }
+  };
+  static State previous{};
+  static uint32_t revision = 0;
+  const auto aux = lastAuxiliarySampleTimes();
+  const auto imu = imuPipelineStats();
+  const auto job = sensorCalibrationSnapshot();
+  const uint32_t now = millis();
+  // Match sensor_panel.py: absent, stale, or fresh. Read the clock after the samples.
+  auto freshness = [now](uint32_t stamp) -> uint32_t {
+    return !stamp ? 0u : now - stamp <= 250u ? 2u : 1u;
+  };
+  State current{
+    freshness(imu.gyroMs) | (freshness(imu.accelMs) << 2) |
+    (freshness(aux.airspeedRxMs) << 4) | (freshness(aux.pressureMs) << 6) |
+    (freshness(aux.rotateMs) << 8) | (uint32_t(aux.airspeedZeroed) << 10) |
+    (uint32_t(imuCalibrationValid()) << 11),
+    0, aux.rotateZero, job.sensor, job.status, job.error, job.storage
+  };
+#if USE_GPS_M8N
+  Gps::Diagnostics diag;
+  const auto gps = Gps::read(&diag);
+  current.baud = diag.baud;
+  current.flags |= (uint32_t(gps.online) << 12) | (uint32_t(gps.valid) << 13) |
+                   (uint32_t(diag.configured) << 14) | (uint32_t(diag.frames != 0) << 15) |
+                   (uint32_t(gps.raw.fixType) << 16) | (uint32_t(gps.raw.satellites) << 24);
+#endif
+  if (previous.status && !(current == previous)) ++revision;
+  previous = current;
+  return revision;
+}
+
 size_t x6GroundSample(bool config, bool requested, uint32_t id, char *dst, size_t size) {
   FlightServiceSample s;
   copyFlightServiceSample(s);
@@ -124,6 +167,11 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
   const char *code = "SYNTAX", *message = "Invalid GCS arguments";
 #if !COFLY_BUILD_HIL
   // [HIL OBS 2026-10-28 v1.0] HIL不链接参数保存/重启分支，不能通过共享formatter绕过只读边界。
+  if (!strcmp(tokens[1], "SYNC") && (count == 3 || count == 5)) {
+    parameterSyncCommand(id, count == 5 ? tokens[3] : nullptr, count == 5 ? tokens[4] : nullptr,
+                         response, capacity);
+    return;
+  }
   constexpr size_t mappingFields = 3 + 3 * RadioTuning::Count;
   // Require four level fields: a shorter frame would collide with three-channel v2.
   if (!strcmp(tokens[1], "RC_MAP") && count == mappingFields + RadioTuning::Count) {
@@ -178,13 +226,18 @@ void handleGroundStationCommand(char *line, char *response, size_t capacity) {
     const char *stream = "";
 #elif USE_GPS_M8N
     // 保留旧地面站使用的接收机系列。模块型号表示板级配置，在线状态由 TIMES 报告。
-    const char *stream = "\tstream=1\tgps=M8N\tgps_module=CUAV_NEO_V2";
+    const char *stream = "\tstream=1\trev_heartbeat=1\tgps=M8N\tgps_module=CUAV_NEO_V2";
 #else
-    const char *stream = "\tstream=1";
+    const char *stream = "\tstream=1\trev_heartbeat=1";
+#endif
+#if !COFLY_BUILD_HIL && COFLY_AIRCRAFT_COUNT == 3
+    const char *sync = aircraftConfigurationValid() ? "\tparam_sync=2" : "";
+#else
+    const char *sync = "";
 #endif
     snprintf(response, capacity,
-      "@COFLY\t%lu\tCAPS\tversion=1\timu=%s\timu_sampled=1\tairspeed=MS4525\trotate=MT6701\tradio=%s\tcalibration=SUPPORTED\tsensor_setting=STUB\tflight_modes=REMOVED\treboot=SUPPORTED\tradio_calibration=SUPPORTED\trc_map=3\tparam_reset_sd=1\tsd_files=USB_V1\tsd_block=4096%s\n",
-      static_cast<unsigned long>(id), Imu::name, radio, stream);
+      "@COFLY\t%lu\tCAPS\tversion=1\timu=%s\timu_sampled=1\tairspeed=MS4525\trotate=MT6701\tradio=%s\tcalibration=SUPPORTED\tsensor_setting=STUB\tflight_modes=REMOVED\treboot=SUPPORTED\tradio_calibration=SUPPORTED\trc_map=3\tparam_reset_sd=1\tsd_files=USB_V1\tsd_block=4096\tgit_commit=%s%s%s\n",
+      static_cast<unsigned long>(id), Imu::name, radio, COFLY_GIT_COMMIT, sync, stream);
     return;
   }
   if (!strcmp(tokens[1], "TIMES") && count == 3) {

@@ -59,7 +59,7 @@ def analyze_airspeed(root, session, flight_csv):
         ("TIMES", ["airspeed_ms","pressure_ms","airspeed_rx_ms","airspeed_zeroed"]),
         ("DATA", ["locked","mode","radio_valid","airspeed"]),
         ("AIRSPEED", ["rx","read_ok","status","reads","failed","airspeed"]),
-        ("DT", ["aux.air","air_read","air","stack_words.airSensor","stack_words.speed",
+        ("DT", ["aux.air","air_read","air","stack_words.AirspeedSensor","stack_words.AirspeedBasedControl",
                 "imu_missed","missed","fifo_reset","log_drops"])):
         events = frames(kind)
         if not events:

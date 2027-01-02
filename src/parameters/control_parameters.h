@@ -32,6 +32,7 @@ inline float effectivenessSpeedRatio(float speed, float reference) {
 extern float throttle_cruise; // 空速 PI 的基础油门，0～1。
 extern float Kp_airspeed, Ki_airspeed; // 油门/(m/s)、油门/(m/s*s)。
 extern float airspeed_lpf_hz; // 控制器反馈一阶低通截止频率；0 直通。
+extern float ibs_roll_segment_length_m; // 三机 BA、AC 共用的相邻机身中心距，m。
 extern float ibs_roll_increment_gain; // 三机 BA、AC 共用的角加速度增量系数。
 // 三机 IBS 分配在 A 机完成，三路共用副翼行程和动态参数。
 extern float ibs_roll_eff_a, ibs_roll_eff_b, ibs_roll_eff_c; // 同向副翼对的法向加速度舵效，(m/s²)/rad。
@@ -48,7 +49,7 @@ extern float Ki_pitch_angle;
 extern float B_loop_pitch;
 extern float Kp_Flap;
 extern float configurationAngle; // 主机对称上反角指令（度），正值左加右减，默认 0。
-extern float configurationControlScale; // 构型控制输出总系数，SD 参数，范围 0～2，默认 0。
+extern float configurationControlScale; // 等效滚转的构型输出系数，范围 0～2，默认 0。
 extern float indi_pitch_increment_gain; // 本机升降舵的增量修正系数。
 extern float indi_pitch_q_gain;
 extern float indi_pitch_effectiveness;

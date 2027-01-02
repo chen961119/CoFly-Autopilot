@@ -6,6 +6,8 @@
 #include "hil/hil_can_phase.h"
 #else
 #include "parameters/parameter_service.h"
+#include "parameters/parameter_sync.h"
+#include "tasks/scheduler.h"
 #endif
 #include "telemetry/diagnostic_frame.h"
 #include "tasks/shared_state.h"
@@ -228,6 +230,11 @@ bool beginInteraircraftLinks() {
   if (aircraftId() != 1) filters[0] = commandBase + aircraftId();
   for (int id = 2; id <= aircraftCount(); ++id)
     if (id != aircraftId()) filters[id - 1] = stateBase + id;
+#if !COFLY_BUILD_HIL && COFLY_AIRCRAFT_COUNT == 3
+  // Three-aircraft builds leave MB3..5 free. One exact RX filter per other board.
+  for (int id = 1; id <= 3; ++id)
+    if (id != aircraftId()) filters[id+2] = ParameterSync::canBase + id;
+#endif
   bus.active = CanFdDriver::begin(filters, aircraftId() == 1);
   return bus.active;
 }
@@ -252,6 +259,16 @@ uint8_t receive(LinkReception &rx, uint8_t work) {
     if (!filters[mb] || !(work & (mb ? LinkWork::ReceiveState : LinkWork::ReceiveCommand))) continue;
     Frame frame;
     if (!CanFdDriver::take(mb, frame)) continue;
+#if !COFLY_BUILD_HIL && COFLY_AIRCRAFT_COUNT == 3
+    if (mb >= 3) {
+      if (frame.id == filters[mb] && frame.length == sizeof(ParameterSync::Packet)) {
+        ParameterSync::Packet packet;
+        std::memcpy(&packet, frame.data, sizeof(packet));
+        if (ParameterSync::bus.accept(packet)) notifyParameterTask();
+      }
+      continue; // Parameter traffic must never refresh flight data timestamps.
+    }
+#endif
     bool accepted = false;
     if (frame.id == filters[mb]) {
       if (mb == 0) accepted = acceptCommand(rx, frame);
@@ -290,8 +307,7 @@ void send(const LinkTransmission &tx, uint8_t work) {
     return;
   }
 #endif
-  if (!tx.published) return;
-  for (unsigned slot = 0; slot < (master ? childCount : 1u); ++slot) {
+  for (unsigned slot = 0; tx.published && slot < (master ? childCount : 1u); ++slot) {
     if (bus.submitted[slot] == tx.generation) continue;
     Frame frame{};
     const bool valid = master ? AircraftCommandLink::setCommandLink(slot, tx.children[slot], frame)
@@ -317,6 +333,20 @@ void send(const LinkTransmission &tx, uint8_t work) {
       (aircraftIsLeft() ? bus.timestamps.right : bus.timestamps.left).localSendUs = sentUs;
     }
   }
+#if !COFLY_BUILD_HIL && COFLY_AIRCRAFT_COUNT == 3
+  // MB12 is separate from both flight traffic and the 1 Hz clock exchange.
+  auto &mail = ParameterSync::bus;
+  if (mail.pending && !bus.retry) {
+    Frame frame{};
+    frame.id = ParameterSync::canBase + aircraftId();
+    frame.length = sizeof(mail.tx);
+    std::memcpy(frame.data, &mail.tx, frame.length);
+    if (CanFdDriver::submit(5, frame)) {
+      mail.pending = false;
+      notifyParameterTask(); // Drain further edits without a periodic wake-up.
+    } else bus.retry = true;
+  }
+#endif
 }
 
 bool needsRetry() { return bus.retry; }

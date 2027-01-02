@@ -1,6 +1,7 @@
 #include "telemetry/telemetry.h"
 #include "telemetry/x6_wire.h"
 #include "parameters/radio_tuning.h"
+#include "parameters/parameter_registry.h"
 #include "config/aircraft_config.h"
 #include "system/flight_lock.h"
 #include "config/serial_config.h"
@@ -107,6 +108,7 @@ private:
   // Hold one whole frame through partial writes. Parameter replies remain
   // in their owner's storage and are released only at a frame boundary.
   char frame[1536]{};
+  static_assert(sizeof(frame) >= UsbDiagnosticCapacity, "USB diagnostics must fit in one frame");
   const char *tx = nullptr;
   size_t length = 0, offset = 0;
   ParameterChannel *borrowed = nullptr;
@@ -116,6 +118,7 @@ private:
   uint32_t sequence = 0, skipped = 0, stalls = 0, lastProgress = 0, slowUntil = 0;
   bool congested = false, stalled = false;
   bool readingList = false, lowBandwidth = false;
+  bool revisionHeartbeat = false; // X6 capability negotiated on the existing PING.
   uint32_t nextValue = 0;
 
   void receive(uint32_t now);
@@ -196,10 +199,11 @@ void Link::receive(uint32_t now) {
   if (!complete) return;
   const auto *p = reinterpret_cast<const uint8_t *>(input);
   if (!usb && p[1]==X6::Ping) {
-    if (used==9 && p[8]<=1) {
+    if (used==9 && p[8]<=3) {
       pingId = X6::u32(p+4);
       if (pingId) noteContact(now);
-      if (p[8]) throttle(now);
+      if (pingId) revisionHeartbeat = (p[8] & 2) != 0;
+      if (p[8] & 1) throttle(now);
     }
   } else if (!usb && p[1]==X6::Tuning && used==8) {
     tuning.requested = X6::u32(p+4);
@@ -229,6 +233,10 @@ void Link::selectRadio(uint32_t now, size_t reply) {
     w.byte(aircraftConfigurationValid() ? aircraftId() : 0);
     w.byte(isFlightLocked());
     w.put16(tuning.revision);
+    if (revisionHeartbeat) {
+      w.put32(FlightParameter::revision.load(std::memory_order_relaxed));
+      w.put32(groundCalibrationRevision());
+    }
     n = w.finish();
   } else if (reply && channel.listFrame!=ListFrame::None && !replyWait(now)) {
     if (channel.listFrame==ListFrame::Begin) {
@@ -304,7 +312,9 @@ void Link::selectFrame(uint32_t now) {
   if (!usb) return selectRadio(now,reply);
   const uint32_t configPeriod = congested ? 1000 : 500;
   if (heartbeat.due(now, 1000, skipped)) {
-    snprintf(frame, sizeof(frame), "@COFLY\t0\tHEARTBEAT\tms=%lu\n", (unsigned long)now);
+    snprintf(frame, sizeof(frame), "@COFLY\t0\tHEARTBEAT\tms=%lu\tparam_rev=%lu\tcal_rev=%lu\n",
+             (unsigned long)now, (unsigned long)FlightParameter::revision.load(std::memory_order_relaxed),
+             (unsigned long)groundCalibrationRevision());
   } else if (data.due(now, 200, skipped)) {
     formatGroundData(0, frame, sizeof(frame));
   } else if (pingId) {

@@ -15,7 +15,7 @@ READ, BEGIN, DEFINITION, BATCH, END, REPEAT, SET, ACK, STORAGE, RESPONSE = range
 LOG_ERROR = 20
 COMMANDS = {verb: 32 + i for i, verb in enumerate((
     "GCS CAPS", "GCS TIMES", "GCS CALIBRATE", "GCS CAL_STATUS", "GCS SENSOR_SET",
-    "GCS RC_MAP", "GCS RC_SAVE", "GCS REBOOT", "PARAM RESET_SD", "PARAM HELP"))}
+    "GCS RC_MAP", "GCS RC_SAVE", "GCS REBOOT", "PARAM RESET_SD", "PARAM HELP", "GCS SYNC"))}
 COMMANDS.update({"GCS DATA": DATA, "GCS CONFIG": CONFIG})
 CACHE = Path(os.getenv("LOCALAPPDATA", Path.home())) / "CoFly" / "parameter_cache" / "v2"
 HEADER = struct.Struct("<BBHI")

@@ -1,6 +1,7 @@
 #include "storage/parameter_sd.h"
 #include "tasks/storage_queue.h"
 #include "parameters/parameter_text.h"
+#include "parameters/parameter_sync.h"
 #include "config/aircraft_config.h"
 #include <SD.h>
 #include <string.h>
@@ -189,9 +190,82 @@ bool saveSnapshot(const double *values, bool preserveStoredFile) {
   return true;
 }
 
+#if !COFLY_BUILD_HIL && COFLY_AIRCRAFT_COUNT == 3
+// Local selections only. Never restore the old cross-board records or their values.
+// A file contains a tag, local save generation, zero to 32 stable keys, and CRC32.
+constexpr const char *listPaths[] = {"psync0.bin", "psync1.bin"};
+constexpr uint32_t listMagic = 0x314c5350; // PSL1
+struct LocalKeys {
+  uint32_t generation = 0;
+  uint32_t keys[ParameterSync::capacity]{};
+  size_t size = 0;
+  uint32_t signature() const {
+    return ParameterText::checksum(reinterpret_cast<const uint8_t *>(keys), size * sizeof(uint32_t));
+  }
+};
+uint32_t listGeneration = 0, savedSignature = 0;
+bool haveList = false;
+
+bool readList(unsigned slot, LocalKeys &list) {
+  File file = SD.open(listPaths[slot], FILE_READ);
+  if (!file) return false;
+  const size_t n = file.size();
+  const bool ok = n >= 12 && n <= 12 + sizeof(list.keys) && n % 4 == 0 && file.read(fileData,n) == n;
+  file.close();
+  if (!ok) return false;
+  uint32_t magic, crc;
+  memcpy(&magic, fileData, 4);
+  memcpy(&list.generation, fileData+4, 4);
+  memcpy(&crc, fileData+n-4, 4);
+  if (magic != listMagic || (list.generation & 1) != slot ||
+      crc != ParameterText::checksum(fileData, n-4)) return false;
+  list.size = (n-12)/4;
+  memcpy(list.keys, fileData+8, n-12);
+  return true;
+}
+
+bool saveList() {
+  if (!ParameterSync::local.ready()) return true;
+  LocalKeys list;
+  list.size = ParameterSync::local.snapshot(list.keys);
+  const uint32_t signature = list.signature();
+  if (haveList && signature == savedSignature) return true;
+  const uint32_t generation = listGeneration + 1;
+  const unsigned slot = generation & 1;
+  const size_t n = 8 + list.size * 4;
+  memcpy(fileData, &listMagic, 4);
+  memcpy(fileData+4, &generation, 4);
+  memcpy(fileData+8, list.keys, list.size*4);
+  const auto crc = ParameterText::checksum(fileData, n);
+  memcpy(fileData+n, &crc, 4);
+  if (!writeFileData(listPaths[slot], n+4) || !readList(slot, list) ||
+      list.generation != generation || list.signature() != signature) return false;
+  listGeneration = generation;
+  savedSignature = signature;
+  haveList = true;
+  return true;
+}
+#endif
 } // namespace
 
 namespace ParameterSD {
+#if !COFLY_BUILD_HIL && COFLY_AIRCRAFT_COUNT == 3
+void loadSync() {
+  LocalKeys a, b;
+  const bool first = storageReady && readList(0, a);
+  const bool second = storageReady && readList(1, b);
+  haveList = first || second;
+  if (!haveList) {
+    listGeneration = 0;
+    ParameterSync::local.restore();
+    return;
+  }
+  const auto &list = !first || (second && int32_t(b.generation - a.generation) > 0) ? b : a;
+  listGeneration = list.generation;
+  savedSignature = list.signature();
+  ParameterSync::local.restore(list.keys, list.size);
+}
+#endif
 int32_t saveEnabled = 1;
 
 void initialize(bool ready, const FlightParameter *parameters, size_t size,
@@ -221,6 +295,9 @@ bool save(const double *values, bool preserveStoredFile) {
   struct Request { const double *values; bool preserve; } request{values, preserveStoredFile};
   return runStorageOperation([](void *context) {
     auto &r = *static_cast<Request *>(context);
+#if !COFLY_BUILD_HIL && COFLY_AIRCRAFT_COUNT == 3
+    if (!r.preserve && storageReady && !saveList()) return false;
+#endif
     return saveSnapshot(r.values, r.preserve);
   }, &request);
 }

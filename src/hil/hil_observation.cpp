@@ -66,7 +66,7 @@ FLASHMEM void groundFrame(const Hil::Session *s,const char *verb,uint32_t id) {
       "@COFLY\t%lu\tCAPS\tversion=1\timu=HIL_STATE\timu_sampled=1\tairspeed=HIL_STATE"
       "\trotate=DISABLED\tradio=HIL_RECEIVER_US\tcalibration=DISABLED\tsensor_setting=DISABLED"
       "\tflight_modes=MANUAL,STABILIZE\treboot=DISABLED\tradio_calibration=DISABLED"
-      "\tparameter_config=SUPPORTED\toled=STATE_ONLY\tvirtual=1\tstream=1\thil_usb=1\n",request);
+      "\tparameter_config=SUPPORTED\toled=STATE_ONLY\tvirtual=1\tstream=1\thil_usb=1\tgit_commit=%s\n",request,COFLY_GIT_COMMIT);
   } else if(!strcmp(verb,"DATA")) {
     formatGroundData(id,reply,sizeof(reply));
   } else if(!strcmp(verb,"CONFIG")) {
@@ -141,9 +141,15 @@ FLASHMEM bool nextStreamFrame(const Hil::Session *s) {
   const uint32_t now=millis();
   const bool slow=uint32_t(now-slowSince)<5000;
   if(heartbeat.due(now,1000)) {
+    const bool current = validCommit(s);
+    static bool previous = current;
+    static uint32_t calRevision = 0;
+    if (current != previous) ++calRevision;
+    previous = current;
     snprintf(reply,sizeof(reply),
-      "@COFLY\t0\tHEARTBEAT\tms=%lu\thil_session=%lu\thil_tuning=%d\thil_valid=%d\n",
-      (unsigned long)now,(unsigned long)(s?s->sessionId():0),hilUsbTuningAvailable(),validCommit(s));
+      "@COFLY\t0\tHEARTBEAT\tms=%lu\thil_session=%lu\thil_tuning=%d\thil_valid=%d\tparam_rev=%lu\tcal_rev=%lu\n",
+      (unsigned long)now,(unsigned long)(s?s->sessionId():0),hilUsbTuningAvailable(),current,
+      (unsigned long)FlightParameter::revision.load(std::memory_order_relaxed),(unsigned long)calRevision);
   } else if(validCommit(s) && data.due(now,200)) {
     groundFrame(s,"DATA",0);
   } else if(quality.due(now,1000)) {

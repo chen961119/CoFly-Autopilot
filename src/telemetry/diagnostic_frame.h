@@ -23,7 +23,7 @@ public:
   }
 
 private:
-  char text[768];
+  char text[UsbDiagnosticCapacity];
   size_t length = 0;
   bool overflow = false;
 };

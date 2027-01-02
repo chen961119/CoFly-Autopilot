@@ -36,7 +36,7 @@ def sources():
         'imu': 'filters',
         'radio': 'radio_comm',
         'logger': 'flight_service_sample',
-        'parameters': 'control_parameters parameter_record parameter_text parameter_registry radio_tuning',
+        'parameters': 'control_parameters parameter_record parameter_text parameter_registry parameter_sync radio_tuning',
         'hil': ('hil_adapter hil_clock hil_control_lifecycle hil_firmware_backend hil_log_reply '
                 'hil_output hil_runtime hil_profile hil_protocol hil_can_phase '
                 'hil_session hil_virtual_params'),

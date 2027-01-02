@@ -3,11 +3,26 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const T=require('./trace.js');
 const bytes=fs.readFileSync(process.argv[2]);
+// Replace the first CREATE name while retaining the activation and following records.
+for(const [key,expected] of [['IMU','IMUSensor'],['IMUSensor','IMUSensor'],
+                            ['AirSensor','AirspeedSensor'],['AirspeedSensor','AirspeedSensor'],
+                            ['Control','ImuBasedControl'],['ImuBasedControl','ImuBasedControl'],
+                            ['Airspeed','AirspeedBasedControl'],['AirspeedBasedCon','AirspeedBasedControl']]){
+  const copy=Buffer.from(bytes);
+  copy.fill(0,520,536);
+  copy.write(key,520,16,'ascii');
+  const decoder=new T.Decoder();
+  decoder.add(copy);
+  const trace=decoder.finish();
+  assert.equal(trace.tasks.get(1).name,expected);
+  assert(Array.from(T.csv(trace)).some(row=>row.startsWith('1,'+expected+',')));
+}
 for(const block of [1,7,9,11,512,521,bytes.length]) {
   const d=new T.Decoder();
   for(let i=0;i<bytes.length;i+=block) d.add(bytes.subarray(i,i+block));
   d.finish();
-  assert.deepEqual(d.lanes.map(l=>l.name),['IMU','Radio']);
+  assert.deepEqual(d.lanes.map(l=>l.name),['IMUSensor','Radio']);
+  assert.equal(T.landmarks(d).marks[0].label,'首次 IMUSensor');
   assert.equal(d.time,140);
   assert.equal(d.drops,2);
   assert.deepEqual(d.gaps,[[96,120,2]]);

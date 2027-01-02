@@ -66,7 +66,7 @@ struct AirspeedSample {
   bool flat2s = false; // 仅供诊断，地面静置时也可能为真
 };
 
-// 实飞由 AirSensor 独占。HIL/SIL 每个会话从空状态开始，使用仿真时钟。
+// 实飞由 AirspeedSensor 独占。HIL/SIL 每个会话从空状态开始，使用仿真时钟。
 class AirspeedFilter {
 public:
   void update(const AirspeedReading &raw, uint32_t nowUs, float cutoffHz) {

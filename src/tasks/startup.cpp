@@ -61,7 +61,7 @@ void FlightTasks::initializeHardware() {
   initializeAuxiliarySensors();
 }
 
-// 空速计存在时，等 AirSensor 完成开机校零再初始化控制状态。
+// 空速计存在时，等 AirspeedSensor 完成开机校零再初始化控制状态。
 void FlightTasks::initializeFlight(ControlSample &mixedInput) {
   initializeInitialAttitude();
   resetControlPipeline();

@@ -1,14 +1,15 @@
 """CoFly Autopilot USB parameter editor and serial terminal. Run: python main.py"""
 import codecs
-from collections import deque
+from collections import Counter, deque
 import re
 from dataclasses import replace
 from pathlib import Path
 import queue
 import sys
+import zlib
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font, messagebox, ttk
 
 try:
     from serial.tools import list_ports
@@ -20,7 +21,50 @@ from protocol import ReplyFramer, parameter_from_fields, validate_edit, format_v
 from parameter_file import FILE_LIMIT, SUPPORTED_FILE_VERSIONS, CrcMismatchError, encode_sd_file, decode_sd_file
 
 MAX_PARAMETERS = 512
-PARAMETER_WIDTHS = (100, 222, 76, 108, 156, 86, 300)
+PARAMETER_WIDTHS = (100, 222, 52, 76, 108, 156, 86, 300)
+OVERVIEW_COLUMNS = ("name", "sync", "dtype", "value", "bounds", "storage", "group", "description")
+GROUP_COLUMNS = tuple(key for key in OVERVIEW_COLUMNS if key != "group")
+
+# Navigation is independent of the firmware categories used by RC_MAP and old SD profiles.
+DISPLAY_GROUPS = {
+    "Attitude": "PID控制", "Configuration": "PID控制",
+    "INDI": "增量式控制", "IBS": "增量式控制",
+    "Storage": "Aircraft", "IMU Calibration": "Sensor", "Sensors": "Sensor",
+    "RC tuning": "Radio",
+}
+PARAMETER_GROUPS = {
+    "airspeed_control_enabled": "Control",
+    "roll_pid_lpf_fc": "PID控制", "roll_pid_dot_lpf_fc": "PID控制",
+    "V_cruise": "PID控制",
+    "pitch_des_local_rate_lpf_fc": "增量式控制",
+    "airspeed_lpf_hz": "Sensor",
+}
+GROUP_ORDER = ("Control", "PID控制", "增量式控制", "Airspeed",
+               "Radio", "Actuator", "Aircraft", "Sensor", "Debug")
+
+
+def display_group(p):
+    return PARAMETER_GROUPS.get(p.name, DISPLAY_GROUPS.get(p.group, p.group))
+
+
+def sync_snapshot(parameters, fields):
+    # Use the original registry order even if the user sorts or filters the table.
+    names = list(parameters)
+    signature = zlib.crc32(b"".join(k.encode("ascii") + b"\0" for k in names))
+    if signature != fields["names"]:
+        raise ValueError("参数表已变化，请重新读取")
+
+    def expand(mask):
+        if len(mask) != (len(names) + 3)//4:
+            raise ValueError("同步列表长度无效")
+        return {name for i, name in enumerate(names) if int(mask[i//4], 16) & (1 << (i%4))}
+
+    allowed, checked = expand(fields["allowed"]), expand(fields["checked"])
+    if not checked <= allowed:
+        raise ValueError("同步列表包含不支持的参数")
+    if len(checked) > fields["limit"]:
+        raise ValueError("勾选数量超过本机上限")
+    return allowed, checked
 
 
 class ParameterConsole:
@@ -41,6 +85,13 @@ class ParameterConsole:
         self.request_id = 0
         self.pending = None
         self.parameters = {}
+        self.active_group = None
+        self._group_counts = None
+        self.sync_allowed = set()
+        self.sync_checked = set()
+        self.sync_limit = None
+        self.sync_due = 0
+        self.sync_status = tk.StringVar(value="")
         self.parameter_storage = None
         self.parameter_session = None
         self.parameter_file_version = None
@@ -119,26 +170,41 @@ class ParameterConsole:
         search.pack(fill="x", pady=(0, 12))
         ttk.Label(search, text="筛选").pack(side="left")
         ttk.Entry(search, textvariable=self.filter_text, width=30).pack(side="left", padx=8)
+        ttk.Label(search, textvariable=self.sync_status, style="Muted.TLabel").pack(side="left", padx=6)
         ttk.Label(search, text="双击当前值编辑    Enter 保存    Esc 取消", style="Muted.TLabel").pack(side="right")
         self.filter_text.trace_add("write", lambda *_: self._render_table())
         grid = ttk.Frame(parameter_area)
         grid.pack(fill="both", expand=True)
-        columns = ("group", "name", "dtype", "value", "bounds", "storage", "description")
-        self.tree = ttk.Treeview(grid, columns=columns, show="headings", selectmode="browse", height=10)
-        for column, label, width in zip(columns, ("分组", "参数名", "类型", "当前值", "允许范围", "存储", "说明"),
+        self.group_list = ttk.Treeview(grid, columns=("label", "count"), show="headings",
+                                       selectmode="browse", height=10)
+        self.group_list.heading("label", text="参数分组", anchor="w")
+        self.group_list.heading("count", text="项数")
+        self.group_list.column("label", stretch=False)
+        self.group_list.column("count", stretch=False, anchor="center")
+        self.group_list.grid(row=0, column=0, sticky="ns")
+        group_scroll = ttk.Scrollbar(grid, orient="vertical", command=self.group_list.yview)
+        group_scroll.grid(row=0, column=1, sticky="ns", padx=(0, 10))
+        self.group_list.configure(yscrollcommand=group_scroll.set)
+        self.group_list.bind("<<TreeviewSelect>>", self._select_group)
+        columns = ("group", "name", "sync", "dtype", "value", "bounds", "storage", "description")
+        self.tree = ttk.Treeview(grid, columns=columns, displaycolumns=OVERVIEW_COLUMNS,
+                                 show="headings", selectmode="browse", height=10)
+        for column, label, width in zip(columns, ("分组", "参数名", "同步", "类型", "当前值", "允许范围", "存储", "说明"),
                                         PARAMETER_WIDTHS):
-            anchor = "center" if column in ("dtype", "value", "bounds", "storage") else "w"
+            anchor = "center" if column in ("sync", "dtype", "value", "bounds", "storage") else "w"
             self.tree.heading(column, text=label, anchor=anchor, command=lambda c=column: self._sort_heading(c))
-            self.tree.column(column, anchor=anchor, width=width, minwidth=70, stretch=column == "description")
+            self.tree.column(column, anchor=anchor, width=width, minwidth=44 if column == "sync" else 70, stretch=column == "description")
         vertical = ttk.Scrollbar(grid, orient="vertical", command=lambda *args: self._scroll_table("y", *args))
         horizontal = ttk.Scrollbar(grid, orient="horizontal", command=lambda *args: self._scroll_table("x", *args))
         self.tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
-        self.tree.grid(row=0, column=0, sticky="nsew")
-        vertical.grid(row=0, column=1, sticky="ns")
-        horizontal.grid(row=1, column=0, sticky="ew")
+        self.tree.grid(row=0, column=2, sticky="nsew")
+        vertical.grid(row=0, column=3, sticky="ns")
+        horizontal.grid(row=1, column=2, sticky="ew")
         grid.rowconfigure(0, weight=1)
-        grid.columnconfigure(0, weight=1)
+        grid.columnconfigure(2, weight=1)
+        self._update_groups()
         self.tree.bind("<<TreeviewSelect>>", self._select_parameter)
+        self.tree.bind("<Button-1>", self._sync_click)
         self.tree.bind("<Double-1>", self._edit_cell)
         self.tree.bind("<Configure>", lambda _: self._cancel_edit())
         self.tree.bind("<MouseWheel>", lambda _: self._cancel_edit())
@@ -214,6 +280,7 @@ class ParameterConsole:
         self.parameter_storage = None
         self.parameter_session = None
         self.parameters.clear()
+        self._clear_sync()
         self._render_table()
         self.selected_name.set("未选择参数")
         self.new_value.set("")
@@ -260,6 +327,7 @@ class ParameterConsole:
         self.parameter_storage = None
         self.parameter_session = None
         self.parameters.clear()
+        self._clear_sync()
         self._render_table()
         self.selected_name.set("未选择参数")
         self.new_value.set("")
@@ -298,10 +366,93 @@ class ParameterConsole:
             self.edit_box = None
         self.editing_name = None
 
-    def _edit_cell(self, event):
-        if self.tree.identify_region(event.x, event.y) != "cell":
+    def _clear_sync(self):
+        self.sync_allowed.clear()
+        self.sync_checked.clear()
+        self.sync_limit = None
+        self.sync_due = 0
+        self.sync_status.set("")
+
+    def _sync_count(self):
+        used = len(self.sync_checked)
+        return f"{used}/{self.sync_limit} 项" if self.sync_limit is not None else f"{used} 项"
+
+    def _sync_mark(self, name):
+        if name not in self.sync_allowed:
+            return ""
+        return "☑" if name in self.sync_checked else "☐"
+
+    def _cell_column(self, event):
+        if self.tree.identify_region(event.x, event.y) == "cell":
+            return self.tree.column(self.tree.identify_column(event.x), "id")
+
+    def _sync_click(self, event):
+        if self._cell_column(event) != "sync":
             return
-        if self.tree.identify_column(event.x) == "#4":
+        name = self.tree.identify_row(event.y)
+        if (not self.connected or self.reconnecting or self.parameters_stale
+                or self.file_import is not None or getattr(self, "caps", {}).get("param_sync") != "2"):
+            return "break"
+        if name not in self.sync_allowed:
+            if self.sync_limit is not None and name in self.parameters:
+                self.status.set(f"{name} 由本机独立设置，不支持同步。")
+            return "break"
+        enable = name not in self.sync_checked
+        if enable and self.sync_limit is not None and len(self.sync_checked) >= self.sync_limit:
+            self.status.set(f"最多同步 {self.sync_limit} 项，请先取消一项再勾选。")
+            return "break"
+        if self.pending:
+            # Do not broadcast the old value if Enter was pressed just before the click.
+            if enable and self.pending["kind"] == "SET" and self.pending["name"] == name:
+                self.pending["check_after"] = True
+            else:
+                self.status.set("请等当前参数操作完成后再勾选。")
+            return "break"
+        if enable and self.editing_name == name:
+            try:
+                value = validate_edit(self.parameters[name], self.new_value.get().strip())
+            except ValueError as exc:
+                self.status.set(str(exc))
+                return "break"
+            if value != self.parameters[name].value:
+                self._start_request("SET", name, value, True)
+                return "break"
+        self._cancel_edit()
+        self.tree.selection_set(name)
+        self._request("SYNC", name, "1" if enable else "0")
+        return "break"
+
+    def _apply_sync(self, fields, manual):
+        allowed, checked = sync_snapshot(self.parameters, fields)
+        name = fields.get("name")
+        if name is not None:
+            if name not in checked:
+                raise ValueError("本机勾选回复与参数名不符")
+            # The board may have changed since the table was read.
+            p = self.parameters[name]
+            # An acknowledged snapshot can include SD fields edited only through RC_MAP.
+            value = validate_edit(replace(p, read_only=False), fields["value"])
+            self.parameters[name] = replace(p, value=value)
+            if self.tree.exists(name):
+                self.tree.set(name, "value", format_value(value, p.dtype))
+            if name in self.tree.selection() and not self.edit_box:
+                self.new_value.set(format_value(value, p.dtype))
+        self.sync_allowed, self.sync_checked = allowed, checked
+        for row in self.tree.get_children():
+            self.tree.set(row, "sync", self._sync_mark(row))
+        if self.sort_column in ("sync", "value"):
+            self._apply_sort()
+        self.sync_limit = fields["limit"]
+        storage = fields["storage"]
+        label = {"RAM_ONLY": "本机仅内存", "PENDING": "本机待写卡", "SAVED": "本机无待保存项"}[storage]
+        self.sync_status.set(f"本机勾选 {self._sync_count()} · 勾选即广播 · {label}")
+        self.sync_due = time.monotonic() + 2.2 if storage == "PENDING" else float("inf")
+        if manual:
+            self.status.set(f"本机已勾选 {name}，广播当前值 {fields['value']}。其他飞机的勾选不变。"
+                            if name else "已取消本机勾选，各机参数值保持不变。")
+
+    def _edit_cell(self, event):
+        if self._cell_column(event) == "value":
             self._begin_cell_edit(self.tree.identify_row(event.y))
             return "break"
 
@@ -329,7 +480,7 @@ class ParameterConsole:
         self.edit_box.selection_range(0, tk.END)
         self.edit_box.icursor(tk.END)
 
-    def _start_request(self, kind, name=None, value=None):
+    def _start_request(self, kind, name=None, value=None, check_after=False):
         if not self.connected or self.reconnecting or self.pending or (kind == "SET" and self.parameters_stale):
             return
         self.request_id = self.request_id % 0xFFFFFFFF + 1
@@ -341,7 +492,7 @@ class ParameterConsole:
         else:
             scope = "" if self.parameter_session is None else f" {self.parameter_session}"
             command = f"PARAM SET {request_id} {name} {format_value(value, self.parameters[name].dtype)}{scope}\n"
-        self.pending = {"id": request_id, "kind": kind, "name": name,
+        self.pending = {"id": request_id, "kind": kind, "name": name, "check_after": check_after,
                         "deadline": time.monotonic() + (10 if kind == "RESET_SD" else 8), "count": None}
         self.received_parameters = {}
         if kind == "READ":
@@ -420,15 +571,64 @@ class ParameterConsole:
             self.new_value.set("")
         self._update_controls()
 
+    def _size_group_columns(self):
+        regular = font.nametofont("TkDefaultFont", root=self.root)
+        heading = font.nametofont("TkHeadingFont", root=self.root)
+        longest = max((regular.measure(group) for group in self._group_counts), default=0)
+        self.group_list.column("label", width=max(heading.measure("参数分组") + 20, longest + 16))
+        self.group_list.column("count", width=max(heading.measure("项数") + 18, regular.measure(str(MAX_PARAMETERS)) + 12))
+
+    def _update_groups(self):
+        # Use the whole registry for navigation and sync masks, even during a search.
+        counts = Counter(display_group(p) for p in self.parameters.values())
+        if counts == self._group_counts:
+            return
+        self._group_counts = counts
+        groups = self.group_list
+        groups.delete(*groups.get_children())
+        current = groups.insert("", "end", iid="overview", values=("总览", len(self.parameters)))
+        if self.active_group not in counts:
+            self.active_group = None
+        order = [g for g in GROUP_ORDER if g in counts]
+        order.extend(g for g in counts if g not in GROUP_ORDER)
+        for group in order:
+            count = counts[group]
+            row = groups.insert("", "end", values=(group, count))
+            if group == self.active_group:
+                current = row
+        self._size_group_columns()
+        groups.selection_set(current)
+        groups.focus(current)
+        groups.see(current)
+
+    def _select_group(self, _=None):
+        selection = self.group_list.selection()
+        if not selection:
+            return
+        row = selection[0]
+        group = None if row == "overview" else self.group_list.set(row, "label")
+        if group == self.active_group:
+            return
+        self.active_group = group
+        # Changing groups starts a fresh search. Refreshing values keeps the search.
+        self.filter_text.set("")
+        self.tree.yview_moveto(0)
+        self.tree.xview_moveto(0)
+
     def _render_table(self):
         self._cancel_edit()
+        self._update_groups()
+        self.tree.configure(displaycolumns=OVERVIEW_COLUMNS if self.active_group is None else GROUP_COLUMNS)
         selection = self.tree.selection()
         self.tree.delete(*self.tree.get_children())
         text = self.filter_text.get().lower().strip()
         for name, p in self.parameters.items():
-            if text and text not in f"{p.group} {name} {p.description}".lower():
+            group = display_group(p)
+            if self.active_group is not None and group != self.active_group:
                 continue
-            self.tree.insert("", "end", iid=name, values=(p.group, name,
+            if text and text not in f"{group} {p.group} {name} {p.description}".lower():
+                continue
+            self.tree.insert("", "end", iid=name, values=(group, name, self._sync_mark(name),
                              p.dtype, format_value(p.value, p.dtype),
                              f"{format_value(p.minimum, p.dtype)} ～ {format_value(p.maximum, p.dtype)}", self._storage_label(p),
                              p.description))
@@ -450,7 +650,7 @@ class ParameterConsole:
         self._cancel_edit()
         self.sort_reverse = not self.sort_reverse if self.sort_column == column else False
         self.sort_column = column
-        labels = dict(zip(self.tree["columns"], ("分组", "参数名", "类型", "当前值", "允许范围", "存储", "说明")))
+        labels = dict(zip(self.tree["columns"], ("分组", "参数名", "同步", "类型", "当前值", "允许范围", "存储", "说明")))
         for key, label in labels.items():
             self.tree.heading(key, text=label + (" ▼" if self.sort_reverse else " ▲") if key == column else label)
         self._apply_sort()
@@ -458,11 +658,13 @@ class ParameterConsole:
     def _apply_sort(self):
         def key(name):
             p = self.parameters[name]
+            if self.sort_column == "sync":
+                return (name not in self.sync_checked, name not in self.sync_allowed)
             if self.sort_column == "value":
                 return p.value
             if self.sort_column == "bounds":
                 return (p.minimum, p.maximum)
-            text = getattr(p, self.sort_column).casefold()
+            text = (display_group(p) if self.sort_column == "group" else getattr(p, self.sort_column)).casefold()
             return tuple((0, int(part)) if part.isdigit() else (1, part)
                          for part in re.split(r"([0-9]+)", text))
         rows = self.tree.get_children()
@@ -492,7 +694,9 @@ class ParameterConsole:
         if not self.connected or self.pending or self.file_import is not None or self.parameter_file_version not in SUPPORTED_FILE_VERSIONS or getattr(self, "gcs_pending", None):
             self.status.set("请先连接飞控并读取完整参数")
             return
-        path = filedialog.askopenfilename(title="从电脑读取 SD 参数并应用到飞控",
+        title = ("导入 SD 参数 · 勾选项会同步到其他飞机" if getattr(self, "caps", {}).get("param_sync") == "2"
+                 else "从电脑读取 SD 参数并应用到飞控")
+        path = filedialog.askopenfilename(title=title,
                                          filetypes=[("CoFly 参数", "*.cfg"), ("所有文件", "*.*")])
         if not path:
             return
@@ -571,6 +775,8 @@ class ParameterConsole:
             if medium in ("SD", "EEPROM") and result in ("SAVED", "FAILED"):
                 message = (f"{medium} 参数已合并保存" if result == "SAVED" else
                            f"{medium} 参数保存失败，内存值保留；2 秒后重试，重启可能恢复旧值")
+                if medium == "SD" and self.sync_limit is not None:
+                    self.sync_due = 0
                 if not self.pending and self.file_import is None:
                     self.status.set(message)
             return
@@ -643,6 +849,7 @@ class ParameterConsole:
                             int(fields[0]) != self.pending["count"] or
                             len(self.received_parameters) != self.pending["count"]):
                         raise ValueError("参数响应不完整，请重新读取")
+                    self._clear_sync()
                     self.parameters = dict(self.received_parameters)
                     self.parameter_storage = self.pending["storage"]
                     self.parameter_session = self.pending.get(
@@ -677,6 +884,7 @@ class ParameterConsole:
                     raise ValueError("重启参数不能仅修改内存")
                 value = validate_edit(self.parameters[name], text)
                 self.parameters[name] = replace(self.parameters[name], value=value)
+                check_after = self.pending.get("check_after", False)
                 self._render_table()
                 self.new_value.set(f"{format_value(value, self.parameters[name].dtype)}")
                 if self.file_import is not None:
@@ -692,6 +900,8 @@ class ParameterConsole:
                 if self.parameter_storage in ("PC", "SIM_RAM"):
                     outcome = "已保存到电脑参数文件" if saved == "SAVED" else "仅本次仿真生效"
                 self._finish_request(f"{name} = {format_value(value, self.parameters[name].dtype)}，{outcome}" + ("；重启后生效" if self.parameters[name].effect == "REBOOT" else ""))
+                if check_after:
+                    self._request("SYNC", name, "1")
         except (ValueError, KeyError) as exc:
             self._finish_request(f"响应错误：{exc}")
 

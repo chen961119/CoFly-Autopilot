@@ -38,10 +38,10 @@ void publishControllerOutputs(const Outputs &out) {
   pitchIndiControlOutput = out.pitch.indi;
   yawRateControlOutput = out.yaw;
   rollDampingControlOutput = out.damping;
-  equivalentRollControlOutput = out.roll.roll;
+  equivalentRollControlOutput = out.roll.equivalent.roll;
   segmentedRollControlOutput = out.roll.segmented;
   rollIbsControlOutput = out.roll.ibs;
-  configurationControlOutput = out.roll.configuration;
+  configurationControlOutput = out.roll.equivalent.configuration;
 }
 
 Inputs latest, pendingImu;
@@ -50,7 +50,7 @@ bool haveInput, haveRadio, haveResult;
 uint32_t pendingWork;
 AirspeedSample pendingAirspeed;
 bool airspeedPending;
-// Airspeed 发布完整油门结果，Flight Mode Manager 在直通时跟随杆量。
+// AirspeedBasedControl 发布完整油门结果，Flight Mode Manager 在直通时跟随杆量。
 ThrottleControlOutput throttleSnapshot;
 
 bool automaticThrottleEnabled(const ControlIntent &intent) {

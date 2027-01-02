@@ -153,6 +153,10 @@ def decode_sd_file(data, parameters, *, allow_crc_mismatch=False):
     ref = "indi_pitch_eff_ref_mps"
     if ref in sd_names and ref not in values and "indi_pitch_effectiveness" in values:
         values[ref] = validate_edit(parameters[ref], "15")
+    # The earlier controller used a fixed 1.5 m spacing even with custom IBS calibration.
+    length = "ibs_roll_segment_length_m"
+    if length in sd_names and length not in values and "ibs_roll_increment_gain" in values:
+        values[length] = validate_edit(parameters[length], "1.5")
     if _IBS_MODEL_DEFAULTS.keys() <= sd_names and _IBS_MODEL_DEFAULTS.keys().isdisjoint(values):
         for name, text in _IBS_MODEL_DEFAULTS.items():
             values[name] = validate_edit(parameters[name], text)
@@ -162,7 +166,7 @@ def decode_sd_file(data, parameters, *, allow_crc_mismatch=False):
     ch5 = {name for name in mapping_names if name.startswith("RC5_")} | ({"flight_mode"} & sd_names)
     legacy_missing = mapping_names | ({"brake_enabled", "flight_mode"} & sd_names)
     level_names = {name for name in mapping_names if name.endswith("_LEVELS")}
-    if missing and (not mapping_names or missing not in (legacy_missing, ch5, ch5 | level_names, level_names)):
+    if missing - mapping_names and (not mapping_names or missing not in (legacy_missing, ch5, ch5 | level_names)):
         raise ValueError("文件与当前 SD 参数表不完整匹配；请读取当前飞控参数后重试")
     if legacy_integral == 0:
         for name in _LEGACY_INTEGRAL_GAINS:

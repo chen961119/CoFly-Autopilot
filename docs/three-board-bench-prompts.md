@@ -103,7 +103,7 @@
 ```text
 增加 trace-check。优先支持 tools/testing/rtos_trace/index.html 导出的激活 CSV，对照 tools/testing/rtos_trace/README.md、trace.js、check_trace.js，必要时复用已有 CFT1 解码器。无需改固件。列出操作员按 COFLY_RTOS_TRACE=1 构建普通版、记录、锁定打开 SD 文件会话停止、下载、恢复普通版的步骤。解析任务创建、结束、首次切入、等待、运行、总耗时、被切出片段与缺口。显示样本数、P50/P95/P99/最大值以及最差原始记录位置，剔除 complete=0 与缺口，另列其数量。
 
-按正常手动、增稳、三机负载、校零、参数写入分段。检查 IMU 约 2 ms、Logger 约 20 ms。启动时检测到空速计时，检查 AirSensor 约 5 ms、主机 Airspeed 约 20 ms。用可见的激活先后检查 Radio→FlightMgr 更新输入、IMU→Control→Mixer（手动和增稳）、AirSensor→Airspeed。Airspeed 不独立触发 Mixer。检查创建优先级和非周期任务阻塞，考虑通知合并、任务名截断、同优先级切换、启动等待和不同机型未创建的任务。没有事件关联 ID 时只给候选关联及歧义，不能把相邻事件当作因果证据。比较普通版与追踪版的 missed、imu_missed、log_drops、trace_drops，禁止用这份追踪反推精确 ISR 时长或真实 PWM 波形。
+按正常手动、增稳、三机负载、校零、参数写入分段。检查 IMUSensor 约 2 ms、Logger 约 20 ms。启动时检测到空速计时，检查 AirspeedSensor 约 5 ms、主机 AirspeedBasedControl 约 20 ms。用可见的激活先后检查 Radio→FlightMgr 更新输入、IMUSensor→ImuBasedControl→Mixer（手动和增稳）、AirspeedSensor→AirspeedBasedControl。AirspeedBasedControl 不独立触发 Mixer。检查创建优先级和非周期任务阻塞，考虑通知合并、任务名截断、同优先级切换、启动等待和不同机型未创建的任务。没有事件关联 ID 时只给候选关联及歧义，不能把相邻事件当作因果证据。比较普通版与追踪版的 missed、imu_missed、log_drops、trace_drops，禁止用这份追踪反推精确 ISR 时长或真实 PWM 波形。
 ```
 
 ## P8　长稳、汇总及回归对比 · T09

@@ -11,20 +11,18 @@ void EquivalentRollController::updateAttitude(const ControlSample &input, const 
                                                const RollFeedback &feedback, bool restartRoll,
                                                EquivalentRollResult &out) {
   const auto &intent = input.intent;
-  const bool segmented = intent.roll != RollController::EquivalentPid;
-  measureRoll(feedback, !segmented, out.roll);
-  if (!segmented) {
-    const float angle = out.roll.equivalentRollAngle;
-    float target = intent.targets.roll;
-    // 圆均值越过 ±π 时仍沿最短方向修正。
-    if (!aircraftIsSingle() && fabsf(target - angle) > PI)
-      target = angle + remainderf(target - angle, 2.0f * PI);
-    pid.updateAttitude(target, angle, input.imu.dt, restartRoll);
-  }
+  measureRoll(feedback, true, out.roll);
+  const float angle = out.roll.equivalentRollAngle;
+  float target = intent.targets.roll;
+  // 圆均值越过 ±π 时仍沿最短方向修正。
+  if (!aircraftIsSingle() && fabsf(target - angle) > PI)
+    target = angle + remainderf(target - angle, 2.0f * PI);
+  pid.updateAttitude(target, angle, input.imu.dt, restartRoll);
   if (aircraftIsSingle()) return;
 
   auto &configuration = out.configuration;
   measureConfiguration(input.imu, peers, configuration);
+  if (restartRoll) configurationActive = false;
   if (configurationControlScale == 0.0f) return;
   const float maxRate = Units::toRadians(240.0f);
   for (int i = 0; i < 6; ++i) {
@@ -67,23 +65,20 @@ void EquivalentRollController::measureRoll(const RollFeedback &feedback, bool eq
   out.equivalentRollRate = rate;
 }
 
-void EquivalentRollController::updateRate(const ImuFeedback &imu, bool restartConfiguration,
-                                           EquivalentRollResult &result) {
-  if (!result.segmented.selected && !result.ibs.selected) {
-    auto &roll = result.roll;
-    const auto rate = pid.updateRate(roll.equivalentRollRate, imu.dt);
-    roll.pidOutput = rate.pidOutput;
-    roll.filteredPidOutput = rate.filteredPidOutput;
-    roll.filteredPidOutputDerivative = rate.filteredPidOutputDerivative;
-    roll.rateTarget = rate.rateTarget;
-  }
+void EquivalentRollController::updateRate(const ImuFeedback &imu, EquivalentRollResult &result) {
+  auto &roll = result.roll;
+  const auto rate = pid.updateRate(roll.equivalentRollRate, imu.dt);
+  roll.pidOutput = rate.pidOutput;
+  roll.filteredPidOutput = rate.filteredPidOutput;
+  roll.filteredPidOutputDerivative = rate.filteredPidOutputDerivative;
+  roll.rateTarget = rate.rateTarget;
   if (aircraftIsSingle()) return;
-  // 切换滚转算法不影响独立构型环。关闭时使历史失效，重启首拍统一初始化。
+  // 构型倍率重新开启或切回等效滚转时，首拍清除积分历史。
   if (configurationControlScale == 0.0f) {
     configurationActive = false;
     return;
   }
-  const bool first = restartConfiguration || !configurationActive;
+  const bool first = !configurationActive;
   configurationActive = true;
   auto &out = result.configuration;
   for (int i = 0; i < 6; ++i) {

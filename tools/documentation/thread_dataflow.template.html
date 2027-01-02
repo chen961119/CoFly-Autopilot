@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CoFly · 线程与数据流</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#182d3b;font:14px/1.65 "Microsoft YaHei",sans-serif}
+main{max-width:1660px;padding:24px 3vw;margin:auto}
+header{background:#102e40;color:#f5fafb;padding:21px 3vw}header>div{max-width:1560px;margin:auto}
+h1{margin:3px 0;font-size:26px;letter-spacing:.04em}p{margin:6px 0}a{color:#066f71;text-underline-offset:3px}
+header a{float:right;color:#adede6}header span{color:#adede6;font:13px Consolas,monospace;letter-spacing:.1em}
+header p{color:#c5dce4}nav,.filters,aside{display:flex;gap:8px;flex-wrap:wrap;align-items:center}nav{margin:0 0 12px}
+button,select,input{font:inherit;border:1px solid #c8d6df;background:#fff;color:inherit;padding:7px 12px;border-radius:6px;cursor:pointer}
+input{flex:1;min-width:210px;cursor:text}button:hover,select:hover{background:#e0f4f2}button[aria-pressed=true]{border-color:#046c72;background:#046c72;color:white}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #edae49}
+#hint{max-width:1100px;margin:10px 0 15px;color:#3b5667}
+aside{justify-content:space-between;padding:9px 1px;color:#4b6570}aside button{background:transparent;border:none;text-decoration:underline}
+.tablebox{max-height:calc(100vh - 345px);min-height:340px;background:white;overflow:auto;border:1px solid #d6e1e6;border-radius:8px}
+table{border-collapse:separate;border-spacing:0;width:100%;min-width:1090px;text-align:left;line-height:1.55}
+th{background:#e4eef2;white-space:nowrap;color:#324e60;position:sticky;top:0;z-index:1;font-weight:600}
+th,td{padding:10px 12px;border-bottom:1px solid #e0e8ec;vertical-align:top}
+td{overflow-wrap:anywhere}tbody tr:nth-child(even){background:#f8fafb}tbody tr:hover{background:#edf8f6}
+small{display:block;font-size:12px;color:#597580;margin-bottom:3px}code{font:14px/1.55 Consolas,monospace;color:#123850}
+td:first-child{max-width:300px}td button{padding:2px 8px;margin:1px;text-align:left;font:14px Consolas,monospace}
+td a{font-size:12px}td.source{max-width:145px}td.scope{min-width:85px}td.note{min-width:250px;max-width:460px}
+td.actors{min-width:112px;max-width:198px}b{font-weight:600;color:#006860}.tag{display:inline-block;color:#14675c;background:#dcf3eb;padding:1px 7px;border-radius:4px}
+.none{color:#6b7980}.part{background:#fff1cf;color:#85540b}footer{color:#58707e;margin:15px 0}
+[hidden]{display:none!important}@media(max-width:800px){main{padding:14px}header a{float:none;display:block}.tablebox{max-height:68vh}h1{font-size:21px}td:first-child{min-width:150px}nav button{flex:1 1 40%}}
+@media print{.filters,nav,aside button,footer{display:none}.tablebox{max-height:none;overflow:visible;border:none}table{min-width:0;font-size:9px}td,th{padding:3px}tr{break-inside:avoid}code,td button{font-size:9px}td.note,td.actors{min-width:0}th{position:static}}
+</style>
+<header><div><a href="thread-dataflow.md">阅读说明与数据流图 ↗</a><span>COFLY / TEENSY 4.1 / A · B · C</span>
+<h1>线程与数据流</h1><p>实飞常驻应用任务　A 机 15 个 · B、C 各 13 个　｜　含空速计和旋转角传感器　｜　每板另有 4 个系统任务</p></div></header>
+<main>
+<nav aria-label="查询范围" id="tabs"></nav>
+<p id="hint"></p>
+<div class="filters">
+<input type="search" id="q" aria-label="搜索" placeholder="搜索变量、线程、CSV 列或说明，可用空格组合">
+<select id="actor" aria-label="按线程或来源筛选"></select><select id="side" aria-label="读写方向"></select>
+<select id="group" aria-label="分组"></select><select id="shape" aria-label="数据形态或保存介质"></select>
+<select id="logtype" aria-label="记录情况"></select>
+<button id="clear">清除筛选</button></div>
+<aside><div id="count" role="status"></div><button id="download">导出当前表格 CSV ↓</button></aside>
+<div class="tablebox" tabindex="0"><table><thead></thead><tbody></tbody></table></div>
+<footer>按当前源码静态梳理。分组行的读写任务为成员并集，具体方向见说明。来源链接相对于仓库目录，筛选与导出可离线使用。实飞 CSV 用 1 起始列号和 0 起始数组下标。</footer>
+</main>
+<script>
+const data=__DATA__;
+const names={tasks:'线程总表',variables:'变量读写',params:'注册参数',log:'飞行 CSV'};
+const titles={
+ tasks:['线程','优先级','栈深 / 字','创建条件','唤醒方式','主要输入','主要产出','源码'],
+ variables:['对象或成员','形态','写入','读取','飞行 CSV','含义与边界','分组','源码'],
+ params:['参数名','绑定变量','写入','读取','飞行 CSV','介质','分组','生效','CAN 同步','源码'],
+ log:['列号','CSV 列名','服务样本字段','上游任务或来源','取数路径','字段组','源码']};
+const tips={
+ tasks:'点击线程名可查看它直接读写的变量。Startup 一次性运行，HIL 是仿真会话任务。栈深单位为 32 位字。各 PID、INDI、IBS 均在任务内调用。',
+ variables:'可按写入者或读取者筛选。整包表示一次复制，分域表示按成员分别更新。快照表示进入服务样本但 CSV 没有同名字段。单击写入或读取栏中的线程名可反查。',
+ params:'Storage 启动时装载，Parameters 处理运行期修改。两者也经注册表读值。CAN 可选表示能够加入本机 32 项清单，勾选后广播键值。飞行 CSV 仅直接记录两个构型参数。',
+ log:'所有列均由 Logger 取样，Storage 写卡。此处列出更上游的计算和发布任务。前 206 列与仿真二进制载荷共用，另有两列 CAN 对时及 31 列 GPS。'};
+const $=s=>document.querySelector(s);
+const el=(tag,txt,cls)=>{let n=document.createElement(tag);if(txt!=null)n.textContent=txt;if(cls)n.className=cls;return n};
+const [q,actor,side,group,shape,logtype]=['#q','#actor','#side','#group','#shape','#logtype'].map($);
+let tab='tasks', rows=[];
+const split=s=>s.split('、');
+const groupIdx=()=>tab==='log'?5:tab==='tasks'?3:6;
+const shapeIdx=()=>tab==='variables'?1:5;
+const people=(r)=>tab==='log'?split(r[3]).concat('Logger','Storage'):split(r[2]).concat(split(r[3]));
+function options(box,items,first,selected=''){
+ box.replaceChildren(new Option(first,''),...Array.from(new Set(items),v=>new Option(v,v)));
+ box.value=Array.from(box.options).some(o=>o.value===selected)?selected:'';
+}
+function switchTo(key,who='',dir=''){
+ tab=Object.hasOwn(data,key)?key:'tasks';
+ const multi=tab==='variables'||tab==='params';
+ const all=data[tab];
+ q.value='';
+ for(const b of $('#tabs').children)b.setAttribute('aria-pressed',String(b.dataset.key===tab));
+ actor.hidden=tab==='tasks';side.hidden=!multi;shape.hidden=!multi;logtype.hidden=!multi;
+ options(actor,actor.hidden?[]:all.flatMap(people),'所有线程和来源',who);
+ options(side,['写入','读取'],'读或写',dir);
+ options(group,all.map(r=>r[groupIdx()]),tab==='tasks'?'全部创建条件':'所有分组');
+ options(shape,multi?all.map(r=>r[shapeIdx()]):[],tab==='variables'?'所有形态':'所有介质');
+ options(logtype,multi?all.map(r=>r[4]):[],'全部记录情况');
+ $('#hint').textContent=tips[tab];
+ const tr=el('tr');titles[tab].forEach(t=>tr.append(el('th',t)));$('thead').replaceChildren(tr);
+ if(location.hash!=='#'+tab)history.replaceState(null,'','#'+tab);
+ render();
+}
+function choose(who,dir){
+ if(tab==='tasks')switchTo('variables',who);
+ else{actor.value=who;side.value=dir;render()}
+}
+function render(){
+ const words=q.value.trim().toLowerCase().split(/\s+/);
+ rows=data[tab].filter(r=>{
+  if(group.value&&r[groupIdx()]!==group.value)return false;
+  if(shape.value&&r[shapeIdx()]!==shape.value)return false;
+  if(logtype.value&&r[4]!==logtype.value)return false;
+  if(actor.value&&!(side.value?split(r[side.value==='写入'?2:3]):people(r)).includes(actor.value))return false;
+  const haystack=r.join(' ').toLowerCase();
+  return words.every(w=>haystack.includes(w));
+ });
+ $('#count').textContent='显示 '+rows.length+' / '+data[tab].length+' 条'+(rows.length?'':'　没有匹配项，请放宽筛选条件');
+ const body=document.createDocumentFragment();
+ for(const r of rows){
+  const tr=el('tr');r.forEach((v,i)=>{
+   const td=el('td'),label=titles[tab][i];
+   if(label==='源码'){
+    const a=el('a',v.split('/').pop());a.href='../'+v;a.target='_blank';a.rel='noopener';a.title=v;td.className='source';td.append(a);
+   }else if(label==='线程'||label==='写入'||label==='读取'){
+    td.className='actors';
+    for(const name of split(v)){const b=el('button',name);b.onclick=()=>choose(name,label);td.append(b)}
+   }else if(label==='飞行 CSV'){
+    td.className='scope';td.append(el('span',v,v==='无'?'none':v==='全列'||v.startsWith('有')?'tag':'tag part'));
+   }else if(['对象或成员','参数名','绑定变量','CSV 列名','服务样本字段'].includes(label)){
+    td.append(el('code',v));
+   }else{td.textContent=v;if(label==='含义与边界')td.className='note'}
+   tr.append(td);
+  });body.append(tr);
+ }
+ $('tbody').replaceChildren(body);$('.tablebox').scrollTop=0;
+}
+for(const [k,label] of Object.entries(names)){
+ const b=el('button',label+'  '+data[k].length);b.dataset.key=k;
+ b.onclick=()=>switchTo(k,actor.value,side.value);$('#tabs').append(b)
+}
+for(const box of [q,actor,side,group,shape,logtype])box.oninput=render;
+$('#clear').onclick=()=>switchTo(tab);
+$('#download').onclick=()=>{
+ const csv=[titles[tab],...rows].map(r=>r.map(s=>'"'+s.replaceAll('"','""')+'"').join(',')).join('\r\n');
+ const url=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}));
+ const a=el('a');a.href=url;a.download='CoFly-'+tab+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+window.onhashchange=()=>switchTo(location.hash.slice(1));
+switchTo(location.hash.slice(1));
+</script>
+</html>

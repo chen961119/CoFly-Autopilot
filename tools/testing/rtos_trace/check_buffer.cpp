@@ -2,10 +2,21 @@
 #include "diagnostics/rtos_trace_buffer.h"
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 
 int main(int argc, char **argv) {
   assert(argc == 2);
+  // New kernel task names still occupy exactly two CFT1 payload records.
+  {
+    RtosTrace::Record slots[8];
+    RtosTrace::Buffer<8> names(slots);
+    names.push(0, CF_CREATE, 1, 8, "ImuBasedControl");
+    names.push(0, CF_CREATE, 2, 7, "AirspeedBasedControl");
+    assert(names.size() == 6);
+    assert(!std::memcmp(&slots[1], "ImuBasedControl", 16));
+    assert(!std::memcmp(&slots[4], "AirspeedBasedCon", 16));
+  }
   FILE *out = fopen(argv[1], "wb");
   assert(out);
   const uint32_t header[128] = {0x31544643, 600000000};
@@ -30,7 +41,7 @@ int main(int argc, char **argv) {
   log(12, CF_RUNNABLE);
   drain();
   // Three-slot CREATE straddles the end of the ring.
-  log(13, CF_CREATE, 2, "IMU");
+  log(13, CF_CREATE, 2, "IMUSensor");
   log(14, CF_READY, 2);
   log(16, CF_IN, 2);
   log(44, CF_BLOCKED, 2);

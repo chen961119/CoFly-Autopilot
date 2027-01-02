@@ -204,7 +204,8 @@ bool submit(unsigned channel, const Frame &frame) {
   const unsigned index = rxCount + channel;
   volatile uint32_t *mb = mailbox(index);
   if (FLEXCAN_get_code(mb[0]) != FLEXCAN_MB_CODE_TX_INACTIVE) return false;
-  const unsigned dlc = frame.length == 24 ? 12 : 13; // 状态 24/32 B，指令 32 B。
+  // Only the dedicated three-aircraft parameter mailbox uses an 8-byte BRS frame.
+  const unsigned dlc = (channel == 5 && frame.length == 8) ? 8 : frame.length == 24 ? 12 : 13;
   if (frame.length != lengths[dlc]) return false;
   FLEXCANb_IFLAG1(CAN3) = 1u << index;
   startTx(mb, frame.id, frame.data, dlc, fdBrs);

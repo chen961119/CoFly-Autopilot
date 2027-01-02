@@ -1,0 +1,5908 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CoFly · 线程与数据流</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#182d3b;font:14px/1.65 "Microsoft YaHei",sans-serif}
+main{max-width:1660px;padding:24px 3vw;margin:auto}
+header{background:#102e40;color:#f5fafb;padding:21px 3vw}header>div{max-width:1560px;margin:auto}
+h1{margin:3px 0;font-size:26px;letter-spacing:.04em}p{margin:6px 0}a{color:#066f71;text-underline-offset:3px}
+header a{float:right;color:#adede6}header span{color:#adede6;font:13px Consolas,monospace;letter-spacing:.1em}
+header p{color:#c5dce4}nav,.filters,aside{display:flex;gap:8px;flex-wrap:wrap;align-items:center}nav{margin:0 0 12px}
+button,select,input{font:inherit;border:1px solid #c8d6df;background:#fff;color:inherit;padding:7px 12px;border-radius:6px;cursor:pointer}
+input{flex:1;min-width:210px;cursor:text}button:hover,select:hover{background:#e0f4f2}button[aria-pressed=true]{border-color:#046c72;background:#046c72;color:white}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #edae49}
+#hint{max-width:1100px;margin:10px 0 15px;color:#3b5667}
+aside{justify-content:space-between;padding:9px 1px;color:#4b6570}aside button{background:transparent;border:none;text-decoration:underline}
+.tablebox{max-height:calc(100vh - 345px);min-height:340px;background:white;overflow:auto;border:1px solid #d6e1e6;border-radius:8px}
+table{border-collapse:separate;border-spacing:0;width:100%;min-width:1090px;text-align:left;line-height:1.55}
+th{background:#e4eef2;white-space:nowrap;color:#324e60;position:sticky;top:0;z-index:1;font-weight:600}
+th,td{padding:10px 12px;border-bottom:1px solid #e0e8ec;vertical-align:top}
+td{overflow-wrap:anywhere}tbody tr:nth-child(even){background:#f8fafb}tbody tr:hover{background:#edf8f6}
+small{display:block;font-size:12px;color:#597580;margin-bottom:3px}code{font:14px/1.55 Consolas,monospace;color:#123850}
+td:first-child{max-width:300px}td button{padding:2px 8px;margin:1px;text-align:left;font:14px Consolas,monospace}
+td a{font-size:12px}td.source{max-width:145px}td.scope{min-width:85px}td.note{min-width:250px;max-width:460px}
+td.actors{min-width:112px;max-width:198px}b{font-weight:600;color:#006860}.tag{display:inline-block;color:#14675c;background:#dcf3eb;padding:1px 7px;border-radius:4px}
+.none{color:#6b7980}.part{background:#fff1cf;color:#85540b}footer{color:#58707e;margin:15px 0}
+[hidden]{display:none!important}@media(max-width:800px){main{padding:14px}header a{float:none;display:block}.tablebox{max-height:68vh}h1{font-size:21px}td:first-child{min-width:150px}nav button{flex:1 1 40%}}
+@media print{.filters,nav,aside button,footer{display:none}.tablebox{max-height:none;overflow:visible;border:none}table{min-width:0;font-size:9px}td,th{padding:3px}tr{break-inside:avoid}code,td button{font-size:9px}td.note,td.actors{min-width:0}th{position:static}}
+</style>
+<header><div><a href="thread-dataflow.md">阅读说明与数据流图 ↗</a><span>COFLY / TEENSY 4.1 / A · B · C</span>
+<h1>线程与数据流</h1><p>实飞常驻应用任务　A 机 15 个 · B、C 各 13 个　｜　含空速计和旋转角传感器　｜　每板另有 4 个系统任务</p></div></header>
+<main>
+<nav aria-label="查询范围" id="tabs"></nav>
+<p id="hint"></p>
+<div class="filters">
+<input type="search" id="q" aria-label="搜索" placeholder="搜索变量、线程、CSV 列或说明，可用空格组合">
+<select id="actor" aria-label="按线程或来源筛选"></select><select id="side" aria-label="读写方向"></select>
+<select id="group" aria-label="分组"></select><select id="shape" aria-label="数据形态或保存介质"></select>
+<select id="logtype" aria-label="记录情况"></select>
+<button id="clear">清除筛选</button></div>
+<aside><div id="count" role="status"></div><button id="download">导出当前表格 CSV ↓</button></aside>
+<div class="tablebox" tabindex="0"><table><thead></thead><tbody></tbody></table></div>
+<footer>按当前源码静态梳理。分组行的读写任务为成员并集，具体方向见说明。来源链接相对于仓库目录，筛选与导出可离线使用。实飞 CSV 用 1 起始列号和 0 起始数组下标。</footer>
+</main>
+<script>
+const data={
+"tasks": [
+[
+"Startup",
+"9",
+"3072",
+"每板一次",
+"setup 启动调度器",
+"固件默认值、硬件探测、Storage 启动回执",
+"队列和任务、传感器初始化、初始姿态和安全 PWM",
+"src/tasks/freertos.cpp"
+],
+[
+"IMUSensor",
+"8",
+"2048",
+"各机",
+"2 ms，FIFO 有陀螺样本才发布控制",
+"BMI088、校准、意图、同伴状态、空速",
+"姿态和惯导数组、pendingImu、B/C 上行状态",
+"src/tasks/freertos.cpp"
+],
+[
+"Links",
+"8",
+"1536",
+"各机",
+"CAN 通知、本机发布或待重发时 1 ms 等待",
+"CAN 邮箱、publishedTransmission、参数发送槽",
+"publishedReception、同伴状态、子机命令或本机状态帧、参数收件箱",
+"src/tasks/freertos.cpp"
+],
+[
+"ImuBasedControl",
+"8",
+"2048",
+"各机",
+"IMUSensor 通知，手动或增稳",
+"pendingImu、控制参数、控制器历史",
+"completed，成功才通知 Mixer",
+"src/tasks/freertos.cpp"
+],
+[
+"Mixer",
+"8",
+"2048",
+"各机",
+"新结果或独立锁定请求",
+"completed、throttleSnapshot、锁定和 PWM 参数",
+"mixedInput、各轴输出、目标与命令、PWM、A 下行、飞行时钟",
+"src/tasks/freertos.cpp"
+],
+[
+"AirspeedBasedControl",
+"7",
+"768",
+"各机，缺空速计仍创建",
+"空速发布通知，标称 50 Hz",
+"pendingAirspeed、目标油门、自动标志和版本",
+"throttleSnapshot，过期版本丢弃",
+"src/tasks/freertos.cpp"
+],
+[
+"Radio",
+"4",
+"1024",
+"实飞仅 A",
+"SBUS 到达或超时",
+"DMA 字节、RC 标定值",
+"controlRadio、原始和归一化通道、新帧标记",
+"src/tasks/freertos.cpp"
+],
+[
+"FlightMgr",
+"4",
+"1024",
+"实飞仅 A",
+"Radio 或 Parameters 通知",
+"锁存通道、模式参数、调参状态",
+"latest 内的 intent 和版本，必要时先请求调参",
+"src/tasks/freertos.cpp"
+],
+[
+"AirspeedSensor",
+"3",
+"1024",
+"探测到 MS4525",
+"开机校零，5 ms 采集，20 ms 发布",
+"差压、零偏、滤波频率",
+"published 空速部分、pendingAirspeed、读数计数",
+"src/tasks/freertos.cpp"
+],
+[
+"Rotate",
+"3",
+"768",
+"探测到 MT6701",
+"2 ms，失败后限制重试",
+"Wire1 的角度读数、校准任务",
+"published 角度部分、待保存零位",
+"src/tasks/freertos.cpp"
+],
+[
+"GPS",
+"3",
+"768",
+"USE_GPS_M8N 开启",
+"串口通知或接收状态机期限",
+"UART DMA、UBX 报文",
+"Gps::published、publishedStats",
+"src/tasks/freertos.cpp"
+],
+[
+"Logger",
+"3",
+"1024",
+"实飞各机",
+"20 ms",
+"mixedInput、输出全局量、各传感器与 CAN",
+"latestSample、日志队列、丢样计数",
+"src/tasks/freertos.cpp"
+],
+[
+"Parameters",
+"2",
+"3072",
+"实飞各机",
+"通知驱动",
+"USB/X6 请求、遥控调参、校准、CAN、保存结果",
+"运行参数、GCS 回包、同步值、保存请求",
+"src/tasks/freertos.cpp"
+],
+[
+"Telemetry",
+"2",
+"2048",
+"实飞各机",
+"USB/X6 数据、待发回包、周期期限",
+"字节流、参数和文件回包、采样副本",
+"通信会话、命令投递、USB/X6 发送；调试开启时 100 ms 检查",
+"src/tasks/freertos.cpp"
+],
+[
+"HMI",
+"2",
+"1536",
+"实飞各机",
+"2 ms 服务，按需刷新",
+"按键、设备和链路状态、mixedInput.intent.mode",
+"菜单、OLED、指示灯、锁定或校准请求",
+"src/tasks/freertos.cpp"
+],
+[
+"Storage",
+"1",
+"4096",
+"各机",
+"信号量、写卡期限或显式操作",
+"日志队列、参数快照、文件和启动请求",
+"SD、EEPROM、日志与文件状态、操作完成通知",
+"src/tasks/freertos.cpp"
+],
+[
+"Tmr Svc",
+"9",
+"384",
+"每板内核",
+"定时器到期或命令",
+"定时器队列",
+"执行定时器回调，含 1 ms MillisTimer 服务",
+"lib/freertos-teensy/src/timers.c"
+],
+[
+"EVENT",
+"8",
+"256",
+"每板 Teensy 移植层",
+"任务通知",
+"EventResponder 待办",
+"执行 EventResponder 回调",
+"lib/freertos-teensy/src/portable/event_responder_support.cpp"
+],
+[
+"YIELD",
+"0",
+"384",
+"每板 Teensy 移植层",
+"每 10 tick",
+"Arduino 后台事件",
+"调用 yield()",
+"lib/freertos-teensy/src/portable/teensy_4.cpp"
+],
+[
+"IDLE",
+"0",
+"128",
+"每板内核",
+"无更高优先级就绪任务",
+"已删除任务、空闲钩子",
+"回收 Startup 等已删除任务资源",
+"lib/freertos-teensy/src/tasks.c"
+],
+[
+"HIL",
+"3",
+"6144",
+"仅 teensy41_hil",
+"会话轮询与步进屏障",
+"仿真状态、网络报文、虚拟参数",
+"任务调度、虚拟输出回包、仿真记录",
+"src/tasks/freertos.cpp"
+]
+],
+"variables": [
+[
+"latest.sample.intent、automaticThrottle、modeEpoch、pitchEpoch、rollEpoch、throttleEpoch",
+"分域",
+"Startup、FlightMgr、IMUSensor",
+"IMUSensor、ImuBasedControl、AirspeedBasedControl、Mixer、FlightMgr",
+"间接",
+"A 由 FlightMgr 生成，B/C 在 IMUSensor 发布时取 parent。ImuBasedControl 和 Mixer 检查最新模式版本，AirspeedBasedControl 读油门相关字段。",
+"控制快照和计算历史",
+"src/control/control_snapshots.cpp"
+],
+[
+"latest.sample.peers、latest.sides",
+"分域",
+"Links",
+"IMUSensor、Links",
+"间接",
+"按收到的左右侧分别写 attitude、rollRate、pitchRate、yawRate、dynamics。IMUSensor 发布时冻结；收到过两侧和本拍新鲜是两个条件。",
+"控制快照和计算历史",
+"src/control/control_snapshots.cpp"
+],
+[
+"latest.sample.imu、readCycles、sampleUs、sequence、linkUs、rollAirspeed",
+"分域",
+"IMUSensor",
+"IMUSensor",
+"间接",
+"姿态反馈、采样时间和序号。linkUs 和 rollAirspeed 仅 IBS 分支更新。",
+"控制快照和计算历史",
+"src/control/control_snapshots.cpp"
+],
+[
+"pendingImu",
+"整包",
+"IMUSensor",
+"ImuBasedControl",
+"间接",
+"IMUSensor 整体复制 latest，通知只携带工作类别。新样本可覆盖未消费的旧样本。",
+"控制快照和计算历史",
+"src/control/control_snapshots.cpp"
+],
+[
+"pendingWork",
+"散量",
+"IMUSensor、ImuBasedControl",
+"ImuBasedControl",
+"无",
+"IMUSensor 写工作类别，ImuBasedControl 成功取快照后清零。",
+"控制快照和计算历史",
+"src/control/control_snapshots.cpp"
+],
+[
+"completed、haveResult",
+"整包",
+"ImuBasedControl",
+"Mixer、ImuBasedControl",
+"间接",
+"Outputs 含 sample、pitch、yaw、damping、roll。成功发布一次 revision 加一，Mixer 按版本去重。",
+"控制快照和计算历史",
+"src/control/control_snapshots.cpp"
+],
+[
+"haveInput",
+"散量",
+"Startup、IMUSensor",
+"IMUSensor",
+"无",
+"已有惯导输入时用相邻 sampleUs 算 dt。",
+"控制快照和计算历史",
+"src/control/control_snapshots.cpp"
+],
+[
+"haveRadio",
+"散量",
+"Startup、FlightMgr",
+"FlightMgr、Startup",
+"无",
+"A 曾有有效遥控帧，防止首帧前把归一化零映射为半油门。",
+"控制快照和计算历史",
+"src/control/control_snapshots.cpp"
+],
+[
+"pendingAirspeed",
+"整包",
+"AirspeedSensor",
+"AirspeedBasedControl、IMUSensor、Telemetry",
+"间接",
+"AirspeedSensor 发布完整样本，IMUSensor 及调试可继续读取。",
+"控制快照和计算历史",
+"src/control/control_snapshots.cpp"
+],
+[
+"airspeedPending",
+"散量",
+"AirspeedSensor、AirspeedBasedControl",
+"AirspeedBasedControl",
+"无",
+"AirspeedSensor 置位，AirspeedBasedControl 消费时只清标志。",
+"控制快照和计算历史",
+"src/control/control_snapshots.cpp"
+],
+[
+"throttleSnapshot",
+"整包",
+"AirspeedBasedControl、FlightMgr、Startup",
+"Mixer、FlightMgr",
+"间接",
+"AirspeedBasedControl 按 throttleEpoch 发布。A 在模式变化、直通或未闭环时也能立即写直通结果。",
+"控制快照和计算历史",
+"src/control/control_snapshots.cpp"
+],
+[
+"mixedInput",
+"整包",
+"Startup、Mixer",
+"Mixer、Logger、HMI",
+"部分",
+"Mixer 取 completed.sample。Logger 用 revision 配对 imu 和 peers，HMI 只用 intent.mode。",
+"控制快照和计算历史",
+"src/tasks/freertos.cpp"
+],
+[
+"state（StabilizeState）",
+"私有",
+"Startup、ImuBasedControl",
+"ImuBasedControl",
+"无",
+"previousUs、started 和三个 epoch，决定增稳积分步长及重启。",
+"控制快照和计算历史",
+"src/control/control_pipeline.cpp"
+],
+[
+"controlControllers()::controllers.throttle",
+"分域",
+"Startup、AirspeedBasedControl",
+"AirspeedBasedControl",
+"间接",
+"AirspeedBasedControl 独占油门 PI 积分、版本和激活状态。",
+"控制快照和计算历史",
+"src/control/controller_instances.cpp"
+],
+[
+"controlControllers()::controllers 的其余成员",
+"分域",
+"Startup、ImuBasedControl",
+"ImuBasedControl",
+"间接",
+"pitchPid、pitchIndi、rollDamping、yawRate、equivalentRoll、segmentedRoll、rollIbs 的积分、滤波、指令模型和舵机历史。IBS 分配器虽定义在 mixer 目录，调用者是 ImuBasedControl。",
+"控制快照和计算历史",
+"src/control/controller_instances.cpp"
+],
+[
+"imuAccel[3]、imuGyro[3]",
+"数组",
+"Startup、IMUSensor",
+"Startup、IMUSensor",
+"间接",
+"校偏后的传感器轴量。姿态初始化和惯导解算使用，日志记录变换后的机体系量。",
+"姿态、气压、角度和定位",
+"src/imu/imu_filter.cpp"
+],
+[
+"quat[4]、att[3]",
+"数组",
+"Startup、IMUSensor",
+"IMUSensor、Logger、HMI",
+"全列",
+"四元数 WXYZ、滚俯偏 rad。Startup 用重力初始化 quat，HMI 直接读 att。控制算法读冻结副本。",
+"姿态、气压、角度和定位",
+"src/imu/filters.cpp"
+],
+[
+"acc[3]、ang_vel[3]、ang_vel_filtered[3]、ang_acc[3]",
+"数组",
+"IMUSensor",
+"IMUSensor、Logger",
+"全列",
+"机体系 m/s²、rad/s、rad/s、rad/s²。B/C 上行另取滤后角速度和滚转角加速度。",
+"姿态、气压、角度和定位",
+"src/imu/imu_filter.cpp"
+],
+[
+"gyroLowpass、B_madgwick_adaptive",
+"私有",
+"Startup、IMUSensor",
+"IMUSensor",
+"无",
+"姿态权重和三轴滤波历史，base_B_madgwick 见静态来源。",
+"姿态、气压、角度和定位",
+"src/imu/filters.cpp"
+],
+[
+"angularAccLowpass、previousRate、havePreviousRate",
+"私有",
+"Startup、IMUSensor",
+"IMUSensor",
+"间接",
+"滤后角速度差分，低通和限幅后写 ang_acc。",
+"姿态、气压、角度和定位",
+"src/sensors/sensor_processing.cpp"
+],
+[
+"Imu::restart、filterBatch 内 acceleration、accelPending、haveAccel、resetGyro",
+"私有",
+"Startup、IMUSensor",
+"IMUSensor",
+"无",
+"FIFO 重启标记见 bmi088_fifo.cpp，其他是跨批次保留的采样状态。",
+"姿态、气压、角度和定位",
+"src/imu/imu_filter.cpp"
+],
+[
+"appliedImuCalibration、imuCalibrationReady",
+"整包",
+"Startup、Parameters",
+"IMUSensor、Startup、Parameters、HMI",
+"无",
+"实际使用的校准副本及有效标志。原始校准参数另存 EEPROM。",
+"姿态、气压、角度和定位",
+"src/sensors/sensor_processing.cpp"
+],
+[
+"detected、angleSensor、angleReadAttemptTime",
+"分域",
+"Startup、Rotate",
+"Startup、Rotate、HMI、Parameters、Telemetry",
+"无",
+"Startup 探测并锁存设备是否存在；角度设备及重试时间归 Rotate。",
+"姿态、气压、角度和定位",
+"src/sensors/sensor_processing.cpp"
+],
+[
+"airspeedSensor、airspeedZeroReady",
+"分域",
+"Startup、AirspeedSensor",
+"AirspeedSensor、IMUSensor、Parameters、HMI",
+"无",
+"差压设备、零偏和校零状态。空速校零在 RAM，重启重新测。",
+"姿态、气压、角度和定位",
+"src/sensors/sensor_processing.cpp"
+],
+[
+"published.airspeed、diagnostic、lastValid 的气压和空速字段",
+"分域",
+"Startup、AirspeedSensor",
+"Logger、Startup、IMUSensor、Parameters、HMI",
+"间接",
+"气压和原始空速发布区。IMUSensor 检查零偏和 100 ms 新鲜度，HMI 和 Parameters 读取时间戳。",
+"姿态、气压、角度和定位",
+"src/sensors/sensor_processing.cpp"
+],
+[
+"published.angleDegrees、angleOk、lastValid.rotateMs",
+"分域",
+"Startup、Rotate",
+"Rotate、Startup、Logger、Parameters、HMI",
+"间接",
+"旋转角以度采集，和气压共用对象，独立更新。",
+"姿态、气压、角度和定位",
+"src/sensors/sensor_processing.cpp"
+],
+[
+"active（AuxiliarySample）",
+"整包",
+"Startup、Logger",
+"Startup、Logger、HMI",
+"部分",
+"latchAuxiliarySensors 整体复制 published。angleOk 对应 rotateSensorValid()，压力诊断只在服务样本中。",
+"姿态、气压、角度和定位",
+"src/sensors/sensor_processing.cpp"
+],
+[
+"airspeed、relativeAngle_raw、relativeAngle_ready",
+"散量",
+"Startup、Logger",
+"Logger、HMI",
+"全列",
+"日志旁路，HMI 直接读 airspeed。角度有效时更新原始和扣零后的 rad 值，失效时要结合有效列。",
+"姿态、气压、角度和定位",
+"src/sensors/sensor_processing.cpp"
+],
+[
+"Gps::parser、filter、step、phase、since、attempts、rateIndex、probeSent、setupFailed、stats",
+"私有",
+"GPS",
+"GPS",
+"间接",
+"串口配置、UBX 解析、定位滤波、状态机和接收统计，消费字节发生在 GPS 任务。",
+"姿态、气压、角度和定位",
+"src/gps/gps.cpp"
+],
+[
+"Gps::published、Gps::publishedStats",
+"整包",
+"GPS",
+"Logger、HMI、Parameters",
+"部分",
+"Gps::read 在短临界区内复制。定位样本追加 31 列，publishedStats 是诊断信息。",
+"姿态、气压、角度和定位",
+"src/gps/gps.cpp"
+],
+[
+"sbus、pendingRadio",
+"私有",
+"Startup、Radio",
+"Radio",
+"无",
+"帧解码和待锁存 ReceiverFrame。实际 DMA 存储另列。",
+"遥控、模式、混控与物理输出",
+"src/radio/radio_comm.cpp"
+],
+[
+"controlRadio",
+"整包",
+"Radio",
+"Radio、FlightMgr、Parameters、HMI、Logger",
+"快照",
+"有效性、序号、接收时间和 failsafe。超时会改变有效状态，原有杆量可保留。",
+"遥控、模式、混控与物理输出",
+"src/radio/radio_comm.cpp"
+],
+[
+"newRadioInput",
+"散量",
+"Radio、FlightMgr",
+"FlightMgr",
+"无",
+"Radio 置位，FlightMgr 通过 takeNewRadioInput 消费。",
+"遥控、模式、混控与物理输出",
+"src/radio/radio_comm.cpp"
+],
+[
+"radio_channel1_raw、radio_channel2_raw、radio_channel3_raw、radio_channel4_raw、radio_channel5_raw、radio_channel6_raw、radio_channel7_raw、radio_channel8_raw",
+"散量",
+"Radio",
+"Radio、FlightMgr、Parameters、HMI、Logger",
+"快照",
+"前四路连续帧带平滑，后四路直取。HMI 看第 1 路，调参看 5～8 路。样本名 radioRaw[8]。",
+"遥控、模式、混控与物理输出",
+"src/radio/radio_comm.cpp"
+],
+[
+"radio_channel1_normalized、radio_channel2_normalized、radio_channel3_normalized、radio_channel4_normalized、radio_channel5_normalized、radio_channel6_normalized、radio_channel7_normalized、radio_channel8_normalized",
+"散量",
+"Radio、Parameters",
+"FlightMgr、Parameters、Logger",
+"全列",
+"Radio 锁存更新，Parameters 改 RC 标定可重算。前四路供意图，后四路供调参检测与提交。",
+"遥控、模式、混控与物理输出",
+"src/radio/radio_comm.cpp"
+],
+[
+"currentFlightMode、activePitchController",
+"散量",
+"Startup、Mixer",
+"Mixer、Logger",
+"全列",
+"已被 Mixer 接受的模式和俯仰算法。地面站参数 flight_mode 和 pitch_controller 是设置值。",
+"遥控、模式、混控与物理输出",
+"src/flight_mode_manager/control_modes.cpp"
+],
+[
+"previousFlightMode、previousPitchController、controlModeChanged",
+"散量",
+"Startup、Mixer",
+"Logger",
+"全列",
+"上次混控生效的模式、俯仰算法和本次切换标志。",
+"遥控、模式、混控与物理输出",
+"src/flight_mode_manager/control_modes.cpp"
+],
+[
+"lastPitchEpoch、lastRollEpoch",
+"私有",
+"Startup、Mixer",
+"Mixer",
+"间接",
+"用前一拍版本检测切换。",
+"遥控、模式、混控与物理输出",
+"src/flight_mode_manager/control_modes.cpp"
+],
+[
+"mixerStrategyCommand、brakeEnabled",
+"散量",
+"Startup、Mixer",
+"Mixer、Logger",
+"全列",
+"策略来自 intent.strategy 默认值，制动来自意图。",
+"遥控、模式、混控与物理输出",
+"src/flight_mode_manager/control_modes.cpp"
+],
+[
+"manual_input[4]",
+"数组",
+"Startup、Mixer",
+"Mixer、Logger",
+"全列",
+"四路直通杆量，油门改为 0～1。",
+"遥控、模式、混控与物理输出",
+"src/flight_mode_manager/control_modes.cpp"
+],
+[
+"targets",
+"整包",
+"Startup、Mixer",
+"Mixer、Logger",
+"部分",
+"复制 intent.targets。roll、pitch、yawRate、throttle、configuration[6] 入 CSV，segmentedRoll[6] 没有原名列。",
+"遥控、模式、混控与物理输出",
+"src/mixer/command_generation.cpp"
+],
+[
+"slaveCommand",
+"整包",
+"Startup、Mixer",
+"Mixer",
+"间接",
+"B/C 取已冻结的 intent.parent，含模式、目标、主机贡献、俯仰选择和阻尼抑制。",
+"遥控、模式、混控与物理输出",
+"src/flight_mode_manager/control_modes.cpp"
+],
+[
+"slaveTargets[6]、slaveCommands[6]",
+"分域",
+"Startup、Mixer",
+"Mixer",
+"间接",
+"A 按 B～G 生成目标与命令并复制进发送区；B/C 更新自己的目标槽。Links 从发送副本取数。",
+"遥控、模式、混控与物理输出",
+"src/mixer/command_generation.cpp"
+],
+[
+"equivalentRollControlOutput、segmentedRollControlOutput、rollIbsControlOutput",
+"整包",
+"Startup、Mixer",
+"Mixer、Logger",
+"全列",
+"ImuBasedControl 计算 completed.roll 的三种结果，Mixer 逐结构赋值。IBS 段为 BA、AC，舵角为 A、B、C。",
+"遥控、模式、混控与物理输出",
+"src/control/control_snapshots.cpp"
+],
+[
+"pitchPidControlOutput、pitchIndiControlOutput",
+"整包",
+"Startup、Mixer",
+"Mixer、Logger",
+"全列",
+"ImuBasedControl 产生 completed.pitch，Mixer 根据 activePitchController 取用。delta_e_hat 是模型估计。",
+"遥控、模式、混控与物理输出",
+"src/control/control_snapshots.cpp"
+],
+[
+"configurationControlOutput、rollDampingControlOutput、yawRateControlOutput",
+"整包",
+"Startup、Mixer",
+"Mixer、Logger",
+"全列",
+"构型、差动阻尼和偏航。未启用分支可为零，不能仅凭列存在推断控制器工作。",
+"遥控、模式、混控与物理输出",
+"src/control/control_snapshots.cpp"
+],
+[
+"throttleControlOutput",
+"整包",
+"Startup、Mixer",
+"Mixer、Logger",
+"全列",
+"Mixer 读取控制结果时另取最新 throttleSnapshot；throttleCommand 为叠加差动前的基础值。",
+"遥控、模式、混控与物理输出",
+"src/control/control_snapshots.cpp"
+],
+[
+"commands.local、commands.slaves[6]",
+"分域",
+"Startup、Mixer",
+"Mixer、Logger",
+"部分",
+"每次先清零后混控、融合。Logger 只取 local 的两副翼、升降、油门、方向。",
+"遥控、模式、混控与物理输出",
+"src/mixer/mix_controls.cpp"
+],
+[
+"ActuatorOutput[5]",
+"数组",
+"Startup、Mixer",
+"Startup、Mixer、Logger",
+"全列",
+"顺序为左副翼、右副翼、升降、油门、方向，单位 µs。包含锁定配平输出，是下发的 PWM 命令，无法证明真实舵角已到位。",
+"遥控、模式、混控与物理输出",
+"src/mixer/actuators/actuator_output.cpp"
+],
+[
+"current_time、dt",
+"散量",
+"Mixer",
+"Mixer、Logger",
+"部分",
+"成功混控的微秒时间和相邻输出间隔 s。无新混控时 CSV 用 micros() 和 0。控制器另用 imu.dt。",
+"遥控、模式、混控与物理输出",
+"src/system/flight_clock.cpp"
+],
+[
+"timing、periodUs、previousCycles、clockStarted",
+"分域",
+"Mixer",
+"Mixer、Telemetry",
+"无",
+"DWT 周期、错过发布及 IMU 到 PWM 时延。Telemetry 通过 flightTimingStats 读 timing。",
+"遥控、模式、混控与物理输出",
+"src/system/flight_clock.cpp"
+],
+[
+"rx、publishedReception",
+"整包",
+"Startup、Links",
+"Links、IMUSensor、Logger、Parameters",
+"间接",
+"rx 是 Links 私有接收累积区，发布后 IMUSensor 取上级命令，Logger 锁存，Parameters 处理地面站查询读取接收时间。",
+"CAN、参数和安全状态",
+"src/links/interaircraft_common.cpp"
+],
+[
+"publishedTransmission.local、children、generation、published、commandRevision",
+"分域",
+"Startup、IMUSensor、Mixer",
+"Links、IMUSensor、Mixer",
+"无",
+"B/C 的 IMUSensor 发本机姿态、滤后角速度、滚转加速度和耦合项。A 的 Mixer 拷贝下行指令。不是每台都有两个业务写者。",
+"CAN、参数和安全状态",
+"src/links/interaircraft_common.cpp"
+],
+[
+"controlReception",
+"整包",
+"Startup、Logger",
+"Logger",
+"部分",
+"Logger 复制 publishedReception，取左右新鲜度并展开同伴镜像。控制主路径直接经 latest.sample.peers。",
+"CAN、参数和安全状态",
+"src/links/interaircraft_common.cpp"
+],
+[
+"att_B、att_C、att_D、att_E、att_F、att_G；ang_vel_B、ang_vel_C、ang_vel_D、ang_vel_E、ang_vel_F、ang_vel_G",
+"数组",
+"Logger",
+"Logger",
+"部分",
+"各为三元数组。无新混控时取镜像的滚转、俯仰和 p；有新混控时取 mixedInput.peers。三机只使用 B、C 槽。",
+"CAN、参数和安全状态",
+"src/links/interaircraft_common.cpp"
+],
+[
+"bus（CAN Session）、filters",
+"分域",
+"Startup、Links",
+"Links、Logger、HMI、Telemetry",
+"部分",
+"启动配置过滤器，Links 管会话和收发。Logger 读 timestamps，HMI 看 CAN 状态，Telemetry 读计数。peerSendUs、peerReceiveUs 为兼容零列。",
+"CAN、参数和安全状态",
+"src/links/interaircraft_comm.cpp"
+],
+[
+"ParameterSync::local、syncKey、syncSlot",
+"分域",
+"Storage、Parameters",
+"Parameters、Storage",
+"无",
+"开机由 Storage 恢复本机勾选表，无有效文件时默认选 flight_mode。Parameters 管最多 32 项，Storage 取键列表快照。CAN 消息只传播参数值，不传播勾选状态。",
+"CAN、参数和安全状态",
+"src/parameters/parameter_sync.cpp"
+],
+[
+"listGeneration、savedSignature、haveList",
+"私有",
+"Storage",
+"Storage",
+"无",
+"本机清单交替保存到 psync0.bin 和 psync1.bin。仅保存键、代次及校验等信息，实际值随 SD 参数保存。禁用保存时只在 RAM 更新。",
+"CAN、参数和安全状态",
+"src/storage/parameter_sd.cpp"
+],
+[
+"ParameterSync::bus.rx、head、used",
+"队列",
+"Links、Parameters",
+"Links、Parameters",
+"无",
+"Links 从 CAN 收到键值后入 32 槽环形队列，Parameters 取出校验后走 saveOne。收到值不自动勾选。",
+"CAN、参数和安全状态",
+"src/parameters/parameter_sync.cpp"
+],
+[
+"ParameterSync::bus.tx、pending",
+"整包",
+"Parameters、Links",
+"Links、Parameters",
+"无",
+"Parameters 填 8 B 的 key、bits，Links 提交后清 pending。首次勾选强制发送一次。",
+"CAN、参数和安全状态",
+"src/parameters/parameter_sync.cpp"
+],
+[
+"pendingPitchController",
+"散量",
+"Links、Parameters",
+"Links、Parameters",
+"无",
+"Links 提议保存 A 的俯仰选择，Parameters 处理并清请求。",
+"CAN、参数和安全状态",
+"src/parameters/parameter_service.cpp"
+],
+[
+"pitchConfigured",
+"散量",
+"Storage、Parameters",
+"Parameters",
+"无",
+"开机根据本机勾选恢复，显式配置后阻止后台覆盖。实际控制仍取本拍命令。",
+"CAN、参数和安全状态",
+"src/parameters/parameter_service.cpp"
+],
+[
+"flightParameterTable()::parameters、table、count、indices、defaults",
+"整包",
+"Storage",
+"Storage、Parameters",
+"无",
+"启动建表并缓存索引、默认值，描述符通过指针绑定各模块内存。可变同步元数据另列。",
+"CAN、参数和安全状态",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"candidate、transfer、loadState、loadStats、eepromLoaded、storageReady",
+"私有",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"启动恢复、运行期校验与候选值缓冲。提交由 applyCandidateParameters 等入口执行。",
+"CAN、参数和安全状态",
+"src/parameters/parameter_service.cpp"
+],
+[
+"ControlParameters 命名空间及注册参数",
+"散量",
+"Storage、Parameters",
+"Storage、Parameters、FlightMgr、IMUSensor、ImuBasedControl、AirspeedBasedControl、AirspeedSensor、Radio、Mixer、Logger、Links、Telemetry、HMI、Startup",
+"部分",
+"交互索引逐项列出参数名、真实存储位置、读取者及介质。实飞 CSV 直接取两个构型参数。",
+"CAN、参数和安全状态",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"tuningPending、RadioTuning::processed、channels",
+"分域",
+"FlightMgr、Parameters、Storage",
+"FlightMgr、Parameters",
+"无",
+"FlightMgr 检测输入变更并置请求；Parameters 将可调值一起提交，更新 processed 并再次唤醒 FlightMgr。",
+"CAN、参数和安全状态",
+"src/parameters/radio_tuning.cpp"
+],
+[
+"RadioTuning::published",
+"整包",
+"Startup、Parameters",
+"Parameters、Telemetry、FlightMgr",
+"无",
+"调参状态副本，由 GCS 回复和 X6 数据流读取。",
+"CAN、参数和安全状态",
+"src/parameters/radio_tuning.cpp"
+],
+[
+"flightLocked",
+"散量",
+"HMI、Parameters",
+"HMI、Parameters、Mixer、Storage、Logger、Telemetry、IMUSensor、AirspeedSensor、Rotate",
+"间接",
+"静态初值 true。HMI 申请切换，参数或重启可强锁。isFlightLocked 还合并两个重启标志。与 controlEnabled 分开判断。",
+"CAN、参数和安全状态",
+"src/system/flight_lock.cpp"
+],
+[
+"rebootRequired、maintenanceBusy",
+"散量",
+"Storage、Parameters",
+"Parameters、HMI、IMUSensor、Mixer、AirspeedBasedControl、FlightMgr、Links、Logger、Storage、Telemetry、AirspeedSensor、Rotate",
+"无",
+"前者阻止继续控制并参与锁定；后者防止维护中解锁。读者为这组标志的并集。",
+"CAN、参数和安全状态",
+"src/parameters/parameter_service.cpp"
+],
+[
+"pending、replyQueued、waiting、replyTime（重启）",
+"分域",
+"Parameters、Telemetry",
+"Parameters、HMI、IMUSensor、Mixer、AirspeedBasedControl、FlightMgr、Links、Logger、Storage、Telemetry、Rotate、AirspeedSensor",
+"无",
+"Parameters 发起并确认回包入队，Telemetry 等待发送再复位。其他任务经 deviceRebootPending 或锁定条件读 pending。",
+"CAN、参数和安全状态",
+"src/system/device_reboot.cpp"
+],
+[
+"job、phase、safeOutputApplied、startedAt",
+"分域",
+"HMI、Parameters、Mixer、IMUSensor、Rotate、AirspeedSensor",
+"HMI、Parameters、Mixer、IMUSensor、Rotate、AirspeedSensor",
+"无",
+"面板或地面站发起，Mixer 确认安全输出，传感器任务采样，参数任务处理需要持久化的结果。",
+"CAN、参数和安全状态",
+"src/sensors/sensor_calibration.cpp"
+],
+[
+"sums、samples、pressureSquares、result、calibrationWrite",
+"分域",
+"HMI、Parameters、IMUSensor、Rotate、AirspeedSensor",
+"IMUSensor、AirspeedSensor、Rotate、Parameters、HMI",
+"无",
+"按校准阶段交接，IMU 偏置和角度零位经 Parameters 保存；差压零偏在 AirspeedSensor 直接生效。",
+"CAN、参数和安全状态",
+"src/sensors/sensor_calibration.cpp"
+],
+[
+"latestSample（FlightServiceSample）",
+"整包",
+"Logger",
+"Logger、Telemetry、Parameters",
+"部分",
+"Logger 在临界区构建服务快照，其他任务调用 copyFlightServiceSample。Storage 读队列副本。",
+"服务、存储和调度资源",
+"src/logger/flight_service_sample.cpp"
+],
+[
+"latestSample.sampledMs、locked、radioValid、leftFresh、rightFresh、airspeedStatus、radioRaw、targets.segmentedRoll",
+"分域",
+"Logger",
+"Telemetry、Parameters、Storage",
+"快照",
+"这些字段进入样本或队列副本；各服务选择性使用。Storage 接收完整队列项，CSV 序列化跳过这些字段。",
+"服务、存储和调度资源",
+"src/logger/flight_service_sample.h"
+],
+[
+"sampleFlightServices 内 lastRevision",
+"私有",
+"Logger",
+"Logger",
+"无",
+"和 mixedInput.revision 比较，决定采用混控配对分支还是当前测量分支。",
+"服务、存储和调度资源",
+"src/logger/flight_service_sample.cpp"
+],
+[
+"logQueue、logQueueState、logBuffer",
+"队列",
+"Startup、Logger、Storage",
+"Logger、Storage",
+"部分",
+"16 份 FlightServiceSample 按值排队，50 Hz 下相当于 320 ms 待写量。满时新样本入队失败。",
+"服务、存储和调度资源",
+"src/tasks/freertos.cpp"
+],
+[
+"drops",
+"散量",
+"Logger",
+"Telemetry",
+"无",
+"原子丢样计数。只统计尝试入队且失败的样本，不含文件暂停和写失败。",
+"服务、存储和调度资源",
+"src/tasks/logger_task.cpp"
+],
+[
+"filename_sd、dataFile、fileCycle、dataString、headerWritten",
+"私有",
+"Storage",
+"Storage",
+"无",
+"文件对象、行缓冲和刷盘进度。文件编号也用于生成文件名。",
+"服务、存储和调度资源",
+"src/storage/flight_log.cpp"
+],
+[
+"status、logFileOpen、writeFailures、fileNumber、cardMiB、sdReady",
+"分域",
+"Storage",
+"Storage、Logger、Telemetry、HMI",
+"无",
+"文件是否接收样本、错误和状态查询。Logger 创建文件的调用在 Storage 中执行。",
+"服务、存储和调度资源",
+"src/storage/flight_log.cpp"
+],
+[
+"requestQueue、requestQueueState、requestBuffer、storageOwner、storageWakeSignal、wakeState",
+"队列",
+"Startup、Storage、Parameters、Telemetry、Logger、HMI",
+"Storage、Startup、Parameters、Telemetry、Logger、HMI",
+"无",
+"显式请求队列深度 1，传 StorageRequest 指针，调用者等完成。Logger 只发唤醒，HMI 解锁可唤醒。",
+"服务、存储和调度资源",
+"src/tasks/freertos.cpp"
+],
+[
+"ParameterStore::sd、ee",
+"分域",
+"Storage、Parameters",
+"Storage、Parameters、HMI",
+"无",
+"两个介质独立维护变更版本、保存版本、期限与结果。校准查询可检查写入版本。",
+"服务、存储和调度资源",
+"src/storage/parameter_storage.cpp"
+],
+[
+"ParameterStore::snapshot、configured、table、count",
+"整包",
+"Storage",
+"Storage",
+"无",
+"短临界区内复制注册值，退出后写介质。configured 供仿真值源使用。",
+"服务、存储和调度资源",
+"src/storage/parameter_storage.cpp"
+],
+[
+"ParameterSD 内 activePath、validValue、storageReady、aircraftIdIndex、count、table、defaults、fileData、fileSeen、previous、verified",
+"私有",
+"Storage",
+"Storage",
+"无",
+"SD 参数读写、备份和校验缓冲，saveEnabled 另见参数表。",
+"服务、存储和调度资源",
+"src/storage/parameter_sd.cpp"
+],
+[
+"EEPROM 内 aircraftIdIndex、next、count、state、table、active、current",
+"私有",
+"Storage",
+"Storage",
+"无",
+"EEPROM 参数块、版本、恢复状态和验证缓冲。",
+"服务、存储和调度资源",
+"src/storage/parameter_eeprom.cpp"
+],
+[
+"active（SD 文件会话）",
+"散量",
+"Storage",
+"Storage、Parameters、Logger、HMI",
+"无",
+"USB 文件操作时暂停普通日志入队，文件会话结束后恢复。",
+"服务、存储和调度资源",
+"src/storage/sd_file_service.cpp"
+],
+[
+"lastCommand、lastActivity、lastResponse、block、offset、source、fileCrc、fileSize、directory、reply、lastEpoch",
+"私有",
+"Storage",
+"Storage",
+"无",
+"文件读取会话和分块缓存，reply、lastEpoch 在 storage_files.cpp。",
+"服务、存储和调度资源",
+"src/storage/sd_file_service.cpp"
+],
+[
+"usbParameters、x6Parameters",
+"分域",
+"Telemetry、Parameters",
+"Telemetry、Parameters",
+"无",
+"ParameterChannel 的命令由 Telemetry 投递，Parameters 消费并发布回包，Telemetry 发送后释放。epoch 区分连接。",
+"服务、存储和调度资源",
+"src/telemetry/telemetry.cpp"
+],
+[
+"usbFiles",
+"分域",
+"Telemetry、Storage",
+"Telemetry、Storage",
+"无",
+"文件请求和应答走独立通道，交 Storage 处理。",
+"服务、存储和调度资源",
+"src/telemetry/telemetry.cpp"
+],
+[
+"usbSession、radioSession",
+"私有",
+"Parameters",
+"Parameters、Telemetry",
+"无",
+"Parameters 解析 USB/X6 命令，执行 handleGroundStationCommand；回包内容交 Telemetry 发送。",
+"服务、存储和调度资源",
+"src/parameters/parameter_service.cpp"
+],
+[
+"diagnosticQueue、diagnosticRead、diagnosticCount",
+"队列",
+"Telemetry、Parameters、Links、HMI、IMUSensor、Rotate、AirspeedSensor",
+"Telemetry",
+"无",
+"按整段文本排队，链路诊断、校准提示和调试输出共用。",
+"服务、存储和调度资源",
+"src/parameters/parameter_service.cpp"
+],
+[
+"usbLink、x6Link、tuning、observedUsb、transmitBuffer、usbOnline",
+"分域",
+"Startup、Telemetry",
+"Telemetry、HMI",
+"无",
+"收发游标、X6 周期和连接状态。HMI 通过 lastGroundContact 读取连接概况。",
+"服务、存储和调度资源",
+"src/telemetry/telemetry.cpp"
+],
+[
+"printControlMode 和 printActuatorOutput 内 frame",
+"私有",
+"Telemetry",
+"Telemetry",
+"无",
+"调试格式化或节拍状态，相关开关见参数表。",
+"服务、存储和调度资源",
+"src/telemetry/debug_print.cpp"
+],
+[
+"displayReady、synchronized、addressNeeded、last、page、dirty、led2On、display、retryAt",
+"私有",
+"Startup、HMI",
+"Startup、HMI",
+"无",
+"显示设备、页面差分、重试和指示灯。",
+"服务、存储和调度资源",
+"src/hmi/human_interface.cpp"
+],
+[
+"Oled::menu、pollKeys 内 raw、edge、used、stable、blocked、pressed",
+"私有",
+"HMI",
+"HMI",
+"无",
+"按键消抖、长按和操作确认，真实锁定和校准状态另列。",
+"服务、存储和调度资源",
+"src/hmi/status_menu.cpp"
+],
+[
+"stats.gyroMs、accelMs、gyroSamples、accelSamples、fifoResets、imuMissed、sampleUs、publishUs、publications",
+"分域",
+"IMUSensor",
+"HMI、Parameters、Telemetry",
+"无",
+"同一个 ImuPipelineStats 对象的惯导字段。读取任务通过 imuPipelineStats 拿副本。",
+"服务、存储和调度资源",
+"src/tasks/freertos.cpp"
+],
+[
+"stats.airspeedReads",
+"分域",
+"AirspeedSensor",
+"HMI、Parameters、Telemetry",
+"无",
+"采集计数，不等于空速 PI 运行次数。",
+"服务、存储和调度资源",
+"src/tasks/air_sensor_task.cpp"
+],
+[
+"stats.airspeedUpdates",
+"分域",
+"AirspeedBasedControl",
+"HMI、Parameters、Telemetry",
+"无",
+"成功发布油门的次数。",
+"服务、存储和调度资源",
+"src/tasks/freertos.cpp"
+],
+[
+"stats.manualUpdates、stats.stabilizeUpdates",
+"分域",
+"ImuBasedControl",
+"HMI、Parameters、Telemetry",
+"无",
+"按工作类别统计成功发布次数。HMI 或 GCS 只显示统计副本中的部分字段。",
+"服务、存储和调度资源",
+"src/tasks/freertos.cpp"
+],
+[
+"wire1Mutex、wire1MutexStorage",
+"资源",
+"Startup、HMI、Rotate",
+"HMI、Rotate",
+"无",
+"Wire1Lock 串行访问共用总线。互斥量保护总线，不决定角度与空速是否同拍。",
+"服务、存储和调度资源",
+"src/tasks/freertos.cpp"
+],
+[
+"各任务的 …Handle、…Tcb、…Stack",
+"资源",
+"Startup、内核",
+"内核、Telemetry",
+"无",
+"按线程表逐项分配。业务任务通过 notify… 接口使用对应目标句柄，Telemetry 查询栈余量。 资源名包括 airspeedBasedControlHandle、airspeedBasedControlStack、airspeedBasedControlTcb、airspeedSensorHandle、airspeedSensorStack、airspeedSensorTcb、flightModeManagerHandle、flightModeManagerStack、flightModeManagerTcb、gpsHandle、gpsStack、gpsTcb、hmiHandle、hmiStack、hmiTcb、imuBasedControlHandle、imuBasedControlStack、imuBasedControlTcb、imuSensorHandle、imuSensorStack、imuSensorTcb、linksHandle、linksStack、linksTcb、loggerHandle、loggerStack、loggerTcb、mixerHandle、mixerStack、mixerTcb、parameterHandle、parameterStack、parameterTcb、radioHandle、radioStack、radioTcb、rotateHandle、rotateStack、rotateTcb、sessionStack、sessionTcb、storageHandle、storageStack、storageTcb、telemetryHandle、telemetryStack、telemetryTcb。",
+"服务、存储和调度资源",
+"src/tasks/freertos.cpp"
+],
+[
+"固件宏、constexpr、默认初值",
+"常量",
+"编译与静态初始化",
+"Startup、Storage、IMUSensor、ImuBasedControl、AirspeedBasedControl、Mixer、Links、Radio、FlightMgr、Parameters、Telemetry、HMI、AirspeedSensor、Rotate、GPS、Logger",
+"无",
+"机数、传感器选择、控制常数、GPIO 与周期等。IBS 的 k1、k2 等函数内常量不是可写全局量。",
+"非周期任务来源和硬件边界",
+"src/config/flight_config.h"
+],
+[
+"ibsAllocationSettings",
+"常量",
+"编译与静态初始化",
+"ImuBasedControl、Mixer",
+"无",
+"实板为 constexpr，suppressLocalDamping 决定三机 IBS 阻尼策略。只有 SIL 单独保留试验覆盖变量。",
+"非周期任务来源和硬件边界",
+"src/mixer/ibs_master_mixer.h"
+],
+[
+"COFLY_GIT_COMMIT",
+"常量",
+"构建脚本",
+"Parameters、HIL",
+"无",
+"构建时生成，CAPS 回复的 git_commit 用于标识固件来源。",
+"非周期任务来源和硬件边界",
+"src/telemetry/ground_station_service.h"
+],
+[
+"base_B_madgwick、Imu::bmiSettings、Gps::probeBauds、X6::command 内 names",
+"静态初值",
+"编译与静态初始化",
+"Startup、IMUSensor、GPS、Parameters",
+"无",
+"初值或查表对象，分别见 filters.cpp、bmi088_fifo.cpp、gps.h 和 x6_parameters.h。",
+"非周期任务来源和硬件边界",
+"src/imu/filters.cpp"
+],
+[
+"activeId",
+"散量",
+"Storage",
+"Startup、IMUSensor、ImuBasedControl、Mixer、Links、FlightMgr、Parameters、Telemetry、HMI、AirspeedBasedControl",
+"无",
+"源为 EEPROM 的 aircraftIdParameter，启动时锁存。各模块经 aircraftId 或 aircraftConfigurationValid 取身份。",
+"非周期任务来源和硬件边界",
+"src/config/aircraft_config.cpp"
+],
+[
+"systick_cycle_count、systick_millis_count、ARM_DWT_CYCCNT",
+"计数器",
+"Tick 中断、硬件",
+"IMUSensor、ImuBasedControl、Mixer、Links、Radio、AirspeedSensor、Rotate、GPS、Logger、Parameters、Storage、HMI、Telemetry、Startup",
+"间接",
+"系统时间源。TickHook 每毫秒更新 Arduino 计时，DWT 硬件计数。CSV 时间另由 Mixer 或 Logger 取样。",
+"非周期任务来源和硬件边界",
+"lib/freertos-teensy/src/portable/teensy_4.cpp"
+],
+[
+"UartRx::storage、receivers、usbWake",
+"分域",
+"Startup、DMA、UART 中断、USB 中断、Radio、GPS、Telemetry",
+"UART 中断、Radio、GPS、Telemetry",
+"无",
+"DMA 写各端口环形区。中断登记进度或异常，所属任务 drain 对应端口。usbWake 在 USB 到 UART 唤醒之间传递。",
+"非周期任务来源和硬件边界",
+"src/system/uart_rx.cpp"
+],
+[
+"UartRx::staging、gpsTx、x6Us、x6Size、x6Offset",
+"分域",
+"Startup、Radio、GPS、Telemetry",
+"Radio、GPS、Telemetry",
+"无",
+"各端口搬运缓冲。gpsTx 是 GPS 发送缓冲，x6 前缀状态归 Telemetry。",
+"非周期任务来源和硬件边界",
+"src/system/uart_rx.cpp"
+],
+[
+"FrameRx::usbPackets、usbHead、usbSerial、usbEpoch、usbDrops",
+"队列",
+"USB 中断",
+"Telemetry",
+"无",
+"USB IRQ 接收包与连接世代，Telemetry 消费；其余服务通过会话或通道标识判断旧请求。",
+"非周期任务来源和硬件边界",
+"src/system/frame_rx.cpp"
+],
+[
+"FrameRx::usbTail、usbConsumed、offset、lineStorage、text",
+"私有",
+"Telemetry",
+"Telemetry",
+"无",
+"USB 和 X6 分帧、文本行队列以及消费进度。",
+"非周期任务来源和硬件边界",
+"src/system/frame_rx.cpp"
+],
+[
+"FrameRx::sbus",
+"私有",
+"Radio",
+"Radio、Telemetry",
+"无",
+"Radio 从 DMA 抽取 SBUS。计数经接口提供诊断。与 radio_comm.cpp 的 sbus 对象分开。",
+"非周期任务来源和硬件边界",
+"src/system/frame_rx.cpp"
+],
+[
+"FrameRx::enabled、controlDepth、deferred",
+"分域",
+"Startup、ImuBasedControl、AirspeedBasedControl、Mixer、UART 中断、CAN 中断",
+"ImuBasedControl、AirspeedBasedControl、Mixer、UART 中断、CAN 中断、USB 中断",
+"无",
+"控制窗口只延后部分接收唤醒，外设继续收数据。USB 另经 UART 转交通知。",
+"非周期任务来源和硬件边界",
+"src/system/frame_rx.cpp"
+],
+[
+"CanFdDriver::controller、_CAN3、syncMaster、FlexCAN3 邮箱",
+"资源",
+"Startup、硬件、Links",
+"CAN 中断、Links",
+"间接",
+"硬件收帧、Links 解析和提交。CAN 中断只做唤醒与对时捕获。",
+"非周期任务来源和硬件边界",
+"src/links/can_fd_driver.cpp"
+],
+[
+"CanFdDriver::anchor",
+"分域",
+"CAN 中断、Links",
+"Links",
+"间接",
+"IRQ 捕获 TIMER 和 micros 配对，Links 结合邮箱时间戳生成 canSync.id 与 localUs。",
+"非周期任务来源和硬件边界",
+"src/links/can_fd_driver.cpp"
+],
+[
+"g_yield_task、g_event_responder_task、定时器和空闲任务资源",
+"资源",
+"系统移植层、内核",
+"内核、EVENT、Tmr Svc、YIELD、IDLE",
+"无",
+"由内核或移植层创建，区别于 freertos.cpp 的应用任务句柄。",
+"非周期任务来源和硬件边界",
+"lib/freertos-teensy/src/portable/teensy_4.cpp"
+],
+[
+"sessionStorage、session、backend、booted、usbLine、usbLength、usbOverflow、wasLink、shownRunning、shownReboot、lastReboot",
+"私有",
+"HIL",
+"HIL",
+"无",
+"HIL 会话状态、串口输入与显示节拍。",
+"HIL 与 SIL 的差异",
+"src/hil/hil_entry.cpp"
+],
+[
+"Hil::pending、indexInSession、ready、air、airFilter、airSchedule、virtualPwm",
+"分域",
+"HIL、IMUSensor、Mixer",
+"HIL、IMUSensor、Radio、Mixer",
+"间接",
+"会话填 pending，IMUSensor 注入传感器及准备空速，Mixer 生成虚拟 PWM。",
+"HIL 与 SIL 的差异",
+"src/hil/hil_runtime.cpp"
+],
+[
+"Hil::simulated、mixedInput、permit、done、doneStorage",
+"分域",
+"Startup、HIL、IMUSensor、Radio、FlightMgr、Links、Mixer、ImuBasedControl、AirspeedBasedControl",
+"HIL、IMUSensor、Radio、FlightMgr、Links、ImuBasedControl、AirspeedBasedControl、Mixer",
+"间接",
+"仿真时钟在 hil_clock.cpp，混控副本独立于实飞文件，done 和 doneStorage 在 freertos.cpp 用于任务完成屏障。",
+"HIL 与 SIL 的差异",
+"src/hil/hil_output.cpp"
+],
+[
+"rx、tx、quietSince、fault、quiet、ready、rxJob、sending、quietSeen、receiving",
+"私有",
+"HIL、Links",
+"HIL、Links",
+"无",
+"仿真 CAN 交换阶段和收发进度。",
+"HIL 与 SIL 的差异",
+"src/hil/hil_can_phase.cpp"
+],
+[
+"nodeId、status、lastInit、hilSocket()::udp、explicitIdentity、report",
+"私有",
+"HIL、Storage",
+"HIL、Storage",
+"无",
+"网络节点和套接字；身份与装载报告在 hil_profile.cpp。",
+"HIL 与 SIL 的差异",
+"src/hil/hil_network.cpp"
+],
+[
+"Hil::file、total、before、values、applied、present、ramOnly、received、originalSave",
+"私有",
+"HIL",
+"HIL",
+"无",
+"虚拟参数及会话还原，和实飞板卡参数持久化分开。",
+"HIL 与 SIL 的差异",
+"src/hil/hil_virtual_params.cpp"
+],
+[
+"latestSample、withFlightLog 内 row、rows、lengths、head、tail、queued、logFile、sdReady、recorded、errors、dropped",
+"分域",
+"HIL、Storage",
+"HIL、Storage",
+"部分",
+"会话按提交步取样。二进制飞行载荷使用公共 206 字段。板载 HIL 文件含公共 206 列、CAN 对时 2 列和仿真 13 列，共 221 列。",
+"HIL 与 SIL 的差异",
+"src/hil/hil_observation.cpp"
+],
+[
+"groundPending、reply、command、txLength、txOffset、lastStep、hasCommit、lastFlush、maxSdUs、slowSince、usbDropped、usbStalls、nextStreamFrame 静态计数",
+"私有",
+"HIL、Storage",
+"HIL、Storage",
+"无",
+"仿真遥测、USB 回包和写卡统计。",
+"HIL 与 SIL 的差异",
+"src/hil/hil_observation.cpp"
+]
+],
+"params": [
+[
+"RC1_MIN",
+"radioChannelParameters[0].minimum",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC1_TRIM",
+"radioChannelParameters[0].trim",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC1_MAX",
+"radioChannelParameters[0].maximum",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC1_REV",
+"radioChannelParameters[0].reverse",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC1_DZ",
+"radioChannelParameters[0].deadzone",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC2_MIN",
+"radioChannelParameters[1].minimum",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC2_TRIM",
+"radioChannelParameters[1].trim",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC2_MAX",
+"radioChannelParameters[1].maximum",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC2_REV",
+"radioChannelParameters[1].reverse",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC2_DZ",
+"radioChannelParameters[1].deadzone",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC3_MIN",
+"radioChannelParameters[2].minimum",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC3_TRIM",
+"radioChannelParameters[2].trim",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC3_MAX",
+"radioChannelParameters[2].maximum",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC3_REV",
+"radioChannelParameters[2].reverse",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC3_DZ",
+"radioChannelParameters[2].deadzone",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC4_MIN",
+"radioChannelParameters[3].minimum",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC4_TRIM",
+"radioChannelParameters[3].trim",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC4_MAX",
+"radioChannelParameters[3].maximum",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC4_REV",
+"radioChannelParameters[3].reverse",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC4_DZ",
+"radioChannelParameters[3].deadzone",
+"Storage、Parameters",
+"Storage、Parameters、Radio",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC5_MIN",
+"radioChannelParameters[4].minimum",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC5_TRIM",
+"radioChannelParameters[4].trim",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC5_MAX",
+"radioChannelParameters[4].maximum",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC5_REV",
+"radioChannelParameters[4].reverse",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC5_DZ",
+"radioChannelParameters[4].deadzone",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC6_MIN",
+"radioChannelParameters[5].minimum",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC6_TRIM",
+"radioChannelParameters[5].trim",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC6_MAX",
+"radioChannelParameters[5].maximum",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC6_REV",
+"radioChannelParameters[5].reverse",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC6_DZ",
+"radioChannelParameters[5].deadzone",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC7_MIN",
+"radioChannelParameters[6].minimum",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC7_TRIM",
+"radioChannelParameters[6].trim",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC7_MAX",
+"radioChannelParameters[6].maximum",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC7_REV",
+"radioChannelParameters[6].reverse",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC7_DZ",
+"radioChannelParameters[6].deadzone",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC8_MIN",
+"radioChannelParameters[7].minimum",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC8_TRIM",
+"radioChannelParameters[7].trim",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC8_MAX",
+"radioChannelParameters[7].maximum",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC8_REV",
+"radioChannelParameters[7].reverse",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC8_DZ",
+"radioChannelParameters[7].deadzone",
+"Storage、Parameters",
+"Storage、Parameters、Radio、FlightMgr",
+"无",
+"SD",
+"Radio",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC5_TUNE_KEY",
+"RadioTuning::bindings[0].key",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC5_TUNE_LOW",
+"RadioTuning::bindings[0].low",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC5_TUNE_HIGH",
+"RadioTuning::bindings[0].high",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC5_TUNE_LEVELS",
+"RadioTuning::bindings[0].levels",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC6_TUNE_KEY",
+"RadioTuning::bindings[1].key",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC6_TUNE_LOW",
+"RadioTuning::bindings[1].low",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC6_TUNE_HIGH",
+"RadioTuning::bindings[1].high",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC6_TUNE_LEVELS",
+"RadioTuning::bindings[1].levels",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC7_TUNE_KEY",
+"RadioTuning::bindings[2].key",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC7_TUNE_LOW",
+"RadioTuning::bindings[2].low",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC7_TUNE_HIGH",
+"RadioTuning::bindings[2].high",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC7_TUNE_LEVELS",
+"RadioTuning::bindings[2].levels",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC8_TUNE_KEY",
+"RadioTuning::bindings[3].key",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC8_TUNE_LOW",
+"RadioTuning::bindings[3].low",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC8_TUNE_HIGH",
+"RadioTuning::bindings[3].high",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"RC8_TUNE_LEVELS",
+"RadioTuning::bindings[3].levels",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"SD",
+"RC tuning",
+"专用流程",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"flight_mode",
+"ControlParameters::flight_mode",
+"Storage、Parameters",
+"Storage、Parameters、Startup、FlightMgr",
+"无",
+"SD",
+"Control",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"roll_controller",
+"ControlParameters::roll_controller",
+"Storage、Parameters",
+"Storage、Parameters、Startup、FlightMgr",
+"无",
+"SD",
+"Control",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Kp_roll_angle",
+"ControlParameters::Kp_roll_angle",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Ki_roll_angle",
+"ControlParameters::Ki_roll_angle",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Kp_pitch_angle",
+"ControlParameters::Kp_pitch_angle",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Ki_pitch_angle",
+"ControlParameters::Ki_pitch_angle",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"B_loop_roll",
+"ControlParameters::B_loop_roll",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"B_loop_pitch",
+"ControlParameters::B_loop_pitch",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Kp_roll_rate",
+"ControlParameters::Kp_roll_rate",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Ki_roll_rate",
+"ControlParameters::Ki_roll_rate",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Kd_roll_rate",
+"ControlParameters::Kd_roll_rate",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Kff_roll_rate",
+"ControlParameters::Kff_roll_rate",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Kp_pitch_rate",
+"ControlParameters::Kp_pitch_rate",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Ki_pitch_rate",
+"ControlParameters::Ki_pitch_rate",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Kd_pitch_rate",
+"ControlParameters::Kd_pitch_rate",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Kff_pitch_rate",
+"ControlParameters::Kff_pitch_rate",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Kp_yaw",
+"ControlParameters::Kp_yaw_rate",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Ki_yaw",
+"ControlParameters::Ki_yaw_rate",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Kd_yaw",
+"ControlParameters::Kd_yaw_rate",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Kff_yaw_rate",
+"ControlParameters::Kff_yaw_rate",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Kp_Flap",
+"ControlParameters::Kp_Flap",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Configuration",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"configurationAngle",
+"ControlParameters::configurationAngle",
+"Storage、Parameters",
+"Storage、Parameters、Startup、FlightMgr、Logger",
+"有 · 转 rad",
+"SD",
+"Configuration",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"configurationControlScale",
+"ControlParameters::configurationControlScale",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl、Logger",
+"有",
+"SD",
+"Configuration",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Kp_FLAP_RATE",
+"ControlParameters::Kp_FLAP_RATE",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Configuration",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Ki_FLAP_RATE",
+"ControlParameters::Ki_FLAP_RATE",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Configuration",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Kff_FLAP_RATE",
+"ControlParameters::Kff_FLAP_RATE",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Configuration",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"indi_pitch_q_gain",
+"ControlParameters::indi_pitch_q_gain",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"INDI",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"indi_pitch_effectiveness",
+"ControlParameters::indi_pitch_effectiveness",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"INDI",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"usb_commandlink_debug",
+"commandLinkDebug",
+"Storage、Parameters",
+"Storage、Parameters、Links",
+"无",
+"SD",
+"Debug",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"usb_sensorlink_debug",
+"sensorLinkDebug",
+"Storage、Parameters",
+"Storage、Parameters、Links",
+"无",
+"SD",
+"Debug",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"k_Clp",
+"ControlParameters::k_Clp",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Control",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"brake_enabled",
+"ControlParameters::brake_enabled",
+"Storage、Parameters",
+"Storage、Parameters、Startup、FlightMgr",
+"无",
+"SD",
+"Control",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"brake_aileron_offset",
+"ControlParameters::brake_aileron_offset",
+"Storage、Parameters",
+"Storage、Parameters、Mixer",
+"无",
+"SD",
+"Control",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"elevator_aileron_gain",
+"ControlParameters::elevator_aileron_gain",
+"Storage、Parameters",
+"Storage、Parameters、Mixer",
+"无",
+"SD",
+"Control",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"i_limit_roll_angle",
+"ControlParameters::i_limit_roll_angle",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"i_limit_roll_rate",
+"ControlParameters::i_limit_roll_rate",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"i_limit_pitch_angle",
+"ControlParameters::i_limit_pitch_angle",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"i_limit_pitch_rate",
+"ControlParameters::i_limit_pitch_rate",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"i_limit_yaw_rate",
+"ControlParameters::i_limit_yaw_rate",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Attitude",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"i_limit_FLAP_RATE",
+"ControlParameters::i_limit_FLAP_RATE",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Configuration",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"maxRoll",
+"ControlParameters::maxRoll",
+"Storage、Parameters",
+"Storage、Parameters、Startup、FlightMgr",
+"无",
+"SD",
+"Control",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Trim_pitch_angle",
+"ControlParameters::Trim_pitch_angle",
+"Storage、Parameters",
+"Storage、Parameters、Startup、FlightMgr",
+"无",
+"SD",
+"Control",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"maxPitch",
+"ControlParameters::maxPitch",
+"Storage、Parameters",
+"Storage、Parameters、Startup、FlightMgr",
+"无",
+"SD",
+"Control",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"maxYawRate",
+"ControlParameters::maxYawRate",
+"Storage、Parameters",
+"Storage、Parameters、Startup、FlightMgr",
+"无",
+"SD",
+"Control",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"roll_pid_lpf_fc",
+"ControlParameters::roll_pid_lpf_fc",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Control",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"roll_pid_dot_lpf_fc",
+"ControlParameters::roll_pid_dot_lpf_fc",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Control",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pitch_des_local_rate_lpf_fc",
+"ControlParameters::pitch_des_local_rate_lpf_fc",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Control",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"indi_pitch_up_deg",
+"ControlParameters::indi_pitch_up_deg",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"INDI",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"indi_pitch_down_deg",
+"ControlParameters::indi_pitch_down_deg",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"INDI",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"indi_pitch_servo_delay_ms",
+"ControlParameters::indi_pitch_servo_delay_ms",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"INDI",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"indi_pitch_servo_tau_ms",
+"ControlParameters::indi_pitch_servo_tau_ms",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"INDI",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"indi_pitch_rate_limit_rad_s",
+"ControlParameters::indi_pitch_rate_limit_rad_s",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"INDI",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"indi_pitch_cmd_lpf_fc_hz",
+"ControlParameters::indi_pitch_cmd_lpf_fc_hz",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"INDI",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_servo1_min_us",
+"pwm_servo1_min_us",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_channel1_trim",
+"pwm_channel1_trim",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_servo1_max_us",
+"pwm_servo1_max_us",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_channel1_rev",
+"pwm_channel1_rev",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_channel1_mode",
+"pwm_channel1_mode",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_servo2_min_us",
+"pwm_servo2_min_us",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_channel2_trim",
+"pwm_channel2_trim",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_servo2_max_us",
+"pwm_servo2_max_us",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_channel2_rev",
+"pwm_channel2_rev",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_channel2_mode",
+"pwm_channel2_mode",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_servo3_min_us",
+"pwm_servo3_min_us",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer、ImuBasedControl",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_channel3_trim",
+"pwm_channel3_trim",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer、ImuBasedControl",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_servo3_max_us",
+"pwm_servo3_max_us",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer、ImuBasedControl",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_channel3_rev",
+"pwm_channel3_rev",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer、ImuBasedControl",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_channel3_mode",
+"pwm_channel3_mode",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer、ImuBasedControl",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_servo4_min_us",
+"pwm_servo4_min_us",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_channel4_trim",
+"pwm_channel4_trim",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_servo4_max_us",
+"pwm_servo4_max_us",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_channel4_rev",
+"pwm_channel4_rev",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_channel4_mode",
+"pwm_channel4_mode",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_servo5_min_us",
+"pwm_servo5_min_us",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_channel5_trim",
+"pwm_channel5_trim",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_servo5_max_us",
+"pwm_servo5_max_us",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_channel5_rev",
+"pwm_channel5_rev",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pwm_channel5_mode",
+"pwm_channel5_mode",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Mixer",
+"无",
+"SD",
+"Actuator",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"pitch_controller",
+"ControlParameters::pitch_controller",
+"Storage、Parameters",
+"Storage、Parameters、Startup、FlightMgr、IMUSensor、Links",
+"无",
+"SD",
+"Control",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"V_cruise",
+"ControlParameters::V_cruise",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"Control",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"airspeed_control_enabled",
+"ControlParameters::airspeed_control_enabled",
+"Storage、Parameters",
+"Storage、Parameters、Startup、IMUSensor、FlightMgr",
+"无",
+"SD",
+"Airspeed",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"airspeed_min",
+"ControlParameters::airspeed_min",
+"Storage、Parameters",
+"Storage、Parameters、AirspeedBasedControl、ImuBasedControl",
+"无",
+"SD",
+"Airspeed",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"airspeed_max",
+"ControlParameters::airspeed_max",
+"Storage、Parameters",
+"Storage、Parameters、AirspeedBasedControl、ImuBasedControl",
+"无",
+"SD",
+"Airspeed",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"throttle_cruise",
+"ControlParameters::throttle_cruise",
+"Storage、Parameters",
+"Storage、Parameters、AirspeedBasedControl",
+"无",
+"SD",
+"Airspeed",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Kp_airspeed",
+"ControlParameters::Kp_airspeed",
+"Storage、Parameters",
+"Storage、Parameters、AirspeedBasedControl",
+"无",
+"SD",
+"Airspeed",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"Ki_airspeed",
+"ControlParameters::Ki_airspeed",
+"Storage、Parameters",
+"Storage、Parameters、AirspeedBasedControl",
+"无",
+"SD",
+"Airspeed",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"airspeed_lpf_hz",
+"ControlParameters::airspeed_lpf_hz",
+"Storage、Parameters",
+"Storage、Parameters、AirspeedSensor",
+"无",
+"SD",
+"Airspeed",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"usb_actuator_output_debug",
+"actuator_output_debug",
+"Storage、Parameters",
+"Storage、Parameters、Telemetry",
+"无",
+"SD",
+"Debug",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"usb_control_mode_debug",
+"control_mode_debug",
+"Storage、Parameters",
+"Storage、Parameters、Telemetry",
+"无",
+"SD",
+"Debug",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"usb_airspeed_debug",
+"airspeed_debug",
+"Storage、Parameters",
+"Storage、Parameters、Telemetry",
+"无",
+"SD",
+"Debug",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"usb_radio_debug",
+"radio_debug",
+"Storage、Parameters",
+"Storage、Parameters、Telemetry",
+"无",
+"SD",
+"Debug",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"usb_desired_state_debug",
+"desired_state_debug",
+"Storage、Parameters",
+"Storage、Parameters、Telemetry",
+"无",
+"SD",
+"Debug",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"usb_configuration_debug",
+"configuration_debug",
+"Storage、Parameters",
+"Storage、Parameters、Telemetry",
+"无",
+"SD",
+"Debug",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"usb_pid_debug",
+"pid_output_debug",
+"Storage、Parameters",
+"Storage、Parameters、Telemetry",
+"无",
+"SD",
+"Debug",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"usb_servo_commands_debug",
+"servo_commands_debug",
+"Storage、Parameters",
+"Storage、Parameters、Telemetry",
+"无",
+"SD",
+"Debug",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"usb_loop_rate_debug",
+"loop_rate_debug",
+"Storage、Parameters",
+"Storage、Parameters、Telemetry",
+"无",
+"SD",
+"Debug",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"usb_gyro_debug",
+"gyro_debug",
+"Storage、Parameters",
+"Storage、Parameters、Telemetry",
+"无",
+"SD",
+"Debug",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"usb_accel_debug",
+"accel_debug",
+"Storage、Parameters",
+"Storage、Parameters、Telemetry",
+"无",
+"SD",
+"Debug",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"usb_attitude_debug",
+"attitude_debug",
+"Storage、Parameters",
+"Storage、Parameters、Telemetry",
+"无",
+"SD",
+"Debug",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"usb_quaternion_debug",
+"quaternion_debug",
+"Storage、Parameters",
+"Storage、Parameters、Telemetry",
+"无",
+"SD",
+"Debug",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"sd_param_save_enabled",
+"ParameterSD::saveEnabled",
+"Storage、Parameters",
+"Storage、Parameters、Startup",
+"无",
+"EEPROM",
+"Storage",
+"即时",
+"—",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"aircraft_id",
+"aircraftIdParameter",
+"Storage、Parameters",
+"Storage、Parameters",
+"无",
+"EEPROM",
+"Aircraft",
+"启动锁存",
+"—",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"imu_accerrorx_6050",
+"calAccGyroData.accBias[0]",
+"Storage、Parameters",
+"Storage、Parameters、Startup",
+"无",
+"EEPROM",
+"IMU Calibration",
+"即时",
+"—",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"imu_accerrory_6050",
+"calAccGyroData.accBias[1]",
+"Storage、Parameters",
+"Storage、Parameters、Startup",
+"无",
+"EEPROM",
+"IMU Calibration",
+"即时",
+"—",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"imu_accerrorz_6050",
+"calAccGyroData.accBias[2]",
+"Storage、Parameters",
+"Storage、Parameters、Startup",
+"无",
+"EEPROM",
+"IMU Calibration",
+"即时",
+"—",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"imu_gyroerrorx_6050",
+"calAccGyroData.gyroBias[0]",
+"Storage、Parameters",
+"Storage、Parameters、Startup",
+"无",
+"EEPROM",
+"IMU Calibration",
+"即时",
+"—",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"imu_gyroerrory_6050",
+"calAccGyroData.gyroBias[1]",
+"Storage、Parameters",
+"Storage、Parameters、Startup",
+"无",
+"EEPROM",
+"IMU Calibration",
+"即时",
+"—",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"imu_gyroerrorz_6050",
+"calAccGyroData.gyroBias[2]",
+"Storage、Parameters",
+"Storage、Parameters、Startup",
+"无",
+"EEPROM",
+"IMU Calibration",
+"即时",
+"—",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"imu_calibration_valid",
+"imuCalibrationValidParameter",
+"Storage、Parameters",
+"Storage、Parameters、Startup",
+"无",
+"EEPROM",
+"IMU Calibration",
+"专用流程",
+"—",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"imu_calibration_model",
+"imuCalibrationModelParameter",
+"Storage、Parameters",
+"Storage、Parameters、Startup",
+"无",
+"EEPROM",
+"IMU Calibration",
+"专用流程",
+"—",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"imu_calibration_crc",
+"imuCalibrationChecksumParameter",
+"Storage、Parameters",
+"Storage、Parameters、Startup",
+"无",
+"EEPROM",
+"IMU Calibration",
+"专用流程",
+"—",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"mt6701_zero",
+"relativeAngle_offset",
+"Storage、Parameters",
+"Storage、Parameters、Startup、Logger、HMI",
+"无",
+"EEPROM",
+"Sensors",
+"即时",
+"—",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"ibs_roll_increment_gain",
+"ControlParameters::ibs_roll_increment_gain",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"IBS",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"indi_pitch_increment_gain",
+"ControlParameters::indi_pitch_increment_gain",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"INDI",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"indi_pitch_eff_ref_mps",
+"ControlParameters::indi_pitch_eff_ref_mps",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"INDI",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"ibs_roll_eff_a",
+"ControlParameters::ibs_roll_eff_a",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"IBS",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"ibs_roll_eff_b",
+"ControlParameters::ibs_roll_eff_b",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"IBS",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"ibs_roll_eff_c",
+"ControlParameters::ibs_roll_eff_c",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"IBS",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"ibs_roll_eff_ref_mps",
+"ControlParameters::ibs_roll_eff_ref_mps",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"IBS",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"ibs_roll_up_deg",
+"ControlParameters::ibs_roll_up_deg",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl、Mixer",
+"无",
+"SD",
+"IBS",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"ibs_roll_down_deg",
+"ControlParameters::ibs_roll_down_deg",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl、Mixer",
+"无",
+"SD",
+"IBS",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"ibs_roll_servo_delay_ms",
+"ControlParameters::ibs_roll_servo_delay_ms",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"IBS",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"ibs_roll_servo_tau_ms",
+"ControlParameters::ibs_roll_servo_tau_ms",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"IBS",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"ibs_roll_rate_limit_rad_s",
+"ControlParameters::ibs_roll_rate_limit_rad_s",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"IBS",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+],
+[
+"ibs_roll_segment_length_m",
+"ControlParameters::ibs_roll_segment_length_m",
+"Storage、Parameters",
+"Storage、Parameters、ImuBasedControl",
+"无",
+"SD",
+"IBS",
+"即时",
+"可选",
+"src/parameters/parameter_registry.cpp"
+]
+],
+"log": [
+[
+"1",
+"current_time",
+"current_time",
+"Mixer、Logger",
+"混控时钟；无新输出时用 micros() 和 0",
+"current_time、dt",
+"src/logger/flight_log_fields.inc"
+],
+[
+"2",
+"dt",
+"dt",
+"Mixer、Logger",
+"混控时钟；无新输出时用 micros() 和 0",
+"current_time、dt",
+"src/logger/flight_log_fields.inc"
+],
+[
+"3",
+"quat[0]",
+"quat[0]",
+"IMUSensor",
+"mixedInput.imu.quat[0] 或实时 quat[0]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"4",
+"quat[1]",
+"quat[1]",
+"IMUSensor",
+"mixedInput.imu.quat[1] 或实时 quat[1]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"5",
+"quat[2]",
+"quat[2]",
+"IMUSensor",
+"mixedInput.imu.quat[2] 或实时 quat[2]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"6",
+"quat[3]",
+"quat[3]",
+"IMUSensor",
+"mixedInput.imu.quat[3] 或实时 quat[3]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"7",
+"att[0]",
+"att[0]",
+"IMUSensor",
+"mixedInput.imu.att[0] 或实时 att[0]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"8",
+"att[1]",
+"att[1]",
+"IMUSensor",
+"mixedInput.imu.att[1] 或实时 att[1]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"9",
+"att[2]",
+"att[2]",
+"IMUSensor",
+"mixedInput.imu.att[2] 或实时 att[2]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"10",
+"ang_vel[0]",
+"ang_vel[0]",
+"IMUSensor",
+"mixedInput.imu.ang_vel[0] 或实时 ang_vel[0]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"11",
+"ang_vel[1]",
+"ang_vel[1]",
+"IMUSensor",
+"mixedInput.imu.ang_vel[1] 或实时 ang_vel[1]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"12",
+"ang_vel[2]",
+"ang_vel[2]",
+"IMUSensor",
+"mixedInput.imu.ang_vel[2] 或实时 ang_vel[2]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"13",
+"ang_vel_filtered[0]",
+"ang_vel_filtered[0]",
+"IMUSensor",
+"mixedInput.imu.ang_vel_filtered[0] 或实时 ang_vel_filtered[0]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"14",
+"ang_vel_filtered[1]",
+"ang_vel_filtered[1]",
+"IMUSensor",
+"mixedInput.imu.ang_vel_filtered[1] 或实时 ang_vel_filtered[1]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"15",
+"ang_vel_filtered[2]",
+"ang_vel_filtered[2]",
+"IMUSensor",
+"mixedInput.imu.ang_vel_filtered[2] 或实时 ang_vel_filtered[2]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"16",
+"ang_acc[0]",
+"ang_acc[0]",
+"IMUSensor",
+"mixedInput.imu.ang_acc[0] 或实时 ang_acc[0]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"17",
+"ang_acc[1]",
+"ang_acc[1]",
+"IMUSensor",
+"mixedInput.imu.ang_acc[1] 或实时 ang_acc[1]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"18",
+"ang_acc[2]",
+"ang_acc[2]",
+"IMUSensor",
+"mixedInput.imu.ang_acc[2] 或实时 ang_acc[2]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"19",
+"acc[0]",
+"acc[0]",
+"IMUSensor",
+"mixedInput.imu.acc[0] 或实时 acc[0]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"20",
+"acc[1]",
+"acc[1]",
+"IMUSensor",
+"mixedInput.imu.acc[1] 或实时 acc[1]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"21",
+"acc[2]",
+"acc[2]",
+"IMUSensor",
+"mixedInput.imu.acc[2] 或实时 acc[2]",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"22",
+"airspeed",
+"airspeed",
+"AirspeedSensor、Logger",
+"published → active → 辅助测量",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"23",
+"relativeAngle_raw",
+"relativeAngle_raw",
+"Rotate、Logger",
+"published → active → 辅助测量",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"24",
+"relativeAngle_ready",
+"relativeAngle_ready",
+"Rotate、Logger",
+"published → active → 辅助测量",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"25",
+"rotateSensorValid()",
+"rotateValid",
+"Rotate、Logger",
+"published → active → 辅助测量",
+"惯导、空速、角度和有效位",
+"src/logger/flight_log_fields.inc"
+],
+[
+"26",
+"radio_channel1_normalized",
+"radioNormalized[0]",
+"Radio、Parameters",
+"通道锁存或标定后重算",
+"八路归一化遥控",
+"src/logger/flight_log_fields.inc"
+],
+[
+"27",
+"radio_channel2_normalized",
+"radioNormalized[1]",
+"Radio、Parameters",
+"通道锁存或标定后重算",
+"八路归一化遥控",
+"src/logger/flight_log_fields.inc"
+],
+[
+"28",
+"radio_channel3_normalized",
+"radioNormalized[2]",
+"Radio、Parameters",
+"通道锁存或标定后重算",
+"八路归一化遥控",
+"src/logger/flight_log_fields.inc"
+],
+[
+"29",
+"radio_channel4_normalized",
+"radioNormalized[3]",
+"Radio、Parameters",
+"通道锁存或标定后重算",
+"八路归一化遥控",
+"src/logger/flight_log_fields.inc"
+],
+[
+"30",
+"radio_channel5_normalized",
+"radioNormalized[4]",
+"Radio、Parameters",
+"通道锁存或标定后重算",
+"八路归一化遥控",
+"src/logger/flight_log_fields.inc"
+],
+[
+"31",
+"radio_channel6_normalized",
+"radioNormalized[5]",
+"Radio、Parameters",
+"通道锁存或标定后重算",
+"八路归一化遥控",
+"src/logger/flight_log_fields.inc"
+],
+[
+"32",
+"radio_channel7_normalized",
+"radioNormalized[6]",
+"Radio、Parameters",
+"通道锁存或标定后重算",
+"八路归一化遥控",
+"src/logger/flight_log_fields.inc"
+],
+[
+"33",
+"radio_channel8_normalized",
+"radioNormalized[7]",
+"Radio、Parameters",
+"通道锁存或标定后重算",
+"八路归一化遥控",
+"src/logger/flight_log_fields.inc"
+],
+[
+"34",
+"ActuatorOutput[0]",
+"ActuatorOutput[0]",
+"Mixer",
+"最终 PWM 命令（µs）",
+"ActuatorOutput[0…4]",
+"src/logger/flight_log_fields.inc"
+],
+[
+"35",
+"ActuatorOutput[1]",
+"ActuatorOutput[1]",
+"Mixer",
+"最终 PWM 命令（µs）",
+"ActuatorOutput[0…4]",
+"src/logger/flight_log_fields.inc"
+],
+[
+"36",
+"ActuatorOutput[2]",
+"ActuatorOutput[2]",
+"Mixer",
+"最终 PWM 命令（µs）",
+"ActuatorOutput[0…4]",
+"src/logger/flight_log_fields.inc"
+],
+[
+"37",
+"ActuatorOutput[3]",
+"ActuatorOutput[3]",
+"Mixer",
+"最终 PWM 命令（µs）",
+"ActuatorOutput[0…4]",
+"src/logger/flight_log_fields.inc"
+],
+[
+"38",
+"ActuatorOutput[4]",
+"ActuatorOutput[4]",
+"Mixer",
+"最终 PWM 命令（µs）",
+"ActuatorOutput[0…4]",
+"src/logger/flight_log_fields.inc"
+],
+[
+"39",
+"currentFlightMode",
+"currentFlightMode",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"模式、控制选择、构型和制动",
+"src/logger/flight_log_fields.inc"
+],
+[
+"40",
+"previousFlightMode",
+"previousFlightMode",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"模式、控制选择、构型和制动",
+"src/logger/flight_log_fields.inc"
+],
+[
+"41",
+"activePitchController",
+"activePitchController",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"模式、控制选择、构型和制动",
+"src/logger/flight_log_fields.inc"
+],
+[
+"42",
+"previousPitchController",
+"previousPitchController",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"模式、控制选择、构型和制动",
+"src/logger/flight_log_fields.inc"
+],
+[
+"43",
+"mixerStrategyCommand",
+"mixerStrategyCommand",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"模式、控制选择、构型和制动",
+"src/logger/flight_log_fields.inc"
+],
+[
+"44",
+"configurationControlScale",
+"configurationControlScale",
+"Storage、Parameters",
+"ControlParameters::configurationControlScale",
+"模式、控制选择、构型和制动",
+"src/logger/flight_log_fields.inc"
+],
+[
+"45",
+"configurationAngle",
+"configurationAngle",
+"Storage、Parameters",
+"ControlParameters::configurationAngle · 度转 rad",
+"模式、控制选择、构型和制动",
+"src/logger/flight_log_fields.inc"
+],
+[
+"46",
+"brakeEnabled",
+"brakeEnabled",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"模式、控制选择、构型和制动",
+"src/logger/flight_log_fields.inc"
+],
+[
+"47",
+"controlModeChanged",
+"controlModeChanged",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"模式、控制选择、构型和制动",
+"src/logger/flight_log_fields.inc"
+],
+[
+"48",
+"manual_input[0]",
+"manual_input[0]",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"manual_input、targets",
+"src/logger/flight_log_fields.inc"
+],
+[
+"49",
+"manual_input[1]",
+"manual_input[1]",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"manual_input、targets",
+"src/logger/flight_log_fields.inc"
+],
+[
+"50",
+"manual_input[2]",
+"manual_input[2]",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"manual_input、targets",
+"src/logger/flight_log_fields.inc"
+],
+[
+"51",
+"manual_input[3]",
+"manual_input[3]",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"manual_input、targets",
+"src/logger/flight_log_fields.inc"
+],
+[
+"52",
+"targets.roll",
+"targets.roll",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"manual_input、targets",
+"src/logger/flight_log_fields.inc"
+],
+[
+"53",
+"targets.pitch",
+"targets.pitch",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"manual_input、targets",
+"src/logger/flight_log_fields.inc"
+],
+[
+"54",
+"targets.yawRate",
+"targets.yawRate",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"manual_input、targets",
+"src/logger/flight_log_fields.inc"
+],
+[
+"55",
+"targets.throttle",
+"targets.throttle",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"manual_input、targets",
+"src/logger/flight_log_fields.inc"
+],
+[
+"56",
+"targets.configuration[0]",
+"targets.configuration[0]",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"manual_input、targets",
+"src/logger/flight_log_fields.inc"
+],
+[
+"57",
+"targets.configuration[1]",
+"targets.configuration[1]",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"manual_input、targets",
+"src/logger/flight_log_fields.inc"
+],
+[
+"58",
+"targets.configuration[2]",
+"targets.configuration[2]",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"manual_input、targets",
+"src/logger/flight_log_fields.inc"
+],
+[
+"59",
+"targets.configuration[3]",
+"targets.configuration[3]",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"manual_input、targets",
+"src/logger/flight_log_fields.inc"
+],
+[
+"60",
+"targets.configuration[4]",
+"targets.configuration[4]",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"manual_input、targets",
+"src/logger/flight_log_fields.inc"
+],
+[
+"61",
+"targets.configuration[5]",
+"targets.configuration[5]",
+"FlightMgr、IMUSensor、Mixer",
+"控制意图及切换版本 → latchControlIntent",
+"manual_input、targets",
+"src/logger/flight_log_fields.inc"
+],
+[
+"62",
+"equivalentRollControlOutput.pidOutput",
+"equivalentRollControlOutput.pidOutput",
+"ImuBasedControl、Mixer",
+"completed → equivalentRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"63",
+"equivalentRollControlOutput.filteredPidOutput",
+"equivalentRollControlOutput.filteredPidOutput",
+"ImuBasedControl、Mixer",
+"completed → equivalentRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"64",
+"equivalentRollControlOutput.filteredPidOutputDerivative",
+"equivalentRollControlOutput.filteredPidOutputDerivative",
+"ImuBasedControl、Mixer",
+"completed → equivalentRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"65",
+"equivalentRollControlOutput.equivalentRollAngle",
+"equivalentRollControlOutput.equivalentRollAngle",
+"ImuBasedControl、Mixer",
+"completed → equivalentRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"66",
+"equivalentRollControlOutput.rateTarget",
+"equivalentRollControlOutput.rateTarget",
+"ImuBasedControl、Mixer",
+"completed → equivalentRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"67",
+"equivalentRollControlOutput.equivalentRollRate",
+"equivalentRollControlOutput.equivalentRollRate",
+"ImuBasedControl、Mixer",
+"completed → equivalentRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"68",
+"segmentedRollControlOutput.selected",
+"segmentedRollControlOutput.selected",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"69",
+"segmentedRollControlOutput.valid",
+"segmentedRollControlOutput.valid",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"70",
+"segmentedRollControlOutput.angleTarget[0]",
+"segmentedRollControlOutput.angleTarget[0]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"71",
+"segmentedRollControlOutput.angleTarget[1]",
+"segmentedRollControlOutput.angleTarget[1]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"72",
+"segmentedRollControlOutput.angleTarget[2]",
+"segmentedRollControlOutput.angleTarget[2]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"73",
+"segmentedRollControlOutput.angleTarget[3]",
+"segmentedRollControlOutput.angleTarget[3]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"74",
+"segmentedRollControlOutput.angleTarget[4]",
+"segmentedRollControlOutput.angleTarget[4]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"75",
+"segmentedRollControlOutput.angleTarget[5]",
+"segmentedRollControlOutput.angleTarget[5]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"76",
+"segmentedRollControlOutput.angleMean[0]",
+"segmentedRollControlOutput.angleMean[0]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"77",
+"segmentedRollControlOutput.angleMean[1]",
+"segmentedRollControlOutput.angleMean[1]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"78",
+"segmentedRollControlOutput.angleMean[2]",
+"segmentedRollControlOutput.angleMean[2]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"79",
+"segmentedRollControlOutput.angleMean[3]",
+"segmentedRollControlOutput.angleMean[3]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"80",
+"segmentedRollControlOutput.angleMean[4]",
+"segmentedRollControlOutput.angleMean[4]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"81",
+"segmentedRollControlOutput.angleMean[5]",
+"segmentedRollControlOutput.angleMean[5]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"82",
+"segmentedRollControlOutput.rateTarget[0]",
+"segmentedRollControlOutput.rateTarget[0]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"83",
+"segmentedRollControlOutput.rateTarget[1]",
+"segmentedRollControlOutput.rateTarget[1]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"84",
+"segmentedRollControlOutput.rateTarget[2]",
+"segmentedRollControlOutput.rateTarget[2]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"85",
+"segmentedRollControlOutput.rateTarget[3]",
+"segmentedRollControlOutput.rateTarget[3]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"86",
+"segmentedRollControlOutput.rateTarget[4]",
+"segmentedRollControlOutput.rateTarget[4]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"87",
+"segmentedRollControlOutput.rateTarget[5]",
+"segmentedRollControlOutput.rateTarget[5]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"88",
+"segmentedRollControlOutput.rateMean[0]",
+"segmentedRollControlOutput.rateMean[0]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"89",
+"segmentedRollControlOutput.rateMean[1]",
+"segmentedRollControlOutput.rateMean[1]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"90",
+"segmentedRollControlOutput.rateMean[2]",
+"segmentedRollControlOutput.rateMean[2]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"91",
+"segmentedRollControlOutput.rateMean[3]",
+"segmentedRollControlOutput.rateMean[3]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"92",
+"segmentedRollControlOutput.rateMean[4]",
+"segmentedRollControlOutput.rateMean[4]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"93",
+"segmentedRollControlOutput.rateMean[5]",
+"segmentedRollControlOutput.rateMean[5]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"94",
+"segmentedRollControlOutput.pidOutputs[0]",
+"segmentedRollControlOutput.pidOutputs[0]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"95",
+"segmentedRollControlOutput.pidOutputs[1]",
+"segmentedRollControlOutput.pidOutputs[1]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"96",
+"segmentedRollControlOutput.pidOutputs[2]",
+"segmentedRollControlOutput.pidOutputs[2]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"97",
+"segmentedRollControlOutput.pidOutputs[3]",
+"segmentedRollControlOutput.pidOutputs[3]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"98",
+"segmentedRollControlOutput.pidOutputs[4]",
+"segmentedRollControlOutput.pidOutputs[4]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"99",
+"segmentedRollControlOutput.pidOutputs[5]",
+"segmentedRollControlOutput.pidOutputs[5]",
+"ImuBasedControl、Mixer",
+"completed → segmentedRollControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"100",
+"pitchPidControlOutput.pidOutput",
+"pitchPidControlOutput.pidOutput",
+"ImuBasedControl、Mixer",
+"completed → pitchPidControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"101",
+"pitchPidControlOutput.rateTarget",
+"pitchPidControlOutput.rateTarget",
+"ImuBasedControl、Mixer",
+"completed → pitchPidControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"102",
+"pitchIndiControlOutput.q_dot_ref",
+"pitchIndiControlOutput.q_dot_ref",
+"ImuBasedControl、Mixer",
+"completed → pitchIndiControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"103",
+"pitchIndiControlOutput.q_ref",
+"pitchIndiControlOutput.q_ref",
+"ImuBasedControl、Mixer",
+"completed → pitchIndiControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"104",
+"pitchIndiControlOutput.q_f",
+"pitchIndiControlOutput.q_f",
+"ImuBasedControl、Mixer",
+"completed → pitchIndiControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"105",
+"pitchIndiControlOutput.isValid",
+"pitchIndiControlOutput.isValid",
+"ImuBasedControl、Mixer",
+"completed → pitchIndiControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"106",
+"pitchIndiControlOutput.indiOutput",
+"pitchIndiControlOutput.indiOutput",
+"ImuBasedControl、Mixer",
+"completed → pitchIndiControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"107",
+"pitchIndiControlOutput.q_dot_meas",
+"pitchIndiControlOutput.q_dot_meas",
+"ImuBasedControl、Mixer",
+"completed → pitchIndiControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"108",
+"pitchIndiControlOutput.delta_e_cmd",
+"pitchIndiControlOutput.delta_e_cmd",
+"ImuBasedControl、Mixer",
+"completed → pitchIndiControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"109",
+"pitchIndiControlOutput.delta_e_hat",
+"pitchIndiControlOutput.delta_e_hat",
+"ImuBasedControl、Mixer",
+"completed → pitchIndiControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"110",
+"rollDampingControlOutput.dampingCommand",
+"rollDampingControlOutput.dampingCommand",
+"ImuBasedControl、Mixer",
+"completed → rollDampingControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"111",
+"rollDampingControlOutput.rateTarget",
+"rollDampingControlOutput.rateTarget",
+"ImuBasedControl、Mixer",
+"completed → rollDampingControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"112",
+"yawRateControlOutput.pidOutput",
+"yawRateControlOutput.pidOutput",
+"ImuBasedControl、Mixer",
+"completed → yawRateControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"113",
+"yawRateControlOutput.proportionalTerm",
+"yawRateControlOutput.proportionalTerm",
+"ImuBasedControl、Mixer",
+"completed → yawRateControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"114",
+"yawRateControlOutput.integralTerm",
+"yawRateControlOutput.integralTerm",
+"ImuBasedControl、Mixer",
+"completed → yawRateControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"115",
+"yawRateControlOutput.derivativeTerm",
+"yawRateControlOutput.derivativeTerm",
+"ImuBasedControl、Mixer",
+"completed → yawRateControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"116",
+"yawRateControlOutput.feedforwardTerm",
+"yawRateControlOutput.feedforwardTerm",
+"ImuBasedControl、Mixer",
+"completed → yawRateControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"117",
+"yawRateControlOutput.rateTarget",
+"yawRateControlOutput.rateTarget",
+"ImuBasedControl、Mixer",
+"completed → yawRateControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"118",
+"throttleControlOutput.throttleCommand",
+"throttleControlOutput.throttleCommand",
+"FlightMgr、AirspeedBasedControl、Mixer",
+"throttleSnapshot → throttleControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"119",
+"throttleControlOutput.airspeedTarget",
+"throttleControlOutput.airspeedTarget",
+"FlightMgr、AirspeedBasedControl、Mixer",
+"throttleSnapshot → throttleControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"120",
+"throttleControlOutput.filteredAirspeed",
+"throttleControlOutput.filteredAirspeed",
+"FlightMgr、AirspeedBasedControl、Mixer",
+"throttleSnapshot → throttleControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"121",
+"throttleControlOutput.airspeedError",
+"throttleControlOutput.airspeedError",
+"FlightMgr、AirspeedBasedControl、Mixer",
+"throttleSnapshot → throttleControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"122",
+"throttleControlOutput.integralTerm",
+"throttleControlOutput.integralTerm",
+"FlightMgr、AirspeedBasedControl、Mixer",
+"throttleSnapshot → throttleControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"123",
+"throttleControlOutput.speedControlActive",
+"throttleControlOutput.speedControlActive",
+"FlightMgr、AirspeedBasedControl、Mixer",
+"throttleSnapshot → throttleControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"124",
+"configurationControlOutput.pidOutputs[0]",
+"configurationControlOutput.pidOutputs[0]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"125",
+"configurationControlOutput.pidOutputs[1]",
+"configurationControlOutput.pidOutputs[1]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"126",
+"configurationControlOutput.pidOutputs[2]",
+"configurationControlOutput.pidOutputs[2]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"127",
+"configurationControlOutput.pidOutputs[3]",
+"configurationControlOutput.pidOutputs[3]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"128",
+"configurationControlOutput.pidOutputs[4]",
+"configurationControlOutput.pidOutputs[4]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"129",
+"configurationControlOutput.pidOutputs[5]",
+"configurationControlOutput.pidOutputs[5]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"130",
+"configurationControlOutput.angleErrors[0]",
+"configurationControlOutput.angleErrors[0]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"131",
+"configurationControlOutput.angleErrors[1]",
+"configurationControlOutput.angleErrors[1]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"132",
+"configurationControlOutput.angleErrors[2]",
+"configurationControlOutput.angleErrors[2]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"133",
+"configurationControlOutput.angleErrors[3]",
+"configurationControlOutput.angleErrors[3]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"134",
+"configurationControlOutput.angleErrors[4]",
+"configurationControlOutput.angleErrors[4]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"135",
+"configurationControlOutput.angleErrors[5]",
+"configurationControlOutput.angleErrors[5]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"136",
+"configurationControlOutput.measuredAngles[0]",
+"configurationControlOutput.measuredAngles[0]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"137",
+"configurationControlOutput.measuredAngles[1]",
+"configurationControlOutput.measuredAngles[1]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"138",
+"configurationControlOutput.measuredAngles[2]",
+"configurationControlOutput.measuredAngles[2]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"139",
+"configurationControlOutput.measuredAngles[3]",
+"configurationControlOutput.measuredAngles[3]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"140",
+"configurationControlOutput.measuredAngles[4]",
+"configurationControlOutput.measuredAngles[4]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"141",
+"configurationControlOutput.measuredAngles[5]",
+"configurationControlOutput.measuredAngles[5]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"142",
+"configurationControlOutput.measuredRates[0]",
+"configurationControlOutput.measuredRates[0]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"143",
+"configurationControlOutput.measuredRates[1]",
+"configurationControlOutput.measuredRates[1]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"144",
+"configurationControlOutput.measuredRates[2]",
+"configurationControlOutput.measuredRates[2]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"145",
+"configurationControlOutput.measuredRates[3]",
+"configurationControlOutput.measuredRates[3]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"146",
+"configurationControlOutput.measuredRates[4]",
+"configurationControlOutput.measuredRates[4]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"147",
+"configurationControlOutput.measuredRates[5]",
+"configurationControlOutput.measuredRates[5]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"148",
+"configurationControlOutput.rateTargets[0]",
+"configurationControlOutput.rateTargets[0]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"149",
+"configurationControlOutput.rateTargets[1]",
+"configurationControlOutput.rateTargets[1]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"150",
+"configurationControlOutput.rateTargets[2]",
+"configurationControlOutput.rateTargets[2]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"151",
+"configurationControlOutput.rateTargets[3]",
+"configurationControlOutput.rateTargets[3]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"152",
+"configurationControlOutput.rateTargets[4]",
+"configurationControlOutput.rateTargets[4]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"153",
+"configurationControlOutput.rateTargets[5]",
+"configurationControlOutput.rateTargets[5]",
+"ImuBasedControl、Mixer",
+"completed → configurationControlOutput",
+"等效与分段滚转、俯仰 PID/INDI、阻尼、偏航、油门、构型",
+"src/logger/flight_log_fields.inc"
+],
+[
+"154",
+"commands.local.aileron1",
+"local.aileron1",
+"Mixer",
+"本机混控逻辑量",
+"commands.local",
+"src/logger/flight_log_fields.inc"
+],
+[
+"155",
+"commands.local.aileron2",
+"local.aileron2",
+"Mixer",
+"本机混控逻辑量",
+"commands.local",
+"src/logger/flight_log_fields.inc"
+],
+[
+"156",
+"commands.local.elevator",
+"local.elevator",
+"Mixer",
+"本机混控逻辑量",
+"commands.local",
+"src/logger/flight_log_fields.inc"
+],
+[
+"157",
+"commands.local.throttle",
+"local.throttle",
+"Mixer",
+"本机混控逻辑量",
+"commands.local",
+"src/logger/flight_log_fields.inc"
+],
+[
+"158",
+"commands.local.rudder",
+"local.rudder",
+"Mixer",
+"本机混控逻辑量",
+"commands.local",
+"src/logger/flight_log_fields.inc"
+],
+[
+"159",
+"wingAttitude[0][0]",
+"wingAttitude[0][0]",
+"Links、Logger",
+"B 槽 · mixedInput.peers 或 att_B[0]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"160",
+"wingAttitude[0][1]",
+"wingAttitude[0][1]",
+"Links、Logger",
+"B 槽 · mixedInput.peers 或 att_B[1]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"161",
+"wingAttitude[1][0]",
+"wingAttitude[1][0]",
+"Links、Logger",
+"C 槽 · mixedInput.peers 或 att_C[0]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"162",
+"wingAttitude[1][1]",
+"wingAttitude[1][1]",
+"Links、Logger",
+"C 槽 · mixedInput.peers 或 att_C[1]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"163",
+"wingAttitude[2][0]",
+"wingAttitude[2][0]",
+"Links、Logger",
+"D 槽 · mixedInput.peers 或 att_D[0]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"164",
+"wingAttitude[2][1]",
+"wingAttitude[2][1]",
+"Links、Logger",
+"D 槽 · mixedInput.peers 或 att_D[1]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"165",
+"wingAttitude[3][0]",
+"wingAttitude[3][0]",
+"Links、Logger",
+"E 槽 · mixedInput.peers 或 att_E[0]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"166",
+"wingAttitude[3][1]",
+"wingAttitude[3][1]",
+"Links、Logger",
+"E 槽 · mixedInput.peers 或 att_E[1]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"167",
+"wingAttitude[4][0]",
+"wingAttitude[4][0]",
+"Links、Logger",
+"F 槽 · mixedInput.peers 或 att_F[0]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"168",
+"wingAttitude[4][1]",
+"wingAttitude[4][1]",
+"Links、Logger",
+"F 槽 · mixedInput.peers 或 att_F[1]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"169",
+"wingAttitude[5][0]",
+"wingAttitude[5][0]",
+"Links、Logger",
+"G 槽 · mixedInput.peers 或 att_G[0]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"170",
+"wingAttitude[5][1]",
+"wingAttitude[5][1]",
+"Links、Logger",
+"G 槽 · mixedInput.peers 或 att_G[1]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"171",
+"wingRollRate[0]",
+"wingRollRate[0]",
+"Links、Logger",
+"B 槽 · mixedInput.peers 或 ang_vel_B[0]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"172",
+"wingRollRate[1]",
+"wingRollRate[1]",
+"Links、Logger",
+"C 槽 · mixedInput.peers 或 ang_vel_C[0]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"173",
+"wingRollRate[2]",
+"wingRollRate[2]",
+"Links、Logger",
+"D 槽 · mixedInput.peers 或 ang_vel_D[0]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"174",
+"wingRollRate[3]",
+"wingRollRate[3]",
+"Links、Logger",
+"E 槽 · mixedInput.peers 或 ang_vel_E[0]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"175",
+"wingRollRate[4]",
+"wingRollRate[4]",
+"Links、Logger",
+"F 槽 · mixedInput.peers 或 ang_vel_F[0]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"176",
+"wingRollRate[5]",
+"wingRollRate[5]",
+"Links、Logger",
+"G 槽 · mixedInput.peers 或 ang_vel_G[0]",
+"wingAttitude、wingRollRate",
+"src/logger/flight_log_fields.inc"
+],
+[
+"177",
+"linkTimes.left.localSendUs",
+"linkTimes.left.localSendUs",
+"Links",
+"bus.timestamps → lastLinkLogTimes()",
+"左右链路时间",
+"src/logger/flight_log_fields.inc"
+],
+[
+"178",
+"linkTimes.left.localReceiveUs",
+"linkTimes.left.localReceiveUs",
+"Links",
+"bus.timestamps → lastLinkLogTimes()",
+"左右链路时间",
+"src/logger/flight_log_fields.inc"
+],
+[
+"179",
+"linkTimes.left.peerSendUs",
+"linkTimes.left.peerSendUs",
+"静态零值",
+"兼容保留，当前未写入对端时间",
+"左右链路时间",
+"src/logger/flight_log_fields.inc"
+],
+[
+"180",
+"linkTimes.left.peerReceiveUs",
+"linkTimes.left.peerReceiveUs",
+"静态零值",
+"兼容保留，当前未写入对端时间",
+"左右链路时间",
+"src/logger/flight_log_fields.inc"
+],
+[
+"181",
+"linkTimes.right.localSendUs",
+"linkTimes.right.localSendUs",
+"Links",
+"bus.timestamps → lastLinkLogTimes()",
+"左右链路时间",
+"src/logger/flight_log_fields.inc"
+],
+[
+"182",
+"linkTimes.right.localReceiveUs",
+"linkTimes.right.localReceiveUs",
+"Links",
+"bus.timestamps → lastLinkLogTimes()",
+"左右链路时间",
+"src/logger/flight_log_fields.inc"
+],
+[
+"183",
+"linkTimes.right.peerSendUs",
+"linkTimes.right.peerSendUs",
+"静态零值",
+"兼容保留，当前未写入对端时间",
+"左右链路时间",
+"src/logger/flight_log_fields.inc"
+],
+[
+"184",
+"linkTimes.right.peerReceiveUs",
+"linkTimes.right.peerReceiveUs",
+"静态零值",
+"兼容保留，当前未写入对端时间",
+"左右链路时间",
+"src/logger/flight_log_fields.inc"
+],
+[
+"185",
+"rollIbsControlOutput.selected",
+"rollIbsControlOutput.selected",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"186",
+"rollIbsControlOutput.valid",
+"rollIbsControlOutput.valid",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"187",
+"rollIbsControlOutput.angleMean[0]",
+"rollIbsControlOutput.angleMean[0]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"188",
+"rollIbsControlOutput.angleMean[1]",
+"rollIbsControlOutput.angleMean[1]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"189",
+"rollIbsControlOutput.angleRef[0]",
+"rollIbsControlOutput.angleRef[0]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"190",
+"rollIbsControlOutput.angleRef[1]",
+"rollIbsControlOutput.angleRef[1]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"191",
+"rollIbsControlOutput.rateMean[0]",
+"rollIbsControlOutput.rateMean[0]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"192",
+"rollIbsControlOutput.rateMean[1]",
+"rollIbsControlOutput.rateMean[1]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"193",
+"rollIbsControlOutput.rateRef[0]",
+"rollIbsControlOutput.rateRef[0]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"194",
+"rollIbsControlOutput.rateRef[1]",
+"rollIbsControlOutput.rateRef[1]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"195",
+"rollIbsControlOutput.acceleration[0]",
+"rollIbsControlOutput.acceleration[0]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"196",
+"rollIbsControlOutput.acceleration[1]",
+"rollIbsControlOutput.acceleration[1]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"197",
+"rollIbsControlOutput.accelerationRef[0]",
+"rollIbsControlOutput.accelerationRef[0]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"198",
+"rollIbsControlOutput.accelerationRef[1]",
+"rollIbsControlOutput.accelerationRef[1]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"199",
+"rollIbsControlOutput.increment[0]",
+"rollIbsControlOutput.increment[0]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"200",
+"rollIbsControlOutput.increment[1]",
+"rollIbsControlOutput.increment[1]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"201",
+"rollIbsControlOutput.deflectionRad[0]",
+"rollIbsControlOutput.deflectionRad[0]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"202",
+"rollIbsControlOutput.deflectionRad[1]",
+"rollIbsControlOutput.deflectionRad[1]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"203",
+"rollIbsControlOutput.deflectionRad[2]",
+"rollIbsControlOutput.deflectionRad[2]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"204",
+"rollIbsControlOutput.estimatedRad[0]",
+"rollIbsControlOutput.estimatedRad[0]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"205",
+"rollIbsControlOutput.estimatedRad[1]",
+"rollIbsControlOutput.estimatedRad[1]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"206",
+"rollIbsControlOutput.estimatedRad[2]",
+"rollIbsControlOutput.estimatedRad[2]",
+"ImuBasedControl、Mixer",
+"completed → rollIbsControlOutput",
+"rollIbsControlOutput",
+"src/logger/flight_log_fields.inc"
+],
+[
+"207",
+"linkTimes.canSync.id",
+"linkTimes.canSync.id",
+"CAN 中断、Links",
+"CAN 对时捕获 → bus.timestamps.canSync",
+"linkTimes.canSync",
+"src/storage/flight_log.cpp"
+],
+[
+"208",
+"linkTimes.canSync.localUs",
+"linkTimes.canSync.localUs",
+"CAN 中断、Links",
+"CAN 对时捕获 → bus.timestamps.canSync",
+"linkTimes.canSync",
+"src/storage/flight_log.cpp"
+],
+[
+"209",
+"gps.online",
+"gps.online",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"210",
+"gps.valid",
+"gps.valid",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"211",
+"gps.receivedMs",
+"gps.receivedMs",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"212",
+"gps.lastValidMs",
+"gps.lastValidMs",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"213",
+"gps.raw.towMs",
+"gps.raw.towMs",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"214",
+"gps.raw.utcValid",
+"gps.raw.utcValid",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"215",
+"gps.raw.utcDate",
+"gps.raw.utcDate",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"216",
+"gps.raw.utcHms",
+"gps.raw.utcHms",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"217",
+"gps.raw.nano",
+"gps.raw.nano",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"218",
+"gps.raw.fixType",
+"gps.raw.fixType",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"219",
+"gps.raw.fixOk",
+"gps.raw.fixOk",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"220",
+"gps.raw.satellites",
+"gps.raw.satellites",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"221",
+"gps.raw.latE7",
+"gps.raw.latE7",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"222",
+"gps.raw.lonE7",
+"gps.raw.lonE7",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"223",
+"gps.raw.hMsl",
+"gps.raw.hMsl",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"224",
+"gps.raw.velocity[0]",
+"gps.raw.velocity[0]",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"225",
+"gps.raw.velocity[1]",
+"gps.raw.velocity[1]",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"226",
+"gps.raw.velocity[2]",
+"gps.raw.velocity[2]",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"227",
+"gps.raw.groundSpeed",
+"gps.raw.groundSpeed",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"228",
+"gps.raw.courseValid",
+"gps.raw.courseValid",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"229",
+"gps.raw.course",
+"gps.raw.course",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"230",
+"gps.raw.courseAcc",
+"gps.raw.courseAcc",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"231",
+"gps.raw.hAcc",
+"gps.raw.hAcc",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"232",
+"gps.raw.vAcc",
+"gps.raw.vAcc",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"233",
+"gps.raw.sAcc",
+"gps.raw.sAcc",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"234",
+"gps.raw.pdop",
+"gps.raw.pdop",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"235",
+"gps.hMsl",
+"gps.hMsl",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"236",
+"gps.velocity[0]",
+"gps.velocity[0]",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"237",
+"gps.velocity[1]",
+"gps.velocity[1]",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"238",
+"gps.velocity[2]",
+"gps.velocity[2]",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+],
+[
+"239",
+"gps.groundSpeed",
+"gps.groundSpeed",
+"GPS",
+"Gps::published → Gps::read()",
+"gps",
+"src/storage/flight_log.cpp"
+]
+]
+};
+const names={tasks:'线程总表',variables:'变量读写',params:'注册参数',log:'飞行 CSV'};
+const titles={
+ tasks:['线程','优先级','栈深 / 字','创建条件','唤醒方式','主要输入','主要产出','源码'],
+ variables:['对象或成员','形态','写入','读取','飞行 CSV','含义与边界','分组','源码'],
+ params:['参数名','绑定变量','写入','读取','飞行 CSV','介质','分组','生效','CAN 同步','源码'],
+ log:['列号','CSV 列名','服务样本字段','上游任务或来源','取数路径','字段组','源码']};
+const tips={
+ tasks:'点击线程名可查看它直接读写的变量。Startup 一次性运行，HIL 是仿真会话任务。栈深单位为 32 位字。各 PID、INDI、IBS 均在任务内调用。',
+ variables:'可按写入者或读取者筛选。整包表示一次复制，分域表示按成员分别更新。快照表示进入服务样本但 CSV 没有同名字段。单击写入或读取栏中的线程名可反查。',
+ params:'Storage 启动时装载，Parameters 处理运行期修改。两者也经注册表读值。CAN 可选表示能够加入本机 32 项清单，勾选后广播键值。飞行 CSV 仅直接记录两个构型参数。',
+ log:'所有列均由 Logger 取样，Storage 写卡。此处列出更上游的计算和发布任务。前 206 列与仿真二进制载荷共用，另有两列 CAN 对时及 31 列 GPS。'};
+const $=s=>document.querySelector(s);
+const el=(tag,txt,cls)=>{let n=document.createElement(tag);if(txt!=null)n.textContent=txt;if(cls)n.className=cls;return n};
+const [q,actor,side,group,shape,logtype]=['#q','#actor','#side','#group','#shape','#logtype'].map($);
+let tab='tasks', rows=[];
+const split=s=>s.split('、');
+const groupIdx=()=>tab==='log'?5:tab==='tasks'?3:6;
+const shapeIdx=()=>tab==='variables'?1:5;
+const people=(r)=>tab==='log'?split(r[3]).concat('Logger','Storage'):split(r[2]).concat(split(r[3]));
+function options(box,items,first,selected=''){
+ box.replaceChildren(new Option(first,''),...Array.from(new Set(items),v=>new Option(v,v)));
+ box.value=Array.from(box.options).some(o=>o.value===selected)?selected:'';
+}
+function switchTo(key,who='',dir=''){
+ tab=Object.hasOwn(data,key)?key:'tasks';
+ const multi=tab==='variables'||tab==='params';
+ const all=data[tab];
+ q.value='';
+ for(const b of $('#tabs').children)b.setAttribute('aria-pressed',String(b.dataset.key===tab));
+ actor.hidden=tab==='tasks';side.hidden=!multi;shape.hidden=!multi;logtype.hidden=!multi;
+ options(actor,actor.hidden?[]:all.flatMap(people),'所有线程和来源',who);
+ options(side,['写入','读取'],'读或写',dir);
+ options(group,all.map(r=>r[groupIdx()]),tab==='tasks'?'全部创建条件':'所有分组');
+ options(shape,multi?all.map(r=>r[shapeIdx()]):[],tab==='variables'?'所有形态':'所有介质');
+ options(logtype,multi?all.map(r=>r[4]):[],'全部记录情况');
+ $('#hint').textContent=tips[tab];
+ const tr=el('tr');titles[tab].forEach(t=>tr.append(el('th',t)));$('thead').replaceChildren(tr);
+ if(location.hash!=='#'+tab)history.replaceState(null,'','#'+tab);
+ render();
+}
+function choose(who,dir){
+ if(tab==='tasks')switchTo('variables',who);
+ else{actor.value=who;side.value=dir;render()}
+}
+function render(){
+ const words=q.value.trim().toLowerCase().split(/\s+/);
+ rows=data[tab].filter(r=>{
+  if(group.value&&r[groupIdx()]!==group.value)return false;
+  if(shape.value&&r[shapeIdx()]!==shape.value)return false;
+  if(logtype.value&&r[4]!==logtype.value)return false;
+  if(actor.value&&!(side.value?split(r[side.value==='写入'?2:3]):people(r)).includes(actor.value))return false;
+  const haystack=r.join(' ').toLowerCase();
+  return words.every(w=>haystack.includes(w));
+ });
+ $('#count').textContent='显示 '+rows.length+' / '+data[tab].length+' 条'+(rows.length?'':'　没有匹配项，请放宽筛选条件');
+ const body=document.createDocumentFragment();
+ for(const r of rows){
+  const tr=el('tr');r.forEach((v,i)=>{
+   const td=el('td'),label=titles[tab][i];
+   if(label==='源码'){
+    const a=el('a',v.split('/').pop());a.href='../'+v;a.target='_blank';a.rel='noopener';a.title=v;td.className='source';td.append(a);
+   }else if(label==='线程'||label==='写入'||label==='读取'){
+    td.className='actors';
+    for(const name of split(v)){const b=el('button',name);b.onclick=()=>choose(name,label);td.append(b)}
+   }else if(label==='飞行 CSV'){
+    td.className='scope';td.append(el('span',v,v==='无'?'none':v==='全列'||v.startsWith('有')?'tag':'tag part'));
+   }else if(['对象或成员','参数名','绑定变量','CSV 列名','服务样本字段'].includes(label)){
+    td.append(el('code',v));
+   }else{td.textContent=v;if(label==='含义与边界')td.className='note'}
+   tr.append(td);
+  });body.append(tr);
+ }
+ $('tbody').replaceChildren(body);$('.tablebox').scrollTop=0;
+}
+for(const [k,label] of Object.entries(names)){
+ const b=el('button',label+'  '+data[k].length);b.dataset.key=k;
+ b.onclick=()=>switchTo(k,actor.value,side.value);$('#tabs').append(b)
+}
+for(const box of [q,actor,side,group,shape,logtype])box.oninput=render;
+$('#clear').onclick=()=>switchTo(tab);
+$('#download').onclick=()=>{
+ const csv=[titles[tab],...rows].map(r=>r.map(s=>'"'+s.replaceAll('"','""')+'"').join(',')).join('\r\n');
+ const url=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}));
+ const a=el('a');a.href=url;a.download='CoFly-'+tab+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+window.onhashchange=()=>switchTo(location.hash.slice(1));
+switchTo(location.hash.slice(1));
+</script>
+</html>

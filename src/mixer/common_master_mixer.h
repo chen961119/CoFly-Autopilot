@@ -6,7 +6,7 @@ enum class MixerStrategy { One, Two, Three };
 // 各滚转分配都返回 A、B、C… 各机的副翼贡献，下偏为正。
 struct RollAllocation {
   struct Ailerons {
-    double left, right; // 与构型项合成后再写入 float 舵令。
+    double left, right; // 保留分配精度，最后写入 float 舵令。
   };
   Ailerons aircraft[aircraftCount()]{};
 };

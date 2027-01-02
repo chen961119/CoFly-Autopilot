@@ -42,24 +42,24 @@ SharedStateGuard::SharedStateGuard() { taskENTER_CRITICAL(); }
 SharedStateGuard::~SharedStateGuard() { taskEXIT_CRITICAL(); }
 
 namespace {
-constexpr TickType_t imuPeriod = pdMS_TO_TICKS(2);
+constexpr TickType_t imuSensorPeriod = pdMS_TO_TICKS(2);
 static_assert(configTICK_RATE_HZ == 1000, "CoFly requires a 1 kHz tick");
 constexpr UBaseType_t radioPriority = 4;
-constexpr UBaseType_t airspeedPriority = 7, flightPriority = 8;
+constexpr UBaseType_t airspeedBasedControlPriority = 7, flightPriority = 8;
 constexpr UBaseType_t startupPriority = flightPriority + 1;
 static_assert(configMAX_PRIORITIES > startupPriority, "Startup must outrank all flight tasks");
 static_assert(configUSE_PREEMPTION == 1 && configUSE_TASK_NOTIFICATIONS == 1, "Data-driven tasks");
-static_assert(configTICK_RATE_HZ == imuPeriod * 500, "Reconfigure INDI filters for other IMU periods");
+static_assert(configTICK_RATE_HZ == imuSensorPeriod * 500, "Reconfigure INDI filters for other IMU periods");
 
 // 实飞与 HIL 共用的工作线程。只有栈放在 DMAMEM，深度以 StackType_t 为单位。
 DMAMEM StackType_t mixerStack[2048], linksStack[1536];
-DMAMEM StackType_t imuStack[2048], controlStack[2048];
-DMAMEM StackType_t airspeedStack[768];
+DMAMEM StackType_t imuSensorStack[2048], imuBasedControlStack[2048];
+DMAMEM StackType_t airspeedBasedControlStack[768];
 DMAMEM StackType_t radioStack[1024], flightModeManagerStack[1024];
 DMAMEM StackType_t storageStack[4096];
-StaticTask_t mixerTcb, linksTcb, imuTcb, controlTcb, airspeedTcb;
+StaticTask_t mixerTcb, linksTcb, imuSensorTcb, imuBasedControlTcb, airspeedBasedControlTcb;
 StaticTask_t radioTcb, flightModeManagerTcb, storageTcb, hmiTcb;
-TaskHandle_t mixerHandle, linksHandle, imuHandle, controlHandle, airspeedHandle;
+TaskHandle_t mixerHandle, linksHandle, imuSensorHandle, imuBasedControlHandle, airspeedBasedControlHandle;
 TaskHandle_t radioHandle, flightModeManagerHandle, storageHandle, hmiHandle;
 
 #if COFLY_BUILD_HIL
@@ -74,14 +74,14 @@ constexpr UBaseType_t sensorPriority = 3;
 constexpr TickType_t loggerPeriod = pdMS_TO_TICKS(20);
 constexpr TickType_t hmiPeriod = pdMS_TO_TICKS(2);
 constexpr TickType_t rotatePeriod = pdMS_TO_TICKS(2);
-constexpr TickType_t airSensorPeriod = pdMS_TO_TICKS(AirspeedSamplePeriodUs / 1000u);
-static_assert(airSensorPeriod * 1000u == AirspeedSamplePeriodUs, "Air sensor period must be whole ticks");
+constexpr TickType_t airspeedSensorPeriod = pdMS_TO_TICKS(AirspeedSamplePeriodUs / 1000u);
+static_assert(airspeedSensorPeriod * 1000u == AirspeedSamplePeriodUs, "Air sensor period must be whole ticks");
 DMAMEM StackType_t parameterStack[3072], loggerStack[1024], telemetryStack[2048];
 StaticTask_t loggerTcb, parameterTcb, telemetryTcb;
 TaskHandle_t loggerHandle, parameterHandle, telemetryHandle;
-DMAMEM StackType_t airSensorStack[1024], rotateStack[768], hmiStack[1536];
-StaticTask_t airSensorTcb, rotateTcb;
-TaskHandle_t airSensorHandle, rotateHandle;
+DMAMEM StackType_t airspeedSensorStack[1024], rotateStack[768], hmiStack[1536];
+StaticTask_t airspeedSensorTcb, rotateTcb;
+TaskHandle_t airspeedSensorHandle, rotateHandle;
 #if USE_GPS_M8N
 DMAMEM StackType_t gpsStack[768];
 StaticTask_t gpsTcb;
@@ -96,17 +96,18 @@ ControlSample mixedInput;
 ImuPipelineStats stats{};
 
 // 从实际数组推导栈深度，避免注册任务时重复填写字数。
-template <size_t N>
-TaskHandle_t startTask(TaskFunction_t run, const char *name, UBaseType_t priority,
+template <size_t N, size_t NameSize>
+TaskHandle_t startTask(TaskFunction_t run, const char (&name)[NameSize], UBaseType_t priority,
                        StackType_t (&stack)[N], StaticTask_t &tcb, void *argument = nullptr) {
+  static_assert(NameSize <= configMAX_TASK_NAME_LEN, "FreeRTOS would truncate the task name");
   return xTaskCreateStatic(run, name, N, argument, priority, stack, &tcb);
 }
 
 void dispatchControl(uint32_t work) {
   if (work & ControlWork::Airspeed)
-    xTaskNotify(airspeedHandle, ControlWork::Airspeed, eSetValueWithOverwrite);
+    xTaskNotify(airspeedBasedControlHandle, ControlWork::Airspeed, eSetValueWithOverwrite);
   const uint32_t mode = work & (ControlWork::Manual | ControlWork::Stabilize);
-  if (mode) xTaskNotify(controlHandle, mode, eSetValueWithOverwrite);
+  if (mode) xTaskNotify(imuBasedControlHandle, mode, eSetValueWithOverwrite);
 }
 
 #if COFLY_BUILD_HIL
@@ -145,7 +146,7 @@ void waitForSimulationJobs() {
       completeWork(ioDone, Hil::execute(static_cast<Hil::Job>(job)));
   }
 }
-void imuTask(void *) { waitForSimulationJobs(); }
+void imuSensorTask(void *) { waitForSimulationJobs(); }
 void radioTask(void *) { waitForSimulationJobs(); }
 void flightModeManagerTask(void *) { waitForSimulationJobs(); }
 void mixerTask(void *) { waitForSimulationJobs(); }
@@ -168,14 +169,14 @@ void waitForPeriod(TickType_t &release, TickType_t period) {
 }
 
 // 先执行，再按计划时刻休眠。跳过过时周期，避免一次超时后连续补跑。
-void imuTask(void *) {
+void imuSensorTask(void *) {
   TickType_t release = xTaskGetTickCount();
   Imu::RawBatch batch{};
   Imu::startSampling();
   for (;;) {
     FlightTasks::imu(batch, stats);
-    stats.imuMissed += skipElapsedReleases(release, imuPeriod);
-    xTaskDelayUntil(&release, imuPeriod);
+    stats.imuMissed += skipElapsedReleases(release, imuSensorPeriod);
+    xTaskDelayUntil(&release, imuSensorPeriod);
   }
 }
 
@@ -229,7 +230,7 @@ void flightModeManagerTask(void *) {
   }
 }
 
-void airSensorTask(void *startup) {
+void airspeedSensorTask(void *startup) {
   // 告知 Startup 已完成校零，等控制线程创建后才开始采样。
   calibrateAirspeedSensor();
   xTaskNotifyGive(static_cast<TaskHandle_t>(startup));
@@ -240,7 +241,7 @@ void airSensorTask(void *startup) {
   TickType_t release = start;
   for (;;) {
     FlightTasks::airSensor(sensor, (release - start) * 1000u, stats);
-    waitForPeriod(release, airSensorPeriod);
+    waitForPeriod(release, airspeedSensorPeriod);
   }
 }
 
@@ -285,8 +286,8 @@ void telemetryTask(void *) {
 }
 #endif
 
-// Control 与 Airspeed 的计算入口由实飞和 HIL 共用。只在成功发布后计数。
-void controllerTask(void *) {
+// ImuBasedControl 与 AirspeedBasedControl 的计算入口由实飞和 HIL 共用。只在成功发布后计数。
+void imuBasedControlTask(void *) {
   for (;;) {
     uint32_t job;
     if (xTaskNotifyWait(0, UINT32_MAX, &job, portMAX_DELAY) != pdTRUE) continue;
@@ -306,7 +307,7 @@ void controllerTask(void *) {
   }
 }
 
-void airspeedTask(void *) {
+void airspeedBasedControlTask(void *) {
   AirspeedSample sample;
   for (;;) {
     if (xTaskNotifyWait(0, UINT32_MAX, nullptr, portMAX_DELAY) != pdTRUE) continue;
@@ -378,13 +379,13 @@ void startupTask(void *) {
   const auto sensors = detectedAuxiliarySensors();
   wire1Mutex = xSemaphoreCreateMutexStatic(&wire1MutexStorage);
   if (sensors.airspeed)
-    airSensorHandle = startTask(airSensorTask, "AirSensor", sensorPriority, airSensorStack,
-                                airSensorTcb, xTaskGetCurrentTaskHandle());
-  if (!wire1Mutex || (sensors.airspeed && !airSensorHandle)) {
+    airspeedSensorHandle = startTask(airspeedSensorTask, "AirspeedSensor", sensorPriority,
+                                     airspeedSensorStack, airspeedSensorTcb, xTaskGetCurrentTaskHandle());
+  if (!wire1Mutex || (sensors.airspeed && !airspeedSensorHandle)) {
     configASSERT(false);
     for (;;) {}
   }
-  if (airSensorHandle) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+  if (airspeedSensorHandle) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
   FlightTasks::initializeFlight(mixedInput);
 #endif
 
@@ -414,28 +415,31 @@ void startupTask(void *) {
   const bool needsRadio = COFLY_BUILD_HIL || aircraftId() == 1;
   if (needsRadio) {
     radioHandle = startTask(radioTask, "Radio", radioPriority, radioStack, radioTcb);
-    // 内核任务名最多 9 个可见字符，追踪查看器显示为 Flight Mode Manager。
+    // 保留 FlightMgr 的历史内核名，追踪查看器显示为 Flight Mode Manager。
     flightModeManagerHandle = startTask(flightModeManagerTask, "FlightMgr", radioPriority,
                                         flightModeManagerStack, flightModeManagerTcb);
   }
 
   // 创建顺序会影响同优先级任务首次运行的先后。
   linksHandle = startTask(linkTask, "Links", flightPriority, linksStack, linksTcb);
-  imuHandle = startTask(imuTask, "IMU", flightPriority, imuStack, imuTcb);
-  controlHandle = startTask(controllerTask, "Control", flightPriority, controlStack, controlTcb);
-  airspeedHandle = startTask(airspeedTask, "Airspeed", airspeedPriority, airspeedStack, airspeedTcb);
+  imuSensorHandle = startTask(imuSensorTask, "IMUSensor", flightPriority, imuSensorStack, imuSensorTcb);
+  imuBasedControlHandle = startTask(imuBasedControlTask, "ImuBasedControl", flightPriority,
+                                    imuBasedControlStack, imuBasedControlTcb);
+  airspeedBasedControlHandle = startTask(airspeedBasedControlTask, "AirspeedBasedControl",
+                                         airspeedBasedControlPriority, airspeedBasedControlStack,
+                                         airspeedBasedControlTcb);
   mixerHandle = startTask(mixerTask, "Mixer", flightPriority, mixerStack, mixerTcb);
 
   if (!servicesReady || !hmiHandle || (needsRadio && (!radioHandle || !flightModeManagerHandle)) ||
-      !linksHandle || !imuHandle || !controlHandle ||
-      !airspeedHandle || !mixerHandle) {
+      !linksHandle || !imuSensorHandle || !imuBasedControlHandle ||
+      !airspeedBasedControlHandle || !mixerHandle) {
     configASSERT(false);
     for (;;) {} // Keep the locked outputs and never release a partial set of workers.
   }
 #if !COFLY_BUILD_HIL
   // 所有句柄有效后才允许驱动发通知。各接收线程启动时先清理积压输入。
   FrameRx::enableNotifications();
-  if (airSensorHandle) xTaskNotifyGive(airSensorHandle);
+  if (airspeedSensorHandle) xTaskNotifyGive(airspeedSensorHandle);
 #endif
   vTaskDelete(nullptr); // The idle task reclaims the one-shot startup stack.
 }
@@ -471,7 +475,7 @@ bool takeLogSample(FlightServiceSample &sample) {
 #if COFLY_BUILD_HIL
 bool Hil::dispatch(Hil::Job job) {
   TaskHandle_t worker = linksHandle;
-  if (job == Job::Prepare || job == Job::Publish) worker = imuHandle;
+  if (job == Job::Prepare || job == Job::Publish) worker = imuSensorHandle;
   if (job == Job::Radio) worker = radioHandle;
   if (job == Job::FlightModeManager) worker = flightModeManagerHandle;
   if (job == Job::Mix) worker = mixerHandle;
@@ -549,13 +553,13 @@ FlightStackMargins flightStackMargins() {
   return {
     uxTaskGetStackHighWaterMark(storageHandle),
     uxTaskGetStackHighWaterMark(parameterHandle),
-    airSensorHandle ? uxTaskGetStackHighWaterMark(airSensorHandle) : 0u,
+    airspeedSensorHandle ? uxTaskGetStackHighWaterMark(airspeedSensorHandle) : 0u,
     rotateHandle ? uxTaskGetStackHighWaterMark(rotateHandle) : 0u,
     uxTaskGetStackHighWaterMark(hmiHandle),
     uxTaskGetStackHighWaterMark(linksHandle),
-    uxTaskGetStackHighWaterMark(imuHandle),
-    uxTaskGetStackHighWaterMark(controlHandle),
-    uxTaskGetStackHighWaterMark(airspeedHandle),
+    uxTaskGetStackHighWaterMark(imuSensorHandle),
+    uxTaskGetStackHighWaterMark(imuBasedControlHandle),
+    uxTaskGetStackHighWaterMark(airspeedBasedControlHandle),
     uxTaskGetStackHighWaterMark(mixerHandle),
     radioHandle ? uxTaskGetStackHighWaterMark(radioHandle) : 0u,
     flightModeManagerHandle ? uxTaskGetStackHighWaterMark(flightModeManagerHandle) : 0u,

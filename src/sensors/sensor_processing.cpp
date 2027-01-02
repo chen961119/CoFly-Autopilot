@@ -90,7 +90,7 @@ static AirspeedDiagnostics readAirspeedDiagnostics() {
           (sample.pressure - sample.pressure_drift) * PSI_to_Pa, sample.temperature};
 }
 
-// AirSensor owns Wire2. Publish from existing reads, including calibration reads.
+// AirspeedSensor owns Wire2. Publish from existing reads, including calibration reads.
 static void publishPressure(const AirspeedDiagnostics &diagnostic) {
   published.diagnostic = diagnostic;
   if (diagnostic.receivedAny) published.lastValid.airspeedRxMs = millis();
@@ -143,7 +143,7 @@ bool validImuOffsets(const CalibrationAccGyroData &data) {
 
 bool imuCalibrationValid() { SharedStateGuard guard; return imuCalibrationReady; }
 
-// 由 AirSensor 唯一调度。周期内不再二次按 micros() 限频。
+// 由 AirspeedSensor 唯一调度。周期内不再二次按 micros() 限频。
 DifferentialPressureReading readAirspeedSensor() {
   const bool fresh = airspeedSensor.readMS4525();
   const auto diagnostic = readAirspeedDiagnostics();

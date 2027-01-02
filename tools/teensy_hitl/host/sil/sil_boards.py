@@ -12,11 +12,12 @@ from contextlib import ExitStack
 ROOT = Path(__file__).resolve().parents[2]
 PC = ('127.0.0.1', 24550)
 MAX_FRAME = 147
-ERROR, ABORTED, COMMITTED, PARAM_ACK = 9, 11, 15, 17
+ERROR, ABORTED, COMMITTED, PARAM_ACK, TUNED = 9, 11, 15, 17, 19
 
 
 class Node:
     def __init__(self, board, count, sock):
+        self.sync = None
         self.socket = sock
         sock.bind((f'127.0.0.{board + 1}', 24551))
         self.lib = lib = ct.CDLL(str(ROOT / 'build/sil' / f'n{count}' / f'node_{board}.dll'))
@@ -58,17 +59,22 @@ class Node:
             self.stats['parameter_acks'] += 1
         elif kind == ERROR:
             self.stats['errors'].append(reply.hex())
+        if self.sync and kind in (PARAM_ACK, TUNED):
+            self.sync.publish(reply, kind == TUNED)
         self.socket.sendto(reply, peer)
         return True
 
 
-def serve(count, ready_file, output):
+def serve(count, ready_file, output, params=None):
     with ExitStack() as resources:
         sel = resources.enter_context(selectors.DefaultSelector())
         nodes = {}
         for board in range(1, count + 1):
             sock = resources.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
             node = nodes[board] = Node(board, count, sock)
+            if params and count == 3:
+                from sync_store import SyncStore
+                node.sync = SyncStore(node.lib, params, board, resources, nodes)
             sel.register(sock, selectors.EVENT_READ, node)
         for node in nodes.values():
             for board, peer in nodes.items():
@@ -108,5 +114,6 @@ if __name__ == '__main__':
     parser.add_argument('--ready-file', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--count', type=int, required=True)
+    parser.add_argument('--params', type=Path)
     args = parser.parse_args()
-    serve(args.count, args.ready_file, args.output)
+    serve(args.count, args.ready_file, args.output, args.params)

@@ -8,6 +8,7 @@
 #include "mixer/command_generation.h"
 #include "parameters/control_parameters.h"
 #include "parameters/parameter_service.h"
+#include "parameters/parameter_sync.h"
 #include "tasks/flight_tasks.h"
 #include <Arduino.h>
 #include <cassert>
@@ -17,6 +18,7 @@
 #include <limits>
 
 using CanFdDriver::Frame;
+void notifyParameterTask() {}
 static int32_t requestedPitch = -1;
 void requestPitchControllerSync(int32_t value) {
   assert(aircraftId() >= 2 && !criticalDepth);
@@ -452,6 +454,38 @@ int runCanFd() {
     checkCommands();
     checkClockSync();
     checkSyncBeforeCommands();
+#if COFLY_AIRCRAFT_COUNT == 3
+    using namespace CanFdDriver;
+    for (unsigned here = 1; here <= 3; ++here) {
+      start(here);
+      automaticCompletion = true;
+      for (unsigned other = 1; other <= 3; ++other) {
+        if (other == here) continue;
+        Frame &f = incoming[other+2];
+        f.id = ParameterSync::canBase + other;
+        assert(filters[other+2] == f.id);
+        ParameterSync::Packet message{77,42};
+        f.length = sizeof(message);
+        memcpy(f.data,&message,sizeof(message));
+        FlightTasks::links(peers);
+        ParameterSync::Packet received{};
+        assert(ParameterSync::bus.take(received) && received.key == 77 && received.bits == 42);
+        assert(!receivedLinkSides() && !linkFrameCounts().parentRx);
+        f.length = 24; // Reject old peer-list frames, even with the same CAN ID.
+        FlightTasks::links(peers);
+        assert(!ParameterSync::bus.take(received));
+      }
+      ParameterSync::bus.tx = {42, 77};
+      ParameterSync::bus.pending = true;
+      busy[5] = true;
+      FlightTasks::links(peers);
+      assert(ParameterSync::bus.pending);
+      busy[5] = false;
+      FlightTasks::links(peers);
+      assert(!ParameterSync::bus.pending && outgoing[5].id == ParameterSync::canBase+here);
+      assert(outgoing[5].length == 8 && !memcmp(outgoing[5].data, &ParameterSync::bus.tx, 8));
+    }
+#endif
   }
   assert(!criticalDepth);
   std::printf("OK CAN FD count=%d, snapshots, routing, backpressure, CAN sync TX/RX and clock wraps\n", aircraftCount());

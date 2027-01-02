@@ -68,6 +68,7 @@ class GroundStation(ParameterConsole):
         self.caps = {}
         self.log_error = None
         self.last_heartbeat_ms = None
+        self.param_rev = self.cal_rev = None
         self.terminal_filter = AutomaticQueryFilter()
         self.gcs_pending = None
         self.deferred_action = None
@@ -168,6 +169,13 @@ class GroundStation(ParameterConsole):
         self._build_settings()
         self.device_label = tk.StringVar(value="固件能力尚未识别")
         ttk.Label(self.pages["通讯连接"], textvariable=self.device_label, wraplength=740).pack(anchor="w", padx=12, pady=12)
+        version_row = ttk.Frame(self.pages["通讯连接"])
+        version_row.pack(fill="x", padx=12, pady=(0, 8))
+        ttk.Label(version_row, text="飞控版本（Git）").pack(side="left", padx=(0, 10))
+        self.firmware_commit = tk.StringVar(value="等待识别")
+        self.version_entry = ttk.Entry(version_row, textvariable=self.firmware_commit, state="readonly",
+                                       width=44, font=("Consolas", 11))
+        self.version_entry.pack(side="left", fill="x", expand=True)
         actions = ttk.Frame(self.pages["通讯连接"])
         actions.pack(fill="x", padx=12, pady=6)
         self.probe_button = ttk.Button(actions, text="识别固件 / 重试", command=lambda: self._request("CAPS"))
@@ -307,7 +315,7 @@ class GroundStation(ParameterConsole):
 
     def _build_calibration(self):
         page = self.pages["校准"]
-        self._heading(page, "传感器校准", "进入本页时检测一次，点击“刷新状态”可重新读取。校准传感器前请先锁定飞机。")
+        self._heading(page, "传感器校准", "进入本页时读取状态，飞控通知状态变化后自动刷新。校准传感器前请先锁定飞机。")
         self.sensors = SensorPanel(page, self)
         self.action_buttons.append(self.sensors.button)
 
@@ -456,6 +464,7 @@ class GroundStation(ParameterConsole):
             else:
                 self.sensors.pending = False
         self.page = name
+        self.sync_due = 0
         self.pages[name].grid(row=0, column=0, sticky="nsew")
         if name in ("飞行", "遥控器"):
             self._render_data()
@@ -485,10 +494,12 @@ class GroundStation(ParameterConsole):
         self.tree.tag_configure("alternate", background=stripe)
         if size != getattr(self, "_table_font_size", None):
             self._table_font_size = size
+            self._size_group_columns()
             for column, width in zip(self.tree["columns"], PARAMETER_WIDTHS):
                 # Let the horizontal scrollbar carry long descriptions at large sizes.
                 self.tree.column(column, width=round(width * size / 11),
-                                 minwidth=round(210 * size / 11) if column == "description" else 70)
+                                 minwidth=round(210 * size / 11) if column == "description" else
+                                 44 if column == "sync" else 70)
         self.terminal.configure(background=panel, foreground=fg, insertbackground=fg, font=("Consolas", size))
         self.flight_scroll.configure(background=bg)
         self.radio_scroll.configure(background=bg)
@@ -524,6 +535,8 @@ class GroundStation(ParameterConsole):
         request = self.gcs_pending
         if request is None:
             return False
+        if request["verb"] == "SYNC":
+            return request.get("automatic", False)
         if request["verb"] == "CAPS":
             # Only periodic checks of an already identified link are transparent.
             return bool(request.get("automatic") and self.caps and not self.reconnecting)
@@ -594,6 +607,7 @@ class GroundStation(ParameterConsole):
                 "将使用飞控内置的默认值覆盖全部 SD 参数，并立即写入 SD 卡。\n\n"
                 "当前控制增益、舵机方向/行程/中位、遥控器校准等 SD 设置将被覆盖，"
                 "未保存的 SD 修改也会丢失。EEPROM 中的机号和传感器校准参数不变。\n\n"
+                "本机勾选的参数若有变化，会广播到其他飞机。\n"
                 "请先保存参数文件备份，并确保飞机已锁定、电机停转。操作期间请勿断电。\n"
                 "默认值不保证适合当前飞机；恢复后须检查控制方向、PWM 范围和遥控器校准，确认安全后再飞行。\n\n"
                 "确定恢复全部 SD 默认参数？",
@@ -834,6 +848,20 @@ class GroundStation(ParameterConsole):
             self._sync_attitude_cards(ORDERS[values["count"]] if identity else ("本机", *ORDERS[values["count"]]))
             self._queue_flight_paint()
 
+    def _observe_revisions(self, values):
+        # Coalesce updates while a read, edit, import or calibration is in progress.
+        # An old heartbeat need not include either field. Compare by inequality for wrap.
+        if "param_rev" in values:
+            revision = values["param_rev"]
+            if self.param_rev is not None and revision != self.param_rev:
+                self.refresh_pending = True
+            self.param_rev = revision
+        if "cal_rev" in values:
+            revision = values["cal_rev"]
+            if self.cal_rev is not None and revision != self.cal_rev and self.page == "校准":
+                self.sensors.pending = True
+            self.cal_rev = revision
+
     def _receive_stream(self, kind, fields):
         now = time.monotonic()
         if kind == "HEARTBEAT" and getattr(self.framer, "boot_changed", False):
@@ -849,7 +877,9 @@ class GroundStation(ParameterConsole):
                 if (self.last_heartbeat_ms is not None and
                         (stamp - self.last_heartbeat_ms) % 2**32 >= 2**31):
                     self.log_error = None
+                    self.param_rev = self.cal_rev = None
                 self.last_heartbeat_ms = stamp
+                self._observe_revisions(values)
             if kind in ("DATA", "CONFIG"):
                 self._apply_sample(kind, values)
                 if kind == "DATA":
@@ -925,6 +955,8 @@ class GroundStation(ParameterConsole):
         if not pending or request_id != pending["id"]:
             return super()._handle_reply(reply)
         self.gcs_pending = None
+        if pending["verb"] == "SYNC":
+            self.sync_status.set("本机勾选状态未确认")
         try:
             if kind == "ERROR":
                 self._sensor_request_failed(pending)
@@ -932,7 +964,8 @@ class GroundStation(ParameterConsole):
                 code = fields[0] if fields else "UNKNOWN"
                 if pending["verb"] == "RC_SAVE":
                     messagebox.showerror("遥控器校准保存失败", f"飞控拒绝保存校准参数（{code}）。", parent=self.root)
-                self.status.set("SD 参数保存已关闭，请先将 sd_param_save_enabled 设为 1" if code == "SD_DISABLED" else
+                self.status.set("本机勾选已满，请先取消一项再勾选。" if code == "SYNC_FULL" else
+                                "SD 参数保存已关闭，请先将 sd_param_save_enabled 设为 1" if code == "SD_DISABLED" else
                                 f"遥控映射未保存，请检查锁定状态、参数范围和 SD 卡（{code}）" if pending["verb"] == "RC_MAP" else
                                 f"遥控校准保存失败：{code}；原遥控参数保持不变" if pending["verb"] == "RC_SAVE" else
                                 "该接口暂未实现，待下一版本开放；飞控状态未修改。" if code == "NOT_IMPLEMENTED" else
@@ -947,6 +980,7 @@ class GroundStation(ParameterConsole):
                 if pending["verb"] == "CAPS":
                     if self.reconnecting:
                         self.auto_probe = True
+                    self.firmware_commit.set("固件未提供版本号")
                     self.device_label.set("固件不支持地面站协议；参数页仍可使用。请更新固件后重试识别。")
                 elif pending["verb"] == "CONFIG":
                     self.config_supported = False
@@ -956,7 +990,9 @@ class GroundStation(ParameterConsole):
                     raise ValueError("回复类型与请求不匹配")
                 values = decode_fields(kind, fields)
                 self.next_link_check = time.monotonic() + 3
-                if kind == "TIMES" and self.page == "校准" and not self.sensors.pending:
+                if kind == "SYNC":
+                    self._apply_sync(values, not pending.get("automatic"))
+                if kind == "TIMES" and self.page == "校准":
                     self.sensors.receive(values)
                 if kind in ("CALIBRATE", "CAL_STATUS"):
                     self._calibration_result(values)
@@ -973,9 +1009,14 @@ class GroundStation(ParameterConsole):
                 if kind == "REBOOT":
                     self._suspend_session("飞控已接受重启指令，等待原端口恢复")
                     return
+                if kind == "CAPS":
+                    commit = values.get("git_commit")
+                    self.firmware_commit.set(commit if commit and commit != "unknown" else "固件未提供版本号")
                 if kind == "CAPS" and (self.reconnecting or not pending.get("automatic") or not self.caps):
                     first = not self.caps
                     self.caps = values
+                    if self.page == "校准" and (first or self.reconnecting):
+                        self.sensors.enter()
                     wire = "X6 二进制 v2" if values.get("wire") == "2" else ("本地仿真" if self.link_name == "本地" else "串口协议 v1")
                     self.device_label.set(f"CoFly {wire} · {values['imu']} · {values['radio']}")
                     self.radio_label.set(f"接收机：{values['radio']} · 原始 PWM 输入与归一化指令")
@@ -1145,6 +1186,9 @@ class GroundStation(ParameterConsole):
         if self.gcs_pending and now > self.gcs_pending["deadline"]:
             self._sensor_request_failed(self.gcs_pending)
             verb = self.gcs_pending["verb"]
+            if verb == "SYNC":
+                self.sync_status.set("本机勾选状态未确认")
+                self.sync_due = now + 1
             self._link_event("timeout", "GCS " + verb)
             self.gcs_pending = None
             if verb == "CAPS" and (self.reconnecting or not self.caps) and not self.hitl:
@@ -1178,14 +1222,20 @@ class GroundStation(ParameterConsole):
                 self._request("CAPS", automatic=True)
             elif self.reconnecting:
                 pass  # Wait for the current link's CAPS before allowing new operations.
-            elif self.refresh_pending and not self.radio_calibration and (not self.hitl or self._streaming()):
-                self.read_parameters()
-                if self.pending and self.pending["kind"] == "READ":
-                    self.terminal_filter.register(self.pending["id"], "READ")
             elif self.page == "校准" and self.sensors.pending and self.caps and not self.radio_calibration:
                 self._request("TIMES", automatic=True)
                 if self.gcs_pending and self.gcs_pending["verb"] == "TIMES":
                     self.sensors.pending = False
+            elif (self.refresh_pending and not self.radio_calibration and not self.edit_box
+                  and (not self.hitl or self._streaming())):
+                self.read_parameters()
+                if self.pending and self.pending["kind"] == "READ":
+                    self.terminal_filter.register(self.pending["id"], "READ")
+            elif (self.page == "参数" and self.caps.get("param_sync") == "2" and self.parameters
+                  and not self.parameters_stale and not self.radio_calibration and not self.edit_box
+                  and not self.hitl and now >= self.sync_due):
+                self.sync_due = float("inf")  # One request per refresh or pending local save.
+                self._request("SYNC", automatic=True)
             elif self._streaming():
                 pass  # Live frames do not consume a request slot.
             elif self.caps and (self.page in ("飞行", "遥控器") or (self.page == "校准" and self.hitl)
@@ -1265,6 +1315,8 @@ class GroundStation(ParameterConsole):
         self._update_controls()
 
     def _reset_transactions(self):
+        self.param_rev = self.cal_rev = None
+        self.firmware_commit.set("等待识别")
         self.gcs_pending = None
         self.refresh_pending = False
         self.radio_tuning.cancel_changes()

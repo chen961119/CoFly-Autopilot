@@ -8,6 +8,9 @@
 #include "hil/hil_can_phase.h"
 #include "config/aircraft_config.h"
 #include "parameters/parameter_registry.h"
+#include "parameters/parameter_sync.h"
+#include "parameters/parameter_record.h"
+#include "hil/hil_virtual_params.h"
 #include "storage/parameter_sd.h"
 #include "system/flight_clock.h"
 #include "radio/radio_comm.h"
@@ -68,7 +71,27 @@ SIL_API int sil_init(int id,int count){
 // All DLL instances share the same virtual CAN bus. Each node owns its
 // receive filters and latest-frame mailboxes, as on FlexCAN3.
 namespace CanFdDriver {
+#if COFLY_AIRCRAFT_COUNT == 3
+// SIL processes one TUNE between complete steps. Parameter frames are separate
+// from the phase-checked flight mailboxes, just like the dedicated MB12 on board.
+static uint32_t changedPeers, transmissions;
+static char peerRecord[64];
+static bool receiveParameter(const Frame &frame) {
+    ParameterSync::Packet packet;
+    std::memcpy(&packet, frame.data, sizeof(packet));
+    auto &mail = ParameterSync::bus;
+    if (!mail.accept(packet) || !mail.take(packet)) return false;
+    return ParameterSync::local.receive(packet, [](size_t i, double value) {
+        size_t count = 0;
+        const auto *table = flightParameterTable(count);
+        return i < count && table[i].read() != value && Hil::applySilPeerValue(i, value);
+    });
+}
+#endif
 struct Endpoint {
+#if COFLY_AIRCRAFT_COUNT == 3
+    bool (*parameter)(const Frame &) = receiveParameter;
+#endif
     uint16_t filters[rxCount]{};
     Frame inbox[rxCount]{};
 };
@@ -91,6 +114,15 @@ bool take(unsigned mb, Frame &f) {
     return true;
 }
 bool submit(unsigned channel, const Frame &f) {
+#if COFLY_AIRCRAFT_COUNT == 3
+    if (channel == 5 && f.id == ParameterSync::canBase + aircraftId() &&
+        f.length == sizeof(ParameterSync::Packet)) {
+        ++transmissions;
+        for (unsigned i = 0; i < aircraftCount(); ++i)
+            if (peers[i] && peers[i]->parameter(f)) changedPeers |= 1u << i;
+        return true;
+    }
+#endif
     if (channel >= txCount || (f.length != 24 && f.length != 32)) return false;
     bool delivered = false;
     for (auto *peer : peers) {
@@ -105,9 +137,70 @@ bool submit(unsigned channel, const Frame &f) {
     return delivered;
 }
 }
+#if COFLY_AIRCRAFT_COUNT == 3
+namespace Hil {
+void silFinishTune(const FlightParameter &p, bool changed) {
+    auto &mail = ParameterSync::bus;
+    CanFdDriver::changedPeers = 0;
+    if (changed) ParameterSync::local.queue(p);
+    if (!mail.produce()) return;
+    CanFdDriver::Frame frame{};
+    frame.id = ParameterSync::canBase + aircraftId();
+    frame.length = sizeof(mail.tx);
+    std::memcpy(frame.data, &mail.tx, frame.length);
+    const int n = ParameterRecord::encode(p, p.read(), CanFdDriver::peerRecord, sizeof(CanFdDriver::peerRecord));
+    if (n > 0) {
+        CanFdDriver::peerRecord[n-1] = 0; // TUNE records omit the file newline.
+        CanFdDriver::submit(5, frame);
+    }
+    mail.pending = false;
+}
+uint16_t silSelect(const char *command) {
+    if (!parametersActive() || (*command != '+' && *command != '-')) return 3;
+    size_t count = 0;
+    const auto *table = flightParameterTable(count);
+    const size_t i = findParameterIndex(table, count, command+1);
+    auto &list = ParameterSync::local;
+    if (!list.eligible(i)) return 3;
+    const bool enable = *command == '+';
+    if (enable && !list.selected(i) && list.full()) return 11;
+    list.select(i, enable); // A new check already queued one broadcast.
+    silFinishTune(table[i], false);
+    return 0;
+}
+}
+SIL_API int sil_sync_load(const uint32_t *keys, unsigned size) {
+    size_t count = 0;
+    const auto *table = flightParameterTable(count);
+    auto &list = ParameterSync::local;
+    list.begin(table, count);
+    if (!list.ready() || size > ParameterSync::capacity) return 0;
+    list.restore(keys, size);
+    return 1;
+}
+// Host exports a snapshot only on profile initialization and a successful TUNE.
+SIL_API unsigned sil_sync_state(uint8_t *row, char *record, uint32_t *keys) {
+    auto &list = ParameterSync::local;
+    static_assert(ParameterSync::maskBytes == 129);
+    uint32_t names, selected[ParameterSync::capacity];
+    list.masks(reinterpret_cast<char *>(row+16), reinterpret_cast<char *>(row+145), names);
+    Hil::put32(row, names);
+    Hil::put32(row+4, ParameterSync::capacity);
+    Hil::put32(row+8, CanFdDriver::transmissions);
+    Hil::put32(row+12, CanFdDriver::changedPeers);
+    std::memcpy(record, CanFdDriver::peerRecord, 64);
+    const size_t n = list.snapshot(selected);
+    std::memcpy(keys, selected, n*sizeof(*keys));
+    return unsigned(n);
+}
+#endif
+
 SIL_API void *sil_can_endpoint() { return &CanFdDriver::local; }
 SIL_API void sil_can_attach(int id, CanFdDriver::Endpoint *peer) {
     if (id >= 1 && id <= aircraftCount() && id != aircraftId()) CanFdDriver::peers[id-1] = peer;
+}
+SIL_API uint32_t sil_parameter_revision() {
+    return FlightParameter::revision.load(std::memory_order_relaxed);
 }
 SIL_API uint32_t sil_mixer_time_us(){return uint32_t(current_time);}
 SIL_API uint32_t sil_cycles(){return session->computationCount();}

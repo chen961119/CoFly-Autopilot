@@ -7,10 +7,16 @@ void runYawController(const ControlSample &input, bool restart, YawRateControlOu
 }
 
 void runRollAttitude(const ControlSample &input, const AircraftPeerState &peers,
-                     bool restart, EquivalentRollResult &out) {
+                     bool restart, RollResult &out) {
   auto &controllers = controlControllers();
   const auto feedback = readRollFeedback(input.imu, peers);
-  controllers.equivalentRoll.updateAttitude(input, peers, feedback, restart, out);
+  if (input.intent.roll == RollController::EquivalentPid) {
+    controllers.equivalentRoll.updateAttitude(input, peers, feedback, restart, out.equivalent);
+    return;
+  }
+  // 非等效模式只保留日志与地面站所需的角度、角速度测量。
+  EquivalentRollController::measureRoll(feedback, false, out.equivalent.roll);
+  EquivalentRollController::measureConfiguration(input.imu, peers, out.equivalent.configuration);
   if (input.intent.roll == RollController::Ibs)
     controllers.rollIbs.update(input, feedback, restart, out.ibs);
   else if (input.intent.roll == RollController::SegmentedPid)
@@ -18,8 +24,11 @@ void runRollAttitude(const ControlSample &input, const AircraftPeerState &peers,
                                              input.imu, restart, out.segmented);
 }
 
-void runRollRate(const ImuFeedback &imu, bool restartConfiguration, EquivalentRollResult &out) {
+void runRollRate(const ControlSample &input, RollResult &out) {
   auto &controllers = controlControllers();
-  controllers.equivalentRoll.updateRate(imu, restartConfiguration, out);
-  controllers.segmentedRoll.updateRate(imu, out.segmented);
+  if (input.intent.roll == RollController::EquivalentPid)
+    controllers.equivalentRoll.updateRate(input.imu, out.equivalent);
+  else if (input.intent.roll == RollController::SegmentedPid)
+    controllers.segmentedRoll.updateRate(input.imu, out.segmented);
+  // IBS 在 update 内已完成两级计算和分配。
 }

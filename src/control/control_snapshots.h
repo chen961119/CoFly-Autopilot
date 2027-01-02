@@ -16,7 +16,7 @@ struct Outputs {
   PitchResult pitch;
   YawRateControlOutput yaw;
   RollDampingControlOutput damping;
-  EquivalentRollResult roll;
+  RollResult roll;
 };
 
 struct ThrottleInput {

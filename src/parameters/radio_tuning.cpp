@@ -1,5 +1,6 @@
 #include "parameters/radio_tuning.h"
 #include "parameters/parameter_text.h"
+#include "parameters/parameter_sync.h"
 #include "storage/parameter_sd.h"
 #include "tasks/shared_state.h"
 #include "radio/radio_comm.h"
@@ -120,9 +121,10 @@ const char *stageBindings(const FlightParameter *table, size_t count, char *cons
   return nullptr;
 }
 
-void resolve(const FlightParameter *table, size_t count) {
+void resolve(const FlightParameter *table, size_t count, bool fromCan) {
   for (unsigned i = 0; i < Count; ++i) {
     auto &ch = channels[i];
+    const auto previous = ch;
     ch = {};
     const auto &b = bindings[i];
     if (!b.key || !supported(i)) continue;
@@ -135,9 +137,19 @@ void resolve(const FlightParameter *table, size_t count) {
       if (match) { match = nullptr; break; }
       match = &table[j];
     }
-    if (match && validLevels(*match, b) && validParameterValue(*match, b.low) &&
-        validParameterValue(*match, b.high))
-      ch.target = match;
+    if (!match || !validLevels(*match, b) || !validParameterValue(*match, b.low) ||
+        !validParameterValue(*match, b.high)) continue;
+    ch.target = match;
+    if (!fromCan) continue;
+    // A CAN mapping is a setting, not a local knob movement. Preserve other
+    // channels and wait for a new input before driving a newly bound target.
+    if (previous.target == match) {
+      ch = previous;
+    } else {
+      SharedStateGuard guard;
+      ch.active = readTuningChannel(FirstChannel + i, ch.previous);
+      processed[i] = {ch.previous, ch.active};
+    }
   }
 }
 
@@ -180,7 +192,13 @@ bool update() {
   // resolve 只允许立即生效、独立可调的 SD 字段。Parameters 一次提交整帧。
   SharedStateGuard guard;
   for (unsigned i = 0; i < Count; ++i) {
-    if (apply[i]) channels[i].target->write(values[i]);
+    if (apply[i]) {
+      const auto &target = *channels[i].target;
+      target.writeRuntime(values[i]);
+#if !COFLY_BUILD_HIL && COFLY_AIRCRAFT_COUNT == 3
+      ParameterSync::local.queue(target);
+#endif
+    }
     processed[i] = inputs[i];
   }
   return changed;

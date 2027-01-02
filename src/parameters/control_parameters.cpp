@@ -39,8 +39,8 @@ float indi_pitch_increment_gain = 0.7f;
 float indi_pitch_q_gain = 25.0f;           // 单位 1/s；dq_des = Kq * (q_des - q_filtered)。
 float indi_pitch_effectiveness = -275.0f; // 参考空速下的舵效 (rad/s^2)/rad，负值表示下偏使俯仰角加速度减小。
 float indi_pitch_eff_ref_mps = 15.0f; // 升降舵舵效的参考空速，m/s。
-// 上、下偏角为正幅值，单位 °。各机共用 20° 默认值，可在 SD 中分别设置。
-float indi_pitch_up_deg = 20.0f;
+// 上、下偏角为正幅值，单位 °。默认上偏 15°、下偏 20°，可在各机 SD 中分别设置。
+float indi_pitch_up_deg = 15.0f;
 float indi_pitch_down_deg = 20.0f;
 float indi_pitch_servo_delay_ms = 10.0f; // 估计模型的纯延迟，ms；按命令时间戳零阶保持。
 float indi_pitch_servo_tau_ms = 15.0f;   // 估计模型的一阶时间常数，ms；延迟后的命令还需经过此响应过程。
@@ -48,6 +48,7 @@ float indi_pitch_rate_limit_rad_s = Units::toRadians(800.0f); // 舵偏命令限
 float indi_pitch_cmd_lpf_fc_hz = 6.0f;      // 舵偏命令的一阶低通截止频率，Hz；非正值关闭此低通。
 
 // 多机增稳由主机选择。只有前两种模式共用下面的 PID 参数。
+float ibs_roll_segment_length_m = 1.5f;
 float ibs_roll_increment_gain = 0.2f;
 // 白鹿原三机 flexible 雅可比由 10 m/s 折算至 15 m/s，舵效乘 (15/10)^2。
 float ibs_roll_eff_a = -233.68124f;
@@ -85,7 +86,7 @@ float Kd_yaw_rate = 0.0f;       // 偏航角速度微分增益；当前设为零
 
 float Kp_Flap = 6.0f;         // 襟翼角度比例增益。
 float configurationAngle = 0.0f; // 度，独立于构型 PID 的开关。
-float configurationControlScale = 0.0f; // 默认关闭独立构型控制，设为 1 恢复原倍率。
+float configurationControlScale = 0.0f; // 仅等效滚转使用，0 关闭构型修正，1 为原倍率。
 float Kff_FLAP_RATE = 0.114591561f;
 float Kp_FLAP_RATE = 0.229183123f;
 float Ki_FLAP_RATE = 0.229183123f;

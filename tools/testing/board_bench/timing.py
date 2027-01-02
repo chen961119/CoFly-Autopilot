@@ -12,6 +12,9 @@ COUNT = ("gyr", "acc", "pub", "air_read", "air", "sbus_rx", "manual", "stabilize
 ERRORS = ("missed", "imu_missed", "fifo_reset", "execution_gt_1ms", "log_drops",
           "log_write_errors", "sbus_rx_err", "rx_drop.L", "rx_drop.R", "rx_drop.X6", "rx_drop.USB")
 MOD = 2**32
+# Preserve the original spelling in raw events, normalize old task names in reports.
+_STACK_NAMES = {"airSensor": "AirspeedSensor", "imu": "IMUSensor",
+                "control": "ImuBasedControl", "speed": "AirspeedBasedControl"}
 
 
 def unpack(fields):
@@ -22,6 +25,8 @@ def unpack(fields):
             names = group[2].split("/")
             if len(names) == len(value):
                 for name, v in zip(names, value):
+                    if group[1] == "stack_words":
+                        name = _STACK_NAMES.get(name, name)
                     result[group[1] + "." + name] = v
         else:
             result[k] = value
@@ -232,7 +237,7 @@ def analyze(directory, tolerance=.05):
                                      for e in observations) else set()
             if frames[0]["board"] != "A":
                 absent.update(("radio", "flightModeManager"))
-            for key, task in (("aux.air", "airSensor"), ("aux.rotate", "rotate")):
+            for key, task in (("aux.air", "AirspeedSensor"), ("aux.rotate", "rotate")):
                 if frames[0]["counts"].get(key) == 0:
                     absent.add(task)
             inactive = [key for key in low if key in absent and low[key] == 0]

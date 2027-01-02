@@ -15,7 +15,7 @@ void updateSensorMeasurements(bool reset) {
   updateAngularVelocityFilters();
 }
 
-// The IMU task owns the measurement arrays and publishes only after the full batch.
+// The IMUSensor task owns the measurement arrays and publishes only after the full batch.
 // The two converters run on independent clocks. Place their last samples at
 // the batch boundary and hold each filtered gravity estimate between updates.
 void Imu::filterBatch(const RawBatch &batch) {

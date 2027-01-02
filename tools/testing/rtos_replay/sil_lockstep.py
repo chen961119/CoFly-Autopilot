@@ -228,6 +228,15 @@ def check_control_parameters(nodes, steps):
     # Compare with pitch PID at fixed airspeed so only IBS responds.
     fixed = trial(150, pitch=0)
     assert fixed == trial(151, pitch=0, old_ibs=True)
+    # At half spacing, the same roll error requests half the acceleration difference.
+    short = trial(166, pitch=0, ibs_roll_segment_length_m=.75)
+    assert short != fixed and short == trial(167, pitch=0, ibs=.1)
+    for session, length in ((173, .1), (174, 10)):
+        assert trial(session, pitch=0, ibs_roll_segment_length_m=length) != fixed
+    assert fixed == trial(168, pitch=0, ibs_roll_segment_length_m=None)
+    for mode in (0, 1):
+        assert trial(169+2*mode, mode, 0) == trial(170+2*mode, mode, 0, ibs_roll_segment_length_m=.75)
+    print('OK SIL IBS spacing: legacy = 1.5 m, half spacing = half gain, both PID modes unchanged')
     for i, settings in enumerate((dict(ibs_roll_eff_ref_mps=11), dict(ibs_roll_eff_b=-170),
                                   dict(airspeed_min=17), dict(airspeed_max=12),
                                   dict(ibs_roll_servo_delay_ms=25), dict(ibs_roll_servo_tau_ms=30),

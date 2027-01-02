@@ -49,7 +49,7 @@ extern float ang_acc[3];
 extern float acc[3];
 // 每个陀螺仪样本推进一次反馈滤波。批次末再对外发布。
 void updateSensorMeasurements(bool reset = false);
-// 直接读取一组样本用于预热，运行中由 IMU 任务按批次处理。
+// 直接读取一组样本用于预热，运行中由 IMUSensor 任务按批次处理。
 void updateInertialSensors();
 
 void loadImuCalibration();

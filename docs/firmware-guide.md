@@ -52,7 +52,7 @@ trim 不随 rev 反向。模式 0 的 -1/0/+1 对应 min/trim/max；模式 1 的
 
 升降舵 `pwm_channel3_rev` 默认为 1。**同一安装从旧上偏正语义升级时，应把旧保存的 rev3 取反后保存，例如 -1 改为 1。若旧 trim 表示相对 1500 的偏置，则新绝对 trim=1500+旧 trim，例如 50 改为 1550、-500 改为 1000。** 固件不自动转换旧偏置参数文件，须更新文件或重新设置并保存参数。全链路节点须同步更新归一化尺度，即使命令帧长度未变也不能混用；PID、交联和混控系数需按新行程尺度重新检查。
 
-通道 3 的模式 0 以 trim 为零舵角。所有机号的 min/trim/max 默认为 1000/1500/2000 μs，INDI 上、下偏角行程默认各为 20°。各机的实际标定可写入 SD 卡，切换机号时保留卡上的有效值。换算方法见[升降舵三点标定](indi-variable-naming.md#升降舵三点标定)。
+通道 3 的模式 0 以 trim 为零舵角。所有机号的 min/trim/max 默认为 1000/1500/2000 μs，INDI 默认上偏 15°、下偏 20°。各机的实际标定可写入 SD 卡，切换机号时保留卡上的有效值。换算方法见[升降舵三点标定](indi-variable-naming.md#升降舵三点标定)。
 
 ## 执行器锁定与限幅
 
@@ -141,9 +141,9 @@ MS4525 的 7 位地址为 `0x28`。`Startup` 配置 SDA=25、SCL=24 和 100 kHz 
 
 [MS4525 驱动](../lib/MS4525/MS4525.cpp)每次采样连续读两帧各 4 字节。首帧状态必须为 0，复读允许状态 0 或 2。两帧均拒绝压力或温度全零、满码。两次 11 位温度码必须相同，14 位压力码之差不能超过 255。双读总耗时达到 20 ms 则拒收，只将通过检查的第一帧计入采样。温度和时限参考 [PX4 MS4525DO](https://github.com/PX4/PX4-Autopilot/blob/a3a84e606d9c86bb994675850eb6b46fceccbd38/src/drivers/differential_pressure/ms4525do/MS4525DO.cpp#L136-L205)。本机 100 kHz 总线上复读时可能已完成新转换，压力也可能跨字节边界，因此保留原有的复读状态与压力差检查。
 
-启动时 MS4525 和 MT6701 各最多探测三次。空速计探测需要一帧完整、状态为 0 或 2 且压力和温度均未出现极限码的响应。通过后启动 `AirSensor`。两个角度寄存器均读成功时启动 `Rotate`。未识别的设备本次上电不再探测，也不能发起校准。接好后重新上电。未识别空速计时基础油门跟随遥控杆。
+启动时 MS4525 和 MT6701 各最多探测三次。空速计探测需要一帧完整、状态为 0 或 2 且压力和温度均未出现极限码的响应。通过后启动 `AirspeedSensor`。两个角度寄存器均读成功时启动 `Rotate`。未识别的设备本次上电不再探测，也不能发起校准。接好后重新上电。未识别空速计时基础油门跟随遥控杆。
 
-`AirSensor` 每 5 ms 采集一次。主机对扣除零点后的带符号差压低通，每 20 ms 将窗口内有效结果的均值换算为空速并唤醒 `Airspeed`。`airspeed_lpf_hz=0` 时直接换算最新有效差压。驱动拒收的读数不参与滤波。整窗缺样时，已在控速的回路沿用最近空速并暂停积分。超过 1 秒仍无新测量则直通。未校零、正在校零或反馈明确失效时不等待这个超时。详见[空速控制](airspeed-control.md)。
+`AirspeedSensor` 每 5 ms 采集一次。主机对扣除零点后的带符号差压低通，每 20 ms 将窗口内有效结果的均值换算为空速并唤醒 `AirspeedBasedControl`。`airspeed_lpf_hz=0` 时直接换算最新有效差压。驱动拒收的读数不参与滤波。整窗缺样时，已在控速的回路沿用最近空速并暂停积分。超过 1 秒仍无新测量则直通。未校零、正在校零或反馈明确失效时不等待这个超时。详见[空速控制](airspeed-control.md)。
 
 | 空速计标识 | 底板6号口 U6 针号 | 网络 / Teensy 引脚 |
 | --- | --- | --- |
@@ -176,7 +176,7 @@ MT6701 位于 `Wire1` 的 7 位地址 `0x06`，先读 `0x03` 再读 `0x04`，14 
 
 两种 I²C 配置每 2 ms 直接读取一组六轴数据。寄存器设置参考 [MPU-6050 寄存器手册](https://invensense.tdk.com/wp-content/uploads/2015/02/MPU-6000-Register-Map.pdf#page=12) 和 [ICM-42688-P 数据手册](https://product.tdk.com/system/files/dam/doc/product/sensor/mortion-inertial/imu/data_sheet/ds-000347-icm-42688-p-v1.6.pdf#page=77)。切换型号后需要重新标定，并在台架上核对安装方向、反馈符号和任务时序。驱动初始化失败时保持锁定输出，每秒重试。HIL/SIL 的仿真输入独立于实飞驱动选择。
 
-主程序通过 [imu_sampling.h](../src/imu/imu_sampling.h) 访问所选驱动。启动时，`initializeInitialAttitude()` 用首帧加速度初始化姿态。进入调度后，`imuTask` 每 2 ms 调用 `Imu::readBatch()`，由 `Imu::filterBatch()` 逐样本更新滤波和姿态，有陀螺仪样本后才发布以下测量值。
+主程序通过 [imu_sampling.h](../src/imu/imu_sampling.h) 访问所选驱动。启动时，`initializeInitialAttitude()` 用首帧加速度初始化姿态。进入调度后，`imuSensorTask` 每 2 ms 调用 `Imu::readBatch()`，由 `Imu::filterBatch()` 逐样本更新滤波和姿态，有陀螺仪样本后才发布以下测量值。
 
 | 接口 | 单位与顺序 |
 | --- | --- |

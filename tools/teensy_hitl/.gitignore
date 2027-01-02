@@ -3,3 +3,4 @@ _work/
 *.asv
 *.slxc
 *.mexw64
+plants/*/params/*/psync[01].bin

@@ -82,7 +82,7 @@ bool execute(Job job) {
   case Job::SendState:      return serviceLinks(LinkWork::SendState);
   case Job::SendCommand:    return serviceLinks(LinkWork::SendCommand);
   case Job::Publish:
-    // The board IMU task releases controllers using the same event mask as
+    // The board IMUSensor task releases controllers using the same event mask as
     // live flight. Only the simulator waits for this step's consumers.
     ready |= publishImuWork(0, static_cast<uint32_t>(simulationUs()));
     return dispatchControllers(ready, (ready & ControlWork::Airspeed) ? &air : nullptr);

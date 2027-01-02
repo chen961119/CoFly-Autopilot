@@ -17,11 +17,11 @@ node tools/testing/rtos_trace/generate.js trace018.bin
 ### 快速检查顺序
 
 1. **先确定记录可用。** 看总时长、事件数、丢失数和结束标记。粉红区表示记录缺口。缺少结束标记时只使用可核实的完整激活。板载时钟和内核时间原点不同，跨记录对齐需要参照点。
-2. **分开启动和运行。** 点击 Startup，查看自删除时刻。初始化、上电等待和各任务首次进入阻塞不代表稳态。看 20 ms 窗内 IMU 是否约每 2 ms 就绪一次，Logger 是否约每 20 ms 就绪一次。测周期用同任务相邻就绪起点，测实际开工间隔用相邻首次切入。
-3. **跟一轮控制。** 点“最长控制候选”，用“下一次切入”逐步前进。IMU 读数和滤波后发布，Control 可以先变黄，待真正切入后变绿。Mixer 同理。检查 IMU 就绪到 Mixer 结束的时间相对 2 ms 周期有多少余量，是否出现下轮已经就绪而上轮尚未完成。中途可能穿插 Links、定时器服务等任务。
+2. **分开启动和运行。** 点击 Startup，查看自删除时刻。初始化、上电等待和各任务首次进入阻塞不代表稳态。看 20 ms 窗内 IMUSensor 是否约每 2 ms 就绪一次，Logger 是否约每 20 ms 就绪一次。测周期用同任务相邻就绪起点，测实际开工间隔用相邻首次切入。
+3. **跟一轮控制。** 点“最长控制候选”，用“下一次切入”逐步前进。IMUSensor 读数和滤波后发布，ImuBasedControl 可以先变黄，待真正切入后变绿。Mixer 同理。检查 IMUSensor 就绪到 Mixer 结束的时间相对 2 ms 周期有多少余量，是否出现下轮已经就绪而上轮尚未完成。中途可能穿插 Links、定时器服务等任务。
 4. **拆解慢在哪。** 等待长，查看同时段谁在运行及其优先级。绿段长，定位该任务计算、驱动调用和可能的中断。多次切出，检查谁插入、恢复等待多久。对比中位数、P95、P99 和最大值，单看平均值容易漏掉偶发长等待。
 5. **回看负载较大时。** 对照 Storage 保存或 HMI 传输时的控制间隔，检查 `missed`、`imu_missed`、`fifo_reset`、`log_drops`、`log_write_errors`、`trace_drops` 增量。Storage 总耗时可以跨很多个周期，重点是控制是否仍按时完成。IDLE 比例只能反映观测窗口的空闲情况。
-6. **结合工况。** Links 切入次数包含收发和重试，不能直接当成单侧接收频率。Radio、Parameters、Airspeed 长时间阻塞可能符合预期。没有有效输入时不能验证相应控制链。任务通知可合并，邻近事件只能提供候选关联。
+6. **结合工况。** Links 切入次数包含收发和重试，不能直接当成单侧接收频率。Radio、Parameters、AirspeedBasedControl 长时间阻塞可能符合预期。没有有效输入时不能验证相应控制链。任务通知可合并，邻近事件只能提供候选关联。
 
 ### 图例与统计字段
 
@@ -75,7 +75,7 @@ node tools/testing/rtos_trace/generate.js trace018.bin
 
 ### 生成带工况书签的文件
 
-默认自动定位首次完整 IMU、最长控制候选、IMU 最长首次等待和 Storage 最长总耗时。有 Startup 删除记录时，后三者从该时刻之后统计。控制候选和等待统计还跳过 IMU 首次完整激活。要求 Control 及 Mixer 各有唯一一次就绪落在上游的首次切入和结束之间。原始记录没有模式、参数名称或通知 ID。
+默认自动定位首次完整 IMUSensor、最长控制候选、IMUSensor 最长首次等待和 Storage 最长总耗时。有 Startup 删除记录时，后三者从该时刻之后统计。控制候选和等待统计还跳过 IMUSensor 首次完整激活。要求 ImuBasedControl 及 Mixer 各有唯一一次就绪落在上游的首次切入和结束之间。原始记录没有模式、参数名称或通知 ID。
 
 已通过同次串口记录确认工况时，可给生成器加 `--bookmarks marks.json`。自定义书签替换自动书签，按文件的 SHA-256 和实际切入时刻逐个校验。可用 PowerShell 的 `(Get-FileHash .\trace018.bin).Hash.ToLowerInvariant()` 取得摘要。`focus` 从 0 开始，`task_id` 和 `first_in_us` 取自该次记录的 CSV，`span_us` 是窗口宽度。以下示例取自 P7 的原始记录。
 
@@ -104,8 +104,8 @@ node tools/testing/rtos_trace/generate.js trace018.bin
 - 切出时仍位于就绪队列，时间轴显示黄色等待，之后的切入计入同一次激活。抢占和主动让出均可能导致这一状态。绿色片段只覆盖切入至切出或自删除的时间，仍含该时段内的中断执行。此功能没有单独跟踪中断。首次启动切入时间采用内核钩子时刻，可能包含端口初始化。首个任务的创建及就绪可能早于调度器启动。
 - 调试版增加 128 KiB OCRAM 缓冲和写盘负载。钩子内仅记录内存事件。`Storage` 每轮最多写 16 KiB，追踪期间等待上限 20 ms，正常运行时约每秒同步一次。每秒 2 万个普通事件约占 160 kB，实际速率取决于调度次数。长记录的浏览器内存消耗也随事件数增长。
 - 打开 `usb_loop_rate_debug` 可查看 `trace_active`、`trace_drops`、`trace_error`。队列溢出时保留旧记录，恢复后插入缺口标记。网页不跨缺口连接运行片段。缺少结束标记时显示警告。卡不可用或写入失败会停止追踪。普通飞行日志仍使用独立文件和队列。
-- `configMAX_TASK_NAME_LEN` 为 10，原始内核名称中 `Parameters` 被截为 `Parameter`，`Flight Mode Manager` 使用短名 `FlightMgr`，页面按项目中的完整名称显示。任务以创建编号区分。优先级列采用创建时的值。
-- 实板检查时可对照 `IMU`、`Mixer`、`Radio`、`Flight Mode Manager`、`Telemetry` 的周期和 `Parameters` 的空闲状态。请在普通固件上重复相同工况，比较控制周期超限及日志丢样。追踪会改变被测系统时序。
+- `configMAX_TASK_NAME_LEN` 为 21，内核可保存 20 个可见字符。CFT1 创建事件保留前 16 字节，查看器将 `AirspeedBasedCon` 展开为 `AirspeedBasedControl`。旧记录中的 `IMU`、`AirSensor`、`Control`、`Airspeed`、`Parameter` 和 `FlightMgr` 也会映射到完整名称。任务以创建编号区分，优先级列采用创建时的值。
+- 实板检查时可对照 `IMUSensor`、`Mixer`、`Radio`、`Flight Mode Manager`、`Telemetry` 的周期和 `Parameters` 的空闲状态。请在普通固件上重复相同工况，比较控制周期超限及日志丢样。追踪会改变被测系统时序。
 
 ## 数据格式和验证
 
