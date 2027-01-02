@@ -38,19 +38,21 @@
 令 `K_q=indi_pitch_q_gain`，`G_ref=indi_pitch_effectiveness`，`V_ref=indi_pitch_eff_ref_mps`。G_ref 为参考空速 V_ref 下的舵效，单位 (rad/s²)/rad。V_ref 默认为 15 m/s，允许范围为 10～20 m/s。源码默认值 -275 与本次三机试验快照 -275.768 分开保存。反馈采用本机空速测量，空速有效时由 `airspeed_min` 和 `airspeed_max` 限定，默认为 10 至 20 m/s。没有有效空速、测量已超时或上下限顺序无效时，G_qe 退回 G_ref。与空速控制和 IBS 共用这两个参数，直通油门下仍限幅。舵偏限速默认为 800°/s（约 13.96 rad/s）。上下偏采用通道 3 的分段标定。INDI 的物理 PWM 归一化已经使用当前 min/trim/max，不能再套 PID 的 5 倍补偿。
 
 ```text
-theta_ref_dot_raw = clamp((theta_ref - theta_ref_prev)/dt, -Units::toRadians(10.0f), Units::toRadians(10.0f))
+ff_limit         = Units::toRadians(indi_pitch_ff_limit_dps)
+q_limit          = Units::toRadians(indi_pitch_q_limit_dps)
+theta_ref_dot_raw = clamp((theta_ref - theta_ref_prev)/dt, -ff_limit, ff_limit)
 theta_ref_dot_f   = LPF(theta_ref_dot_raw)
 e_theta          = theta_ref - theta
-theta_dot_cmd    = 5 * e_theta + theta_ref_dot_f
+theta_dot_cmd    = indi_pitch_angle_gain * e_theta + theta_ref_dot_f
 denominator      = clamp(cos(phi), 0.5, 1)
-q_ref            = clamp((theta_dot_cmd + r_f*sin(phi))/denominator, -Units::toRadians(120.0f), Units::toRadians(120.0f))
+q_ref            = clamp((theta_dot_cmd + r_f*sin(phi))/denominator, -q_limit, q_limit)
 q_dot_ref        = K_q * (q_ref - q_f)
 G_qe             = valid_airspeed ? G_ref * (clamp(V, airspeed_min, airspeed_max) / V_ref)^2 : G_ref
 delta_delta_e    = indi_pitch_increment_gain * (q_dot_ref - q_dot_meas) / G_qe
 delta_e_cmd      = delta_e_hat + delta_delta_e
 ```
 
-三角函数直接使用弧度滚转角。PID 与 INDI 调用同一个 [pitchBodyRateTarget](../src/control/pitch_common/pitch_kinematics.h)。当滚转角绝对值超过 60° 时，将分母固定为 0.5，避免目标角速度在 ±90° 附近因分母变号而翻转。PID 保留 ±240°/s 的目标限幅，INDI 保留 ±120°/s。
+三角函数直接使用弧度滚转角。PID 与 INDI 调用同一个 [pitchBodyRateTarget](../src/control/pitch_common/pitch_kinematics.h)。当滚转角绝对值超过 60° 时，将分母固定为 0.5，避免目标角速度在 ±90° 附近因分母变号而翻转。目标 q 的限幅由 PID 的 `pitch_pid_rate_limit_dps` 和 INDI 的 `indi_pitch_q_limit_dps` 分别设置，默认 ±240°/s 和 ±120°/s。INDI 的外环角误差增益 `indi_pitch_angle_gain` 默认 5 s⁻¹，前馈低通前的导数限幅 `indi_pitch_ff_limit_dps` 默认 ±10°/s。两道限幅都在地面站填正数。
 
 升降舵命令依次经过以下处理。
 

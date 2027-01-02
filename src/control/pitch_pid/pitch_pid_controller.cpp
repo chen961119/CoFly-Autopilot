@@ -8,7 +8,8 @@ using namespace ControlParameters;
 void PitchPidController::updateAttitude(float pitchTarget, const ImuFeedback &imu, bool restart) {
   const float thetaDot = pid.anglePI(pitchTarget - imu.att[1], imu.dt, Kp_pitch_angle,
                                      Ki_pitch_angle, i_limit_pitch_angle, restart);
-  pid.setRateTarget(pitchBodyRateTarget(thetaDot, imu, Units::toRadians(240.0f)), B_loop_pitch);
+  const float limit = Units::toRadians(pitch_pid_rate_limit_dps);
+  pid.setRateTarget(pitchBodyRateTarget(thetaDot, imu, limit), B_loop_pitch, limit);
 }
 
 void PitchPidController::updateRate(const ImuFeedback &imu, PitchPidControlOutput &out) {

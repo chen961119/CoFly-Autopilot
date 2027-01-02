@@ -143,7 +143,7 @@ def parameters():
         csv = {"configurationAngle": "有 · 转 rad", "configurationControlScale": "有"}.get(name, "无")
         result.append([name, addr, "Storage、Parameters", readers, csv, storage,
                        group, policy, sync, "src/parameters/parameter_registry.cpp"])
-    require(len(result) == registry.count('{"') == 181, "Review registry bindings and counts")
+    require(len(result) == registry.count('{"') == 190, "Review registry bindings and counts")
     require(sum(r[5] == "EEPROM" for r in result) == 12, "Review storage split")
     return result
 

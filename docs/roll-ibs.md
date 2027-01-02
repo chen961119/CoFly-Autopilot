@@ -8,7 +8,7 @@
 
 [主机入口](../src/control/master_controller.cpp) 每拍从同一份快照计算。BA、AC 两段独立跟踪 `targets.segmentedRoll[0..1]`，角度单位 rad，速率单位 rad/s。切换算法通过 `rollEpoch` 重建历史。IBS 未启用时保留原 PID 算法，启用后两种滚转 PID 均不输出控制量，原整机角度及角速度仍用于记录。`configurationAngle` 为 BA、AC 提供正、负角度偏置。IBS 直接分配三机舵角，构型闭环和构型修正仅在等效滚转 PID 中运行。
 
-- [command_model](../src/control/command_model/) 单独实现 fhan 跟踪微分器（TD）及滚转两级指令模型。[三机参数](../src/control/command_model/roll_command_model.cpp) 为角度级 `r=6 rad/s²`、`h=0.14 s`，角速度级 `r=130 rad/s³`、`h=dt`。其中 h 用于 fhan 的预测项 `a0 = h·x2` 和切换阈值 `d = r·h²`，两个状态都用实际 dt 积分，先输出拍首状态再积分。飞控标称周期仍为 2 ms。
+- [command_model](../src/control/command_model/) 单独实现 fhan 跟踪微分器（TD）及滚转两级指令模型。[两级模型](../src/control/command_model/roll_command_model.cpp)的四项参数和两个反馈增益均可在地面站“增量式控制”中修改。其中 h 用于 fhan 的预测项 `a0 = h·x2` 和切换阈值 `d = r·h²`，两个状态都用实际 dt 积分，先输出拍首状态再积分。飞控标称周期仍为 2 ms。
 - [roll_ibs_feedback.cpp](../src/control/roll_ibs/roll_ibs_feedback.cpp) 用两端姿态的短弧中点近似梁段滚转均角。机体滚转角速度 p、滚转角加速度和运动学耦合项取两端均值。每机用本机 IMU 计算 `f = tan(theta) * (q*sin(phi) + r*cos(phi))`。角加速度来自各机滤波后的角速度差分，主机再经过 30 Hz 一阶低通，使用上一拍滤波值。
 - [roll_ibs_controller.cpp](../src/control/roll_ibs/roll_ibs_controller.cpp) 对应 TonyFlight 的 `FCS/attitude_control/phi_ctl` 和 SimLib 的 `discrete increment backstepping order-2`，两个输入矩阵取单位阵，滑模项关闭。
 
@@ -17,12 +17,23 @@ IBS 加速度反馈只用各机的滚转角加速度 `ang_acc[0]`（机体系 p 
 ```text
 (phiRef, phiDotRef) = TD1(phiCommand)
 z1                  = wrap(phiMean - phiRef)
-pCommand            = phiDotRef - 0.5 * z1 - mean(f)
+pCommand            = phiDotRef - k1 * z1 - mean(f)
 (pRef, pDotRef)     = TD2(pCommand)
 z2                  = pMean - pRef
-accelerationRef     = pDotRef - z1 - 24 * z2
+accelerationRef     = pDotRef - z1 - k2 * z2
 increment           = accelerationRef - filteredAcceleration
 ```
+
+| 参数 | 默认值 | 作用 |
+| --- | ---: | --- |
+| `ibs_roll_k1` | 0.5 s⁻¹ | 把均角误差反馈到角速度指令，增大时同一角误差产生更大修正 |
+| `ibs_roll_k2` | 24 s⁻¹ | 把角速度误差反馈到角加速度指令，直接影响第二步反馈强度 |
+| `ibs_roll_angle_jerk` | 6 rad/s² | 第一级角度参考的角加速度上限 |
+| `ibs_roll_angle_h_s` | 0.14 s | 第一级预测步长 |
+| `ibs_roll_rate_jerk` | 130 rad/s³ | 第二级角速度参考的角加速度变化率上限 |
+| `ibs_roll_rate_h_s` | 0 s | 第二级预测步长，默认随实测周期 |
+
+两个 jerk 参数分别对应各自跟踪微分器的 r，角度级单位为 rad/s²，角速度级单位为 rad/s³。旧表的两个数值按原单位迁移。两级都取 `h = max(设定值, dt)`。增大 h 通常让指令过渡更平缓。增大 r 允许对应模型的导数变化更快，实际效果取决于是否触及该上限。这两项上限只约束模型内部参考量，后续反馈叠加和舵面限幅仍分别计算。
 
 三机 CAN FD 上行使用 32 字节状态帧，在姿态和角速度后追加滚转角加速度和运动学耦合项。三机需使用同一版固件。任一侧只有 24 字节基础状态、主机本地收帧年龄超过 10 ms、反馈非有限或控制间隔超出 0.5～10 ms 时，IBS 本拍贡献为零，恢复时重置两级 TD、低通和舵机估计。这里没有自动切回 PID。原 PID 继续使用最近一次有效状态。
 
@@ -37,14 +48,13 @@ k = ibs_roll_increment_gain
 d = ibs_roll_segment_length_m
 left  = d * (k * u)
 right = d * (k * v)
-V = clamp(V_A, airspeed_min, airspeed_max)
-G_i = ibs_roll_eff_i * (V / ibs_roll_eff_ref_mps)²
-D = G_A * G_B + G_A * G_C + G_B * G_C
-ΔL = (−(G_A + G_C) * left  − G_A * right) / D
-ΔR = (−(G_A + G_B) * right − G_A * left)  / D
+V = clamp(V_local, airspeed_min, airspeed_max)
+G = ibs_roll_eff * (V / ibs_roll_eff_ref_mps)²
+ΔL = −(2 * left + right) / (3 * G)
+ΔR = −(left + 2 * right) / (3 * G)
 ```
 
-`left` 和 `right` 是相邻机身法向加速度增量之差，分别为 ΔaA − ΔaB、ΔaC − ΔaA，单位 m/s²。ΔL 和 ΔR 是 BA、AC 两段的舵角增量，单位 rad。每机以一对同向副翼为一个输入。参考工程 `Initialization/InitTony3.m` 在 10 m/s 配平点分别对加速度雅可比的左、右副翼列求和，取各机自身的 x、z 方向导数，再按 `b_de_L = -sqrt(b_de_Lz² + b_de_Lx²)` 计算。白鹿原校正后的 10 m/s 舵效按 A、B、C 顺序为 −103.85833、−100.39639、−100.39639 (m/s²)/rad。下偏为正。乘 (15/10)² 后得到下表的 15 m/s 默认值。舵效来自[模型雅可比](../tools/teensy_hitl/calibration/effectiveness.py)，未经实机专项辨识。
+`left` 和 `right` 是相邻机身法向加速度增量之差，分别为 ΔaA − ΔaB、ΔaC − ΔaA，单位 m/s²。ΔL 和 ΔR 是 BA、AC 两段的舵角增量，单位 rad。每机以一对同向副翼为一个输入。参考工程 `Initialization/InitTony3.m` 在 10 m/s 配平点分别对加速度雅可比的左、右副翼列求和，取各机自身的 x、z 方向导数，再按 `b_de_L = -sqrt(b_de_Lz² + b_de_Lx²)` 计算。白鹿原校正后的 10 m/s 舵效按 A、B、C 顺序为 −103.85833、−100.39639、−100.39639 (m/s²)/rad。下偏为正。各自乘 (15/10)² 后得到各机 15 m/s 的历史标定值。当前分配对三个位置采用同一个本机系数。舵效来自[模型雅可比](../tools/teensy_hitl/calibration/effectiveness.py)，未经实机专项辨识。
 
 ```text
 Δδ_B = ΔL
@@ -55,22 +65,20 @@ D = G_A * G_B + G_A * G_C + G_B * G_C
 
 两端反向分配使三机增量自然相消。主机不再解第三个方程，也不再用 B、C 的输出回算 A。段长只用于控制器换算，不改变柔性模型的结构几何。
 
-以下参数均在 A 机设置，三机虚拟参数文件均保留同名项。所有增量都由主机计算。
+执行分配的飞控读取以下本机参数，不查询其他飞机的舵效。每机只存一项 `ibs_roll_eff`。旧版三项舵效按本机编号迁移，当前三份 SIL 文件分别保留原有本机标定。
 
 | SD 参数 | 默认值 | 用途 |
 | --- | ---: | --- |
 | `ibs_roll_segment_length_m` | 1.5 | BA、AC 共用的相邻机身中心距，m，允许输入 0.1～10 |
-| `ibs_roll_eff_a` | −233.68124 | A 机同向副翼舵效，(m/s²)/rad |
-| `ibs_roll_eff_b` | −225.89188 | B 机同向副翼舵效，(m/s²)/rad |
-| `ibs_roll_eff_c` | −225.89188 | C 机同向副翼舵效，(m/s²)/rad |
-| `ibs_roll_eff_ref_mps` | 15 | 三个舵效对应的参考空速，m/s |
+| `ibs_roll_eff` | −233.68124 | 本机同向副翼舵效，三个位置共用，(m/s²)/rad |
+| `ibs_roll_eff_ref_mps` | 15 | 本机舵效对应的参考空速，m/s |
 | `ibs_roll_up_deg` | 12 | 从中立到上端点的偏角，° |
 | `ibs_roll_down_deg` | 24 | 从中立到下端点的偏角，° |
 | `ibs_roll_servo_delay_ms` | 10 | 纯延迟，0～50 ms，0 采用当前拍 |
 | `ibs_roll_servo_tau_ms` | 15 | 一阶惯性时间常数，0～1000 ms，0 直接跟随延迟后的命令 |
 | `ibs_roll_rate_limit_rad_s` | 13.962634 | 舵面限速，rad/s，约 800°/s |
 
-三机 IBS 共用主机空速。实测正空速由主机的 `airspeed_min`、`airspeed_max` 限幅，默认 10～20 m/s。俯仰 INDI 读取各机本地同名参数。油门直通时限幅也生效。无有效正空速、样本超过 100 ms 或上下限顺序无效时 IBS 直接采用参考舵效，默认对应 15 m/s。代码在参考空速下反演二阶矩阵，再统一除以空速比的平方。各机舵效不同，因此舵角增量自然相消并不保证总法向力不变。
+三机 IBS 共用主机空速。实测正空速由主机的 `airspeed_min`、`airspeed_max` 限幅，默认 10～20 m/s。俯仰 INDI 读取各机本地同名参数。油门直通时限幅也生效。无有效正空速、样本超过 100 ms 或上下限顺序无效时 IBS 直接采用参考舵效，默认对应 15 m/s。反演假定三个位置的舵效相同。实际舵效或行程存在差异时，增量相消仍无法保证总法向力不变。
 
 三路舵机估计均从零启动，使用相同的线性动态。每机在各自的舵角估计上叠加本机增量。若任一路越过行程，按最紧的行程限制等比例缩小三路目标。若单拍变化超过速率限制，三路统一按最大允许比例从上一拍命令移向目标。触限时可能无法完全满足两段加速度差。浮点舍入会让三路舵角之和略微偏离零。这里的舵角只计配平相对的 IBS 分量。
 

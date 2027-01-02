@@ -7,8 +7,8 @@ using namespace ControlParameters;
 void RollPid::updateAttitude(float rollTarget, float angle, float dt, bool restart) {
   const float rate = pid.anglePI(rollTarget - angle, dt, Kp_roll_angle, Ki_roll_angle,
                                  i_limit_roll_angle, restart);
-  const float limit = Units::toRadians(240.0f);
-  pid.setRateTarget(constrain(rate, -limit, limit), B_loop_roll);
+  const float limit = Units::toRadians(roll_pid_rate_limit_dps);
+  pid.setRateTarget(constrain(rate, -limit, limit), B_loop_roll, limit);
 }
 
 RollPid::Result RollPid::updateRate(float rate, float dt) {

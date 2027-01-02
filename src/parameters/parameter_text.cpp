@@ -22,7 +22,13 @@ void LegacyIntegralMigration::apply(const FlightParameter *table, size_t count, 
   }
 }
 
-const char *migrateControlUnits(const char *name, double &value) {
+const char *migrateControlKey(const char *name, double &value, uint32_t localId) {
+  for (const auto &field : renamedControlFields)
+    if (!strcmp(name, field.oldName)) return field.name;
+  static constexpr const char *legacyEff[] = {"ibs_roll_eff_a", "ibs_roll_eff_b", "ibs_roll_eff_c"};
+  for (unsigned i = 0; i < 3; ++i)
+    if (!strcmp(name, legacyEff[i])) return localId == i + 1 ? "ibs_roll_eff" : nullptr;
+
   // Only legacy keys are scaled. Round as float before range checks (0.2f s -> 200 ms).
   static constexpr struct { const char *oldKey, *newKey; float scale; } conversions[] = {
       {"indi_pitch_servo_delay_s", "indi_pitch_servo_delay_ms", 1000.0f},

@@ -10,6 +10,7 @@ import time
 import zlib
 from contextlib import contextmanager
 
+from parameter_file import FORMERLY_FIXED, LEGACY_IBS_EFF, RENAMED_CONTROLS
 from serial_worker import SerialWorker
 
 PREFIX = "Local\\CoFlyLiveV1_"
@@ -124,6 +125,13 @@ def parameters(data, node):
     for record in records:
         field, text = record.split("=")
         key, dtype = field.split(":")
+        # The shared buffer holds the PC file, including pre-migration names.
+        if "ibs_roll_eff" in definitions and key in LEGACY_IBS_EFF and dtype == "float":
+            if LEGACY_IBS_EFF[key] != node + 1:
+                continue
+            key = "ibs_roll_eff"
+        if key not in definitions and RENAMED_CONTROLS.get(key) in definitions:
+            key = RENAMED_CONTROLS[key]
         if key not in definitions or definitions[key][0] != dtype:
             raise ValueError("参数定义不一致，请重新构建")
         readonly = (key == "aircraft_id" or definitions[key][3] == "RC tuning"
@@ -131,6 +139,11 @@ def parameters(data, node):
         storage = "EEPROM" if key in (SWITCH, "aircraft_id") else "SD"
         values[key] = [key, dtype, text, *definitions[key][1:], storage, "IMMEDIATE",
                        "READ_ONLY" if readonly else "EDITABLE"]
+    # Show the same defaults the firmware supplied for an older PC profile.
+    for key, text in FORMERLY_FIXED.items():
+        if key in definitions and key not in values:
+            values[key] = [key, "float", text, *definitions[key][1:], "SD", "IMMEDIATE",
+                           "EDITABLE" if writable else "READ_ONLY"]
     # Legacy PC files omit inactive bindings. The node initializes those slots to zero.
     if sil_sync:
         for key, (dtype, lo, hi, group, description) in definitions.items():

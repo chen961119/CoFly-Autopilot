@@ -36,7 +36,11 @@
 
 三机可在地面站逐项勾选需要同步的俯仰增量系数。两种 PID 的计算均不使用这两个值。SIL/HIL 虚拟文件须包含这两行并更新 COUNT 和 CRC32。
 
-三机 IBS 由 A 机读取段长 `ibs_roll_segment_length_m` 和九项舵效、执行器标定。段长为 BA 和 AC 共用的机身中心距，默认 1.5 m，输入范围 0.1～10 m。旧文件未提供段长时使用 1.5 m。段长和增量增益独立设置，各机的 PWM 端点仍由各机独立保存。参数和换算见[三机滚转分配](../../docs/roll-ibs.md#从角加速度增量到副翼)。旧 SIL 参数文件缺少完整九项时使用默认值，缺少单项时导入失败。
+执行 IBS 分配时仅使用本机的 `ibs_roll_eff`，三个位置共用该系数。旧表按本机编号读取对应项。段长 `ibs_roll_segment_length_m` 为 BA 和 AC 共用的机身中心距，默认 1.5 m，输入范围 0.1～10 m。各机的 PWM 端点由各机独立保存。见[三机滚转分配](../../docs/roll-ibs.md#从角加速度增量到副翼)。旧 SIL 参数文件可整组缺少 IBS 标定，部分缺项时导入失败。
+
+地面站“PID控制”提供 `roll_pid_rate_limit_dps`、`pitch_pid_rate_limit_dps`，均默认 240°/s。等效、分段滚转 PID 共用前者。俯仰 PID 单独使用后者。在线缩小限幅时，外环更新也限制 B_loop 的历史输出。
+
+地面站“增量式控制”提供 [INDI 外环增益、前馈限幅及目标 q 限幅](../../docs/indi-variable-naming.md)和 [IBS 两个增益及两级指令模型参数](../../docs/roll-ibs.md#控制与指令模型)。这些参数和两个 PID 限幅均支持在线修改、勾选同步和 SD 保存，旧表缺项采用原代码常量。
 
 俯仰 INDI 的舵机估计模型使用 `indi_pitch_servo_delay_ms`（纯延迟，默认 10 ms）和 `indi_pitch_servo_tau_ms`（一阶时间常数，默认 15 ms）。`indi_pitch_effectiveness` 是参考空速下的升降舵舵效，默认 −275 (rad/s²)/rad。
 

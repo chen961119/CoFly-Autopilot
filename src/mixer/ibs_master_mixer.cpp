@@ -31,15 +31,13 @@ void IbsAllocator::update(const ControlSample &sample, RollIbsControlOutput &out
   }
 #endif
   // BA、AC 的两端等大反向。两段增量 dL、dR 对应 B=dL、A=dR−dL、C=−dR。
-  // [left; right] = [−(GA+GB), GA; GA, −(GA+GC)] [dL; dR]，公共空速倍率单独处理。
-  const float ga = ibs_roll_eff_a, gb = ibs_roll_eff_b, gc = ibs_roll_eff_c;
-  const float det = ga * gb + ga * gc + gb * gc; // 三个舵效均为负，展开后各项均为正。
+  // 各位置共用本机舵效 G。两段满足 [left; right] = G * [-2 1; 1 -2] * [dL; dR]。
   const float v = sample.rollAirspeed;
   // 与俯仰 INDI 共享空速控制的限幅。主机空速缺失或过期时使用参考舵效。
   const float ratio = finiteRollValue(v) && v > 0 ? effectivenessSpeedRatio(v, ibs_roll_eff_ref_mps) : 1.0f;
-  const float scale = 1.0f / (det * ratio * ratio);
-  const float dL = (-(ga + gc) * left - ga * right) * scale;
-  const float dR = (-(ga + gb) * right - ga * left) * scale;
+  const float scale = -1.0f / (3.0f * ibs_roll_eff * ratio * ratio);
+  const float dL = (2.0f * left + right) * scale;
+  const float dR = (left + 2.0f * right) * scale;
   const float target[] = {position[0] + (dR - dL), position[1] + dL, position[2] - dR};
 
   // 共同比例限制行程，再同步从上一拍走向新目标。

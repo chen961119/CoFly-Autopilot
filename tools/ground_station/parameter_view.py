@@ -39,6 +39,21 @@ PARAMETER_GROUPS = {
     "pitch_des_local_rate_lpf_fc": "增量式控制",
     "airspeed_lpf_hz": "Sensor",
 }
+# Localized units and model stages for the live parameter table.
+CONTROL_DESCRIPTIONS = {
+    "roll_pid_rate_limit_dps": "滚转 PID 目标角速度限幅 (°/s)，等效与分段共用",
+    "pitch_pid_rate_limit_dps": "俯仰 PID 目标角速度 q 限幅 (°/s)",
+    "indi_pitch_angle_gain": "INDI 俯仰角外环 P (1/s)",
+    "indi_pitch_ff_limit_dps": "INDI 目标角导数前馈限幅 (°/s)，低通前",
+    "indi_pitch_q_limit_dps": "INDI 目标俯仰角速度 q 限幅 (°/s)",
+    "ibs_roll_k1": "IBS 角度误差增益 k1 (1/s)，修正角速度指令",
+    "ibs_roll_k2": "IBS 角速度误差增益 k2 (1/s)，修正角加速度指令",
+    "ibs_roll_angle_jerk": "IBS 角度指令模型的角加速度上限 (rad/s²)",
+    "ibs_roll_angle_h_s": "IBS 角度模型预测步长 (s)，0 跟随实测周期",
+    "ibs_roll_rate_jerk": "IBS 角速度模型的角加速度变化率上限 (rad/s³)",
+    "ibs_roll_rate_h_s": "IBS 角速度模型预测步长 (s)，0 跟随实测周期",
+    "ibs_roll_eff": "IBS 本机同向副翼舵效 ((m/s²)/rad)，三位置共用",
+}
 GROUP_ORDER = ("Control", "PID控制", "增量式控制", "Airspeed",
                "Radio", "Actuator", "Aircraft", "Sensor", "Debug")
 
@@ -626,12 +641,13 @@ class ParameterConsole:
             group = display_group(p)
             if self.active_group is not None and group != self.active_group:
                 continue
-            if text and text not in f"{group} {p.group} {name} {p.description}".lower():
+            description = CONTROL_DESCRIPTIONS.get(name, p.description)
+            if text and text not in f"{group} {p.group} {name} {description} {p.description}".lower():
                 continue
             self.tree.insert("", "end", iid=name, values=(group, name, self._sync_mark(name),
                              p.dtype, format_value(p.value, p.dtype),
                              f"{format_value(p.minimum, p.dtype)} ～ {format_value(p.maximum, p.dtype)}", self._storage_label(p),
-                             p.description))
+                             description))
         self._apply_sort()
         if selection and self.tree.exists(selection[0]):
             self.tree.selection_set(selection[0])

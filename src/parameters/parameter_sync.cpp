@@ -1,5 +1,6 @@
 #include "parameters/parameter_sync.h"
 #if (!COFLY_BUILD_HIL || defined(COFLY_BUILD_SIL)) && COFLY_AIRCRAFT_COUNT == 3
+#include "parameters/parameter_text.h"
 #include "tasks/shared_state.h"
 #include "telemetry/x6_wire.h"
 #include <cstring>
@@ -29,10 +30,10 @@ uint32_t bitsOf(const FlightParameter &p) {
   return bits;
 }
 
-uint32_t keyOf(const FlightParameter &p) {
+uint32_t keyOf(const FlightParameter &p, const char *name) {
   // The operator chooses which SD values to share. readOnly governs PARAM SET only.
   if (p.storage == ParameterStorage::EEPROM) return 0;
-  return ~X6::extend(X6::extend(0xffffffff, p.name, strlen(p.name)+1), p.type(), strlen(p.type()));
+  return ~X6::extend(X6::extend(0xffffffff, name, strlen(name)+1), p.type(), strlen(p.type()));
 }
 } // namespace
 
@@ -44,7 +45,7 @@ void LocalList::begin(const FlightParameter *registry, size_t size) {
   for (size_t i = 0; i < size; ++i) {
     const auto &p = table[i];
     p.syncSlot = 0;
-    p.syncKey = keyOf(p);
+    p.syncKey = keyOf(p, p.name);
     if (!p.syncKey) continue;
     for (size_t j = 0; j < i; ++j)
       if (table[j].syncKey == p.syncKey) return; // Ambiguous wire key.
@@ -60,6 +61,15 @@ void LocalList::restore(const uint32_t *keys, size_t size) {
     bool include = !keys && !strcmp(p.name, "flight_mode");
     for (size_t k = 0; keys && k < size; ++k)
       if (keys[k] == p.syncKey) { include = true; break; }
+    // Recognize a saved checkmark under the previous name at boot only.
+    if (keys && !include && p.value) {
+      for (const auto &field : ParameterText::renamedControlFields) {
+        if (strcmp(p.name, field.name)) continue;
+        const uint32_t previous = keyOf(p, field.oldName);
+        for (size_t k = 0; k < size; ++k)
+          if (keys[k] == previous) { include = true; break; }
+      }
+    }
     if (include && !full()) add(i);
   }
 }

@@ -9,6 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'ground_station'))
 from main import GroundStation
 from protocol import Parameter, validate_edit
 from parameter_view import display_group
+from parameter_file import decode_sd_file, encode_sd_file
+import simulation
 from x6_link import RadioLink
 import x6_protocol as x6
 
@@ -164,7 +166,7 @@ def check(root, folder):
     for name, raw, label in (
             ('roll_pid_lpf_fc', 'Control', 'PID控制'), ('configurationAngle', 'Configuration', 'PID控制'),
             ('airspeed_control_enabled', 'Airspeed', 'Control'), ('pitch_des_local_rate_lpf_fc', 'Control', '增量式控制'),
-            ('indi_pitch_q_gain', 'INDI', '增量式控制'), ('ibs_roll_eff_b', 'IBS', '增量式控制'),
+            ('indi_pitch_q_gain', 'INDI', '增量式控制'), ('ibs_roll_eff', 'IBS', '增量式控制'),
             ('ibs_roll_segment_length_m', 'IBS', '增量式控制'),
             ('sd_param_save_enabled', 'Storage', 'Aircraft'), ('mt6701_zero', 'Sensors', 'Sensor'),
             ('imu_calibration_valid', 'IMU Calibration', 'Sensor')):
@@ -181,6 +183,55 @@ def check(root, folder):
         raise AssertionError('RC_MAP must stay read-only for PARAM SET')
     except ValueError:
         pass
+    # An old snapshot can carry per-position coefficients and earlier model keys.
+    old = {'aircraft_id': Parameter('aircraft_id', 1, 0, 3, 'Aircraft', 'ID', 'int', 'EEPROM')}
+    for i, letter in enumerate('abc'):
+        key = 'ibs_roll_eff_' + letter
+        old[key] = Parameter(key, -210.-i, -1000, -.001, 'IBS', 'eff')
+    for key, value in (('ibs_roll_max_accel', 2.5), ('ibs_roll_max_jerk', 47)):
+        old[key] = Parameter(key, value, 0, 1000, 'IBS', 'model')
+    snapshot = encode_sd_file(old)
+    station.parameters = {
+        'ibs_roll_eff': Parameter('ibs_roll_eff', -233., -1000, -.001, 'IBS', 'eff'),
+        'roll_pid_rate_limit_dps': Parameter('roll_pid_rate_limit_dps', 1., 0, 1000, 'Attitude', 'test'),
+        'pitch_pid_rate_limit_dps': Parameter('pitch_pid_rate_limit_dps', 1., 0, 1000, 'Attitude', 'test'),
+        'indi_pitch_angle_gain': Parameter('indi_pitch_angle_gain', 1., 0, 1000, 'INDI', 'test'),
+        'indi_pitch_ff_limit_dps': Parameter('indi_pitch_ff_limit_dps', 1., 0, 1000, 'INDI', 'test'),
+        'indi_pitch_q_limit_dps': Parameter('indi_pitch_q_limit_dps', 1., 0, 1000, 'INDI', 'test'),
+        'ibs_roll_k1': Parameter('ibs_roll_k1', 1., 0, 1000, 'IBS', 'test'),
+        'ibs_roll_k2': Parameter('ibs_roll_k2', 1., 0, 1000, 'IBS', 'test'),
+        'ibs_roll_angle_jerk': Parameter('ibs_roll_angle_jerk', 1., 0, 1000, 'IBS', 'test'),
+        'ibs_roll_angle_h_s': Parameter('ibs_roll_angle_h_s', 1., 0, 1000, 'IBS', 'test'),
+        'ibs_roll_rate_jerk': Parameter('ibs_roll_rate_jerk', 1., 0, 1000, 'IBS', 'test'),
+        'ibs_roll_rate_h_s': Parameter('ibs_roll_rate_h_s', 1., 0, 1000, 'IBS', 'test'),
+    }
+    for i in (1, 2, 3):
+        station.parameters['aircraft_id'] = Parameter('aircraft_id', i, 0, 3, 'Aircraft', 'ID', 'int', 'EEPROM')
+        restored = decode_sd_file(snapshot, station.parameters)
+        assert restored['ibs_roll_eff'] == -209.-i
+        assert restored['ibs_roll_angle_jerk'] == 2.5 and restored['ibs_roll_rate_jerk'] == 47
+        assert restored['ibs_roll_k2'] == 24 and restored['indi_pitch_angle_gain'] == 5
+        assert restored['roll_pid_rate_limit_dps'] == restored['pitch_pid_rate_limit_dps'] == 240
+        data = bytearray(simulation.SIZE)
+        index = simulation.TABLE + (i-1)*simulation.LIMIT
+        data[index:index+len(snapshot)] = snapshot
+        data[256+(i-1)*256+3] = 1
+        definitions = ''.join(f'{p.name}\t{p.dtype}\t{p.minimum}\t{p.maximum}\t{p.group}\t{p.description}\n'
+                              for p in station.parameters.values())
+        data[simulation.META:] = (definitions + 'sd_param_save_enabled\tint\t0\t1\tStorage\tSave\n').encode()
+        rows = simulation.parameters(data, i-1)
+        assert all(abs(float(rows[k][2])-v) < 1e-6 and rows[k][-1] == 'EDITABLE'
+                   for k, v in restored.items())
+    station._render_table()
+    for name in restored:
+        expected = 'PID控制' if '_pid_' in name else '增量式控制'
+        assert tree.set(name, 'group') == expected and tree.set(name, 'description') != 'test'
+    station.filter_text.set('jerk')
+    station._render_table()
+    assert set(tree.get_children()) == {'ibs_roll_angle_jerk', 'ibs_roll_rate_jerk'}
+    station.filter_text.set('预测步长')
+    station._render_table()
+    assert set(tree.get_children()) == {'ibs_roll_rate_h_s', 'ibs_roll_angle_h_s'}
     print('OK Tk group selection, filters, local checkboxes, edit-before-check, failed SET, SD status, Git version and X6')
 
 

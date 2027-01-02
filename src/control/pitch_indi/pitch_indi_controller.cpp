@@ -65,10 +65,11 @@ void PitchIndiController::updateAttitude(float theta_ref_rad, const ImuFeedback 
   }
   // 1. 目标斜率先限幅再低通，首次只有一个目标角，前馈为零。
   const float theta_ref_dot_f_rad_s = targetDerivative.update(theta_ref_rad, imu.dt,
-      pitch_des_local_rate_lpf_fc, count == 0, Units::toRadians(10.0f));
-  // 2. 俯仰角外环增益为 5 /s，与 PID 共用机体 q 换算，保留 INDI 的限幅。
-  const float theta_dot_cmd_rad_s = (theta_ref_rad - imu.att[1]) * 5.0f + theta_ref_dot_f_rad_s;
-  q_ref_rad_s = pitchBodyRateTarget(theta_dot_cmd_rad_s, imu, Units::toRadians(120.0f));
+      pitch_des_local_rate_lpf_fc, count == 0, Units::toRadians(indi_pitch_ff_limit_dps));
+  // 2. 与 PID 共用机体 q 换算，外环增益和限幅由 INDI 独立设置。
+  const float theta_dot_cmd_rad_s =
+      (theta_ref_rad - imu.att[1]) * indi_pitch_angle_gain + theta_ref_dot_f_rad_s;
+  q_ref_rad_s = pitchBodyRateTarget(theta_dot_cmd_rad_s, imu, Units::toRadians(indi_pitch_q_limit_dps));
 }
 
 void PitchIndiController::updateRate(const ImuFeedback &imu, uint32_t sampleUs, IndiPitchControlOutput &out) {

@@ -882,6 +882,20 @@ static void checkControllerHistory() {
   near(restart.filteredPidOutput, restart.pidOutput);
   near(restart.filteredPidOutputDerivative, 0);
 
+  // Tightening either live limit also bounds the previous B_loop filter state.
+  assert(roll_pid_rate_limit_dps == 240 && pitch_pid_rate_limit_dps == 240);
+  for (float sign : {1.f, -1.f}) {
+    step(true, sign * 1.f, 0);
+    roll_pid_rate_limit_dps = 10;
+    pitch_pid_rate_limit_dps = 20;
+    roll.updateAttitude(sign, 0, imu.dt, false);
+    pitch.updateAttitude(sign, imu, false);
+    near(roll.updateRate(0, imu.dt).rateTarget, sign * Units::toRadians(10.f));
+    pitch.updateRate(imu, p);
+    near(p.rateTarget, sign * Units::toRadians(20.f));
+    roll_pid_rate_limit_dps = pitch_pid_rate_limit_dps = 240;
+  }
+
   PitchIndiController indi;
   IndiPitchControlOutput out;
   imu = {};
@@ -895,6 +909,23 @@ static void checkControllerHistory() {
     indi.updateRate(imu, 4000, out);
     near(out.q_ref, sign * (1.505f + Units::toRadians(10.f)));
   }
+  indi_pitch_angle_gain = 3;
+  indi_pitch_ff_limit_dps = 4;
+  indi_pitch_q_limit_dps = 30;
+  for (float sign : {1.f, -1.f}) {
+    indi.updateAttitude(sign * .1f, imu, true);
+    indi.updateRate(imu, 2000, out);
+    near(out.q_ref, sign * .3f);
+    indi.updateAttitude(sign * .101f, imu, false);
+    indi.updateRate(imu, 4000, out);
+    near(out.q_ref, sign * (.303f + Units::toRadians(4.f)));
+    indi.updateAttitude(sign * .3f, imu, false);
+    indi.updateRate(imu, 6000, out);
+    near(out.q_ref, sign * Units::toRadians(30.f));
+  }
+  indi_pitch_angle_gain = 5;
+  indi_pitch_ff_limit_dps = 10;
+  indi_pitch_q_limit_dps = 120;
   // At the reference airspeed the first small increment is not slew limited.
   assert(indi_pitch_increment_gain == .7f);
   for (float gain : {0.f, .35f, .7f, 1.f}) {
@@ -1525,6 +1556,7 @@ static void checkRollIbs() {
   }
   assert(ibs_roll_increment_gain == .2f && ibs_roll_eff_ref_mps == 15.f);
   assert(ibs_roll_segment_length_m == 1.5f);
+  assert(ibs_roll_eff == -233.68124f);
   airspeed_min = 10.f;
   airspeed_max = 20.f;
   sample.rollAirspeed = 10.f;
@@ -1536,8 +1568,8 @@ static void checkRollIbs() {
     demand.increment[1] = -.5f;
     allocator.update(sample,demand);
     const float a = -103.85833f*demand.deflectionRad[0];
-    const float b = -100.39639f*demand.deflectionRad[1];
-    const float c = -100.39639f*demand.deflectionRad[2];
+    const float b = -103.85833f*demand.deflectionRad[1];
+    const float c = -103.85833f*demand.deflectionRad[2];
     assert(std::fabs(demand.deflectionRad[0]+demand.deflectionRad[1]+demand.deflectionRad[2])<1e-7f);
     assert(std::fabs(a-b - 1.5f*gain)<1e-6f);
     assert(std::fabs(c-a + .75f*gain)<1e-6f);
@@ -1552,9 +1584,9 @@ static void checkRollIbs() {
     demand.increment[1] = -.5f;
     allocator.update(sample,demand);
     const float ratio = bounded/ibs_roll_eff_ref_mps;
-    const float a = ibs_roll_eff_a * demand.deflectionRad[0]*ratio*ratio;
-    const float b = ibs_roll_eff_b * demand.deflectionRad[1]*ratio*ratio;
-    const float c = ibs_roll_eff_c * demand.deflectionRad[2]*ratio*ratio;
+    const float a = ibs_roll_eff * demand.deflectionRad[0]*ratio*ratio;
+    const float b = ibs_roll_eff * demand.deflectionRad[1]*ratio*ratio;
+    const float c = ibs_roll_eff * demand.deflectionRad[2]*ratio*ratio;
     assert(std::fabs(a-b - length*.2f) < 1.e-6f && std::fabs(c-a + length*.1f) < 1.e-6f);
     assert(std::fabs(demand.deflectionRad[0]+demand.deflectionRad[1]+demand.deflectionRad[2])<1.e-7f);
   };
@@ -1566,13 +1598,13 @@ static void checkRollIbs() {
   verifySchedule(0.f,15.f); // missing sample
   airspeed_min = 12.f; airspeed_max = 18.f;
   ibs_roll_eff_ref_mps = 17.f;
-  const float oldC = ibs_roll_eff_c;
-  ibs_roll_eff_c *= .8f;
+  const float oldEff = ibs_roll_eff;
+  ibs_roll_eff *= .8f;
   verifySchedule(11.f,12.f);
   verifySchedule(19.f,18.f);
   airspeed_min = 19.f;
   verifySchedule(12.f,17.f);
-  ibs_roll_eff_c = oldC;
+  ibs_roll_eff = oldEff;
   ibs_roll_eff_ref_mps = 15.f;
   airspeed_min = 10.f; airspeed_max = 20.f;
   sample.rollAirspeed = 10.f;

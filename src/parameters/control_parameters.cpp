@@ -32,9 +32,14 @@ float airspeed_lpf_hz = 2.0f;
 
 float B_loop_roll = 1.0;     // 滚转外环阻尼系数，范围 0～1。
 float B_loop_pitch = 1.0;    // 俯仰外环阻尼系数，范围 0～1。
+float roll_pid_rate_limit_dps = 240.0f;
+float pitch_pid_rate_limit_dps = 240.0f;
 
 
 // INDI 的 q、dq 抬头为正；升降舵偏角 delta_e 下偏为正，单位 rad。
+float indi_pitch_angle_gain = 5.0f;
+float indi_pitch_ff_limit_dps = 10.0f;
+float indi_pitch_q_limit_dps = 120.0f;
 float indi_pitch_increment_gain = 0.7f;
 float indi_pitch_q_gain = 25.0f;           // 单位 1/s；dq_des = Kq * (q_des - q_filtered)。
 float indi_pitch_effectiveness = -275.0f; // 参考空速下的舵效 (rad/s^2)/rad，负值表示下偏使俯仰角加速度减小。
@@ -49,11 +54,15 @@ float indi_pitch_cmd_lpf_fc_hz = 6.0f;      // 舵偏命令的一阶低通截止
 
 // 多机增稳由主机选择。只有前两种模式共用下面的 PID 参数。
 float ibs_roll_segment_length_m = 1.5f;
+float ibs_roll_k1 = 0.5f;
+float ibs_roll_k2 = 24.0f;
+float ibs_roll_angle_jerk = 6.0f;
+float ibs_roll_angle_h_s = 0.14f;
+float ibs_roll_rate_jerk = 130.0f;
+float ibs_roll_rate_h_s = 0.0f;
 float ibs_roll_increment_gain = 0.2f;
-// 白鹿原三机 flexible 雅可比由 10 m/s 折算至 15 m/s，舵效乘 (15/10)^2。
-float ibs_roll_eff_a = -233.68124f;
-float ibs_roll_eff_b = -225.89188f;
-float ibs_roll_eff_c = -225.89188f;
+// 以参考空速下的本机标定值近似所有位置的同向副翼舵效。
+float ibs_roll_eff = -233.68124f;
 float ibs_roll_eff_ref_mps = 15.0f;
 float ibs_roll_up_deg = 12.0f;
 float ibs_roll_down_deg = 24.0f;

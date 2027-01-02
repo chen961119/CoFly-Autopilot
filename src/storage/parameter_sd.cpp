@@ -49,6 +49,9 @@ bool readParameterFile(const char *path, double *values, bool *needsMigration = 
   if (needsMigration && (view.rows != sdCount || view.legacy ||
                          view.aircraftCount != static_cast<uint32_t>(aircraftCount())))
     *needsMigration = true;
+  // EEPROM identity is loaded before the SD profile. The active ID is latched later.
+  const auto localId = aircraftIdIndex < count && defaults[aircraftIdIndex] > 0
+      ? static_cast<uint32_t>(defaults[aircraftIdIndex]) : view.aircraftId;
   ParameterText::LegacyIntegralMigration legacyIntegral;
   size_t offset = view.records;
   for (size_t row = 0; row < view.rows; ++row) {
@@ -57,9 +60,13 @@ bool readParameterFile(const char *path, double *values, bool *needsMigration = 
     if (!ParameterText::line(fileData, length, offset, line, sizeof(line)) ||
         !ParameterText::decode(line, name, type, value))
       return false;
-    const char *key = ParameterText::migrateControlUnits(name, value);
+    const char *key = ParameterText::migrateControlKey(name, value, localId);
     if (needsMigration && key != name)
       *needsMigration = true;
+    if (!key) {
+      ++parsedStats.skipped;
+      continue;
+    }
     size_t index = 0;
     while (index < count && strcmp(key, table[index].name))
       ++index;

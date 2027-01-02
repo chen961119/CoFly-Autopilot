@@ -267,7 +267,31 @@ static void storage() {
   puts("OK local SD keys only, silent boot, empty list, disabled writes, fallback after corruption");
 }
 
+static void renamedModelSettings() {
+  float angle = 6, rate = 130;
+  FlightParameter old[] = {
+      {"ibs_roll_max_accel",&angle,0,1000,"IBS","Angle"},
+      {"ibs_roll_max_jerk",&rate,0,100000,"IBS","Rate"}};
+  FlightParameter current[] = {
+      {"ibs_roll_angle_jerk",&angle,0,1000,"IBS","Angle"},
+      {"ibs_roll_rate_jerk",&rate,0,100000,"IBS","Rate"}};
+  LocalList list;
+  Packet packet;
+  for (size_t i = 0; i < 2; ++i) {
+    list.begin(old,2);
+    assert(list.select(i,true));
+    uint32_t keys[capacity];
+    assert(list.snapshot(keys)==1);
+    list.begin(current,2);
+    list.restore(keys,1);
+    assert(list.selected(i) && !list.selected(1-i) && !list.next(packet));
+    assert(list.snapshot(keys)==1 && keys[0]==current[i].syncKey);
+  }
+  puts("OK IBS angle/rate jerk: restored old selections without a boot broadcast");
+}
+
 int main() {
+  renamedModelSettings();
   std::swap(nodes[2].fields[0],nodes[2].fields[1]);
   independentLists();
   sharedKeys();

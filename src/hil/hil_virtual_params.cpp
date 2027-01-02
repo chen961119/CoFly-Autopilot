@@ -25,6 +25,19 @@ bool bindingField(const FlightParameter &p) {
   return p.readOnly && p.storage == ParameterStorage::SD && !strcmp(p.group, "RC tuning");
 }
 
+// These independent settings used to be constants. Missing entries use the
+// compiled defaults, never the previous session's last live tuning values.
+bool formerlyFixed(const char *name) {
+  static constexpr const char *keys[] = {
+      "indi_pitch_eff_ref_mps", "ibs_roll_segment_length_m",
+      "roll_pid_rate_limit_dps", "pitch_pid_rate_limit_dps",
+      "indi_pitch_angle_gain", "indi_pitch_ff_limit_dps", "indi_pitch_q_limit_dps",
+      "ibs_roll_k1", "ibs_roll_k2", "ibs_roll_angle_jerk", "ibs_roll_angle_h_s",
+      "ibs_roll_rate_jerk", "ibs_roll_rate_h_s"};
+  for (const auto *key : keys) if (!strcmp(name, key)) return true;
+  return false;
+}
+
 uint16_t applyFile(){
   ParameterText::View view{};
   if(!ParameterText::valid(file,total,view)||view.used!=total||view.legacy)return 2;
@@ -46,7 +59,11 @@ uint16_t applyFile(){
     // 旧表的两项 PWM 斜率已停用，行程只读上下偏角。
     if(!strcmp(type,"float") && (!strcmp(name,"indi_pitch_pwm_to_rad_k") ||
                                 !strcmp(name,"ibs_roll_pwm_to_rad_k")))continue;
-    const char *key=ParameterText::migrateControlUnits(name,v);
+    const char *key=ParameterText::migrateControlKey(name,v,view.aircraftId);
+    if(!key){
+      if(strcmp(type,"float"))return error;
+      continue;
+    }
     const size_t i=findParameterIndex(table,count,key);
     if(i==count && legacyIntegral.consume(name,type,v))continue;
     if(i==count||present[i])return error;
@@ -57,7 +74,7 @@ uint16_t applyFile(){
     // 与 hilLoadReadOnlyProfile 一致，HIL 始终关闭这两个机间链路调试输出。
     if(!strcmp(name,"usb_commandlink_debug")||!strcmp(name,"usb_sensorlink_debug"))v=0;
 #endif
-    if(!strcmp(p.group,"IBS") && strcmp(p.name,"ibs_roll_increment_gain"))hasIbsModel=true;
+    if(!strcmp(p.group,"IBS") && strcmp(p.name,"ibs_roll_increment_gain") && !formerlyFixed(p.name))hasIbsModel=true;
     values[i]=v;
     present[i]=true;
   }
@@ -69,10 +86,7 @@ uint16_t applyFile(){
       present[i]=true;
     }
     if(p.storage!=ParameterStorage::SD||p.readOnly||p.effect!=ParameterEffect::Immediate||present[i])continue;
-    // 旧文件的参考空速固定为 15 m/s，不继承本机或上次会话的调参值。
-    if(!strcmp(p.name,"indi_pitch_eff_ref_mps"))values[i]=15.0;
-    // 旧版的 BA、AC 段长固定为 1.5 m，独立于原有的九项舵效和执行器标定。
-    else if(!strcmp(p.name,"ibs_roll_segment_length_m"))values[i]=p.defaultValue;
+    if(formerlyFixed(p.name))values[i]=p.defaultValue;
     // 原有 IBS 标定仅兼容整组缺失的旧文件。
     else if(!hasIbsModel && !strcmp(p.group,"IBS") && strcmp(p.name,"ibs_roll_increment_gain"))
       values[i]=p.defaultValue;

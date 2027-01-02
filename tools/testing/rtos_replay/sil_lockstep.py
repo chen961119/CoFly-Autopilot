@@ -167,7 +167,8 @@ def check_integral_migration(nodes, steps):
 def check_control_parameters(nodes, steps):
     # Drive the real parameter reader and compare only PWM, not metadata or logs.
     def trial(session, roll=2, pitch=1, ibs=.2, indi=.7, delay=10, tau=15,
-              legacy=False, pitch_stick=1350, ref=15, old_ibs=False, old_slopes=False, **overrides):
+              legacy=False, pitch_stick=1350, ref=15, old_ibs=False, old_slopes=False,
+              legacy_eff=False, peer_eff=None, legacy_model=False, **overrides):
         profiles = []
         values = {b'roll_controller:int': roll, b'pitch_controller:int': pitch,
                   b'ibs_roll_increment_gain:float': ibs, b'indi_pitch_increment_gain:float': indi,
@@ -180,6 +181,8 @@ def check_control_parameters(nodes, steps):
             if old_ibs:
                 rows = [r for r in rows if not r.startswith(b'ibs_roll_') or r.startswith(b'ibs_roll_increment_gain:')]
                 rows[1] = b'COUNT=%d' % (len(rows) - 2)
+            if peer_eff is not None and name != 'A':
+                values[b'ibs_roll_eff:float'] = peer_eff
             if old_slopes:
                 rows.extend([b'indi_pitch_pwm_to_rad_k:float=0.003', b'ibs_roll_pwm_to_rad_k:float=0.002'])
                 rows[1] = b'COUNT=%d' % (len(rows) - 2)
@@ -194,6 +197,15 @@ def check_control_parameters(nodes, steps):
                 if legacy and key.endswith((b'_up_deg:float', b'_down_deg:float')):
                     key, value = key.replace(b'_deg:', b'_rad:'), radians(value)
                 rows[index] = key + b'=' + str(value).encode()
+            if legacy_model:
+                rows = [r.replace(b'ibs_roll_angle_jerk:', b'ibs_roll_max_accel:')
+                         .replace(b'ibs_roll_rate_jerk:', b'ibs_roll_max_jerk:') for r in rows]
+            if legacy_eff:
+                idx, = [i for i,r in enumerate(rows) if r.startswith(b'ibs_roll_eff:float=')]
+                local = rows[idx].split(b'=')[1]
+                rows[idx:idx+1] = [b'ibs_roll_eff_' + letter.lower().encode() + b':float=' +
+                                   (local if name == letter else b'-99') for letter in 'ABC']
+                rows[1] = b'COUNT=%d' % (len(rows) - 2)
             body = b'\n'.join(rows) + b'\n'
             profiles.append(body + b'CRC32=%08x\n' % crc32(body))
         # The large pitch step stays rate-limited and hides changes to the servo model.
@@ -209,8 +221,31 @@ def check_control_parameters(nodes, steps):
     for mode in (0, 1):
         assert trial(133 + 2*mode, mode, 0) == trial(134 + 2*mode, mode, 0, .1, .35)
     print('OK SIL parameter import: IBS and INDI change PWM, both PID modes unchanged')
+    model = dict(ibs_roll_k1=8, ibs_roll_k2=6, ibs_roll_angle_jerk=1, ibs_roll_angle_h_s=.4,
+                 ibs_roll_rate_jerk=15, ibs_roll_rate_h_s=.08)
+    indi_outer = dict(indi_pitch_angle_gain=1, indi_pitch_q_limit_dps=3, indi_pitch_ff_limit_dps=2)
+    limits = dict(roll_pid_rate_limit_dps=3, pitch_pid_rate_limit_dps=2)
+    missing = dict.fromkeys(model | indi_outer | limits)
+    assert baseline == trial(185, legacy_eff=True, **missing)
+    jerk = dict(ibs_roll_angle_jerk=2.5, ibs_roll_rate_jerk=47)
+    assert baseline != trial(203, **jerk) == trial(204, legacy_model=True, **jerk)
+    assert baseline == trial(186, **limits)
+    for i, (key, value) in enumerate(model.items()):
+        changed = trial(187+i, **{key: value})
+        assert any(a[:2] != b[:2] for a, b in zip(baseline, changed)), key
+    for mode in (0, 1):
+        pid = trial(193+mode, mode, 0)
+        assert pid == trial(195+mode, mode, 0, **model, **indi_outer)
+        assert pid == trial(197+mode, mode, 0, **missing)
+        limited = trial(199+mode, mode, 0, **limits)
+        assert any(a[:2] != b[:2] for a, b in zip(pid, limited))
+        assert any(a[2] != b[2] for a, b in zip(pid, limited))
+    print('OK SIL model gains, prediction times, PID limits, mode separation and legacy defaults')
     assert baseline == trial(137, legacy=True)
     small_step = trial(138, pitch_stick=1524)
+    for i, key in enumerate(('indi_pitch_angle_gain', 'indi_pitch_q_limit_dps')):
+        changed = trial(201+i, pitch_stick=1524, **{key: indi_outer[key]})
+        assert any(a[2] != b[2] for a, b in zip(small_step, changed)), key
     for i, settings in enumerate((dict(delay=30), dict(tau=40))):
         changed = trial(139 + 2*i, pitch_stick=1524, **settings)
         assert changed == trial(140 + 2*i, pitch_stick=1524, legacy=True, **settings)
@@ -237,12 +272,16 @@ def check_control_parameters(nodes, steps):
     for mode in (0, 1):
         assert trial(169+2*mode, mode, 0) == trial(170+2*mode, mode, 0, ibs_roll_segment_length_m=.75)
     print('OK SIL IBS spacing: legacy = 1.5 m, half spacing = half gain, both PID modes unchanged')
-    for i, settings in enumerate((dict(ibs_roll_eff_ref_mps=11), dict(ibs_roll_eff_b=-170),
+    for i, settings in enumerate((dict(ibs_roll_eff_ref_mps=11), dict(ibs_roll_eff=-170),
                                   dict(airspeed_min=17), dict(airspeed_max=12),
                                   dict(ibs_roll_servo_delay_ms=25), dict(ibs_roll_servo_tau_ms=30),
                                   dict(ibs_roll_up_deg=9), dict(ibs_roll_down_deg=19))):
         changed = trial(152+i, pitch=0, **settings)
         assert any(a[:2] != b[:2] for a, b in zip(fixed, changed)), settings
+    assert fixed == trial(181, pitch=0, peer_eff=-120)
+    assert fixed == trial(182, pitch=0, legacy_eff=True)
+    assert trial(183, pitch=0, ibs_roll_eff=-170) == trial(184, pitch=0, ibs_roll_eff=-170, legacy_eff=True)
+    print('OK SIL IBS: local effectiveness only, peer independence and legacy profiles')
     travel = dict(indi_pitch_up_deg=17.5, indi_pitch_down_deg=22.5,
                   ibs_roll_up_deg=10.5, ibs_roll_down_deg=26.5)
     measured = trial(164, **travel)

@@ -103,7 +103,7 @@ hilCfg.VirtualParamImport = true;
 ```
 
 - 开启导入后，初始化程序按 `hilCfg.Plant` 自动读取 `plants/<Plant>/params/<机号>/params.cfg`，无需另选文件夹。当前 `flexible` 使用 [A 机](plants/flexible/params/A/params.cfg)、[B 机](plants/flexible/params/B/params.cfg) 和 [C 机](plants/flexible/params/C/params.cfg) 的空速闭环参数表。示例使用增稳模式、零构型偏角，刹车关闭。当前仿真通过主机的 `flight_mode`、`configurationAngle` 和 `brake_enabled` 参数设置这三项。所选模型缺表或机数不符时，初始化会报告具体文件和错误。
-- 当前三份 flexible 参数表各有 153 项。`ibs_roll_segment_length_m` 是 BA、AC 共用的机身中心距，旧文件缺少该项时采用 1.5 m。旧表的 PWM 斜率会被忽略，INDI 和 IBS 的上下偏角均按度填写正数。旧版四个偏角参数的 `_rad` 字段会自动换算为 `_deg`，舵效和限速单位不变。只调数值时保留原来的机数、机号、`COUNT`、参数名和类型。缺少整组新版 IBS 标定的旧表可按固件默认值导入，只缺部分标定会拒绝导入。升级时请同步更新参数表和 SIL 模块或台架固件。
+- 当前三份 flexible 参数表各有 162 项。每机仅存本机 `ibs_roll_eff`，旧表按机号迁移。新增 PID 目标限幅、INDI 外环、IBS 增益及指令模型共 11 项，旧表缺项时采用原代码常量。`ibs_roll_segment_length_m` 是 BA、AC 共用的机身中心距，旧文件缺少该项时采用 1.5 m。旧表的 PWM 斜率会被忽略，INDI 和 IBS 的上下偏角均按度填写正数。旧版四个偏角参数的 `_rad` 字段会自动换算为 `_deg`，舵效和限速单位不变。只调数值时保留原来的机数、机号、`COUNT`、参数名和类型。缺少整组新版 IBS 标定的旧表可按固件默认值导入，只缺部分标定会拒绝导入。升级时请同步更新参数表和 SIL 模块或台架固件。
 - 增稳模式下，反馈有效且油门杆量大于 0.02 时，[主机空速控制器](../../src/airspeed/throttle_controller.cpp) 根据杆量在 `airspeed_min` 至 `airspeed_max` 之间线性设置目标空速。默认限制 10～20 m/s，杆量 0.30 对应 13 m/s，0.35 对应 13.5 m/s。IBS 和 INDI 计算舵效时也使用该上下限，直通油门时依然有效。此时脚本指定的杆量和最终输出的油门可以不同。
 - 设为 `false` 时，SIL 使用主代码编译时的默认值，实物板启动时读取 SD 参数，没有有效表时使用板载默认值，机号仍由板端配置决定。
 - 设为 `true` 时，[初始化](host/initialization/coflyReadFlightParams.m) 一次性读取参数表并验证 CRC32。点击 Run 使用内存中的版本，不再读文件或修补旧校验。单机文件上限 16 KiB。

@@ -15,8 +15,10 @@ public:
     return kp * error + angleIntegral.update(error, dt, ki, limit, first);
   }
 
-  void setRateTarget(float target, float weight) {
+  void setRateTarget(float target, float weight, float limit) {
     rateTarget = first ? target : (1.0 - weight) * rateTarget + weight * target;
+    // 在线调低限幅时，旧的滤波状态也必须落回新范围。
+    rateTarget = constrain(rateTarget, -limit, limit);
   }
 
   bool firstSample() const { return first; }

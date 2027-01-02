@@ -24,8 +24,16 @@ private:
   bool disabled = false;
 };
 
-// Convert legacy servo times (s to ms) and travel angles (rad to deg) by key.
-const char *migrateControlUnits(const char *name, double &value);
+// Same units and values. The SD sync list also uses these names on upgrade.
+struct ControlRename { const char *oldName, *name; };
+inline constexpr ControlRename renamedControlFields[] = {
+    {"ibs_roll_max_accel", "ibs_roll_angle_jerk"},
+    {"ibs_roll_max_jerk", "ibs_roll_rate_jerk"},
+};
+
+// Convert old units and select only this board's legacy IBS calibration.
+// A null key denotes a retired field.
+const char *migrateControlKey(const char *name, double &value, uint32_t localId);
 bool validAircraftMetadata(uint32_t aircraftCount, uint32_t aircraftId);
 uint32_t checksum(const uint8_t *data, size_t size);
 bool line(const uint8_t *data, size_t available, size_t &offset, char *out, size_t capacity);

@@ -4,6 +4,8 @@
 
 图中使用当前柔性三机 SIL 的 [A](../../tools/teensy_hitl/plants/flexible/params/A/params.cfg)、[B](../../tools/teensy_hitl/plants/flexible/params/B/params.cfg)、[C](../../tools/teensy_hitl/plants/flexible/params/C/params.cfg) 参数。控制路径根据当前工作区源码绘制。图示值代表这组三机参数，固件初始化值和其他飞机的 SD 参数可能不同。
 
+[本机单舵效与控制参数开放前后的三机 SIL 完整曲线](ibs-local-eff-sil.pdf)包含 0°、+3° 两个构型偏置。三机 flexible，500 Hz，俯仰 PID 3°，空速目标约 13 m/s，滚转 0°、+5°、−5°、0° 各 4 秒。姿态取 50 Hz 日志，PWM 取完整 500 Hz 输出。对比旧版三个位置各有舵效与新版只读本机舵效，两段滚转角在日志采样点的最大差约 0.094°，副翼 PWM 最大差 2 μs。单独对比开放 11 个参数前后，保留默认值时两组共 16000 拍的 15 路 PWM 逐点相同。
+
 ## 1　总图
 
 ![三机控制、混控与测量反馈](signal-flow.png)
@@ -32,11 +34,15 @@ A 的 `flight_mode=1`、`pitch_controller=0`、`roll_controller=1` 选中增稳�
 
 ![各控制环的信号、增益与限幅](loop-signals.png)
 
+地面站“PID控制”中的 `roll_pid_rate_limit_dps`、`pitch_pid_rate_limit_dps` 分别限制滚转和俯仰 PID 的目标角速度。两者默认均为 240°/s，按正数输入。滚转限幅由等效、分段两种 PID 共用，构型环的相对角速度限制独立。
+
+“增量式控制”中可修改 [INDI 俯仰外环](../indi-variable-naming.md)和 [IBS 的两个反馈增益及两级指令模型](../roll-ibs.md#控制与指令模型)。指令模型按实测控制周期积分。
+
 | 项目 | 俯仰 INDI | 滚转 IBS | 判断 |
 |---|---|---|---|
 | 空速区间 | 各机使用自己的 `airspeed_min/max` | 使用 A 机的 `airspeed_min/max` | 复用[空速限幅函数](../../src/parameters/control_parameters.h)和平方调度，当前都是 10～20 m/s。各机参数独立，改动区间也会改变空速 PI 的目标范围 |
 | 参考空速 | `indi_pitch_eff_ref_mps` = 15 | `ibs_roll_eff_ref_mps` = 15 | 当前值相同，标定基准独立。若两种标定总在同一速度下定义，可考虑合并，届时需同时折算两套舵效 |
-| 舵效 | `indi_pitch_effectiveness` = −275，单位 (rad/s²)/rad | `ibs_roll_eff_a/b/c` 约 −233.68、−225.89、−225.89，单位 (m/s²)/rad | 对应角加速度和法向加速度两种不同响应，不能共用数值。可统一名称中的 effectiveness 和 eff，并在说明中写明响应量 |
+| 舵效 | `indi_pitch_effectiveness` = −275，单位 (rad/s²)/rad | `ibs_roll_eff` 本机值，固件默认 −233.68124，单位 (m/s²)/rad | 对应角加速度和法向加速度两种不同响应，不能共用数值。可统一名称中的 effectiveness 和 eff，并在说明中写明响应量 |
 | 增量与行程 | 0.7，上 15°、下 20° | 0.2，上 12°、下 24° | 分开标定。IBS 中额外的 1.5 是两段角加速度差转换用的几何系数 |
 | 舵机估计 | 在 PWM 历史上延迟，再转换回角度，一阶系数 dt/(τ+dt) | [直接在角度上延迟](../../src/mixer/aileron_actuator_model.cpp)，一阶系数 1−exp(−dt/τ) | 默认均延迟 10 ms、惯性 15 ms、限速 800°/s。2 ms 步长时系数约 0.11765 和 0.12483。可统一离散算法，仍保留各自的舵机参数 |
 | 空速反馈 | [本机新鲜测量](../../src/sensors/sensor_processing.cpp)，0 m/s 进入下限、负值回退 | [A 机滤波空速](../../src/control/control_snapshots.cpp)，0 或过期回退参考舵效 | 有效的零空速在两路含义不同。建议用独立有效标志区分低速和缺样。修改 `airspeed_lpf_hz` 会影响 IBS 和空速 PI，俯仰 INDI 不经过该低通 |

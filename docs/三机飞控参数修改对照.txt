@@ -41,7 +41,7 @@ airspeed_max                     | 22 m/s                   | 20 m/s
 【俯仰 INDI · 备选】
 名称                             | 原值                     | 准备改到的值
 pitch_controller                 | 0 PID                    | 1 INDI
-INDI 俯仰角外环 P                | 3（固定）                | 5（固定）
+indi_pitch_angle_gain            | 3（固定）                | 5
 indi_pitch_q_gain                | 25                       | 28
 indi_pitch_increment_gain        | 0.70（固定）             | 0.70
 indi_pitch_effectiveness         | -113.65                  | -275
@@ -53,23 +53,21 @@ indi_pitch_servo_delay_ms        | 30 ms                    | 10 ms
 indi_pitch_servo_tau_ms          | 15 ms                    | 15 ms
 indi_pitch_rate_limit_rad_s      | 13.962634 rad/s          | 13.962634 rad/s
 indi_pitch_cmd_lpf_fc_hz         | 6 Hz                     | 6 Hz
-俯仰指令导数限幅                 | ±10°/s（固定）          | ±10°/s（固定）
-目标角速度 q 限幅                | ±120°/s（固定）         | ±120°/s（固定）
+indi_pitch_ff_limit_dps          | ±10°/s（固定）          | 10°/s
+indi_pitch_q_limit_dps           | ±120°/s（固定）         | 120°/s
 12 月 23 日版（e1e8b02）直接使用存档舵效，单位为 (rad/s²)/rad。参考空速 15 m/s（固定）取自加入空速修正后的版本（6cae26b）。
 indi_pitch_q_gain 的固件默认值为 25，整定目标为 28。旧偏角 0.34906584 rad 折合 20°。旧 PWM 备用斜率已移除。
 
 【增量式反步滚转 IBS · 备选】
 名称                             | 原值                     | 准备改到的值
 roll_controller                  | 0 等效 PID               | 2 反步 IBS
-角度误差增益 k1                  | 0.5（固定）              | 0.5（固定）
-角速度误差增益 k2                | 6（固定）                | 24（固定）
+ibs_roll_k1                      | 0.5（固定）              | 0.5
+ibs_roll_k2                      | 6（固定）                | 24
 角加速度反馈低通                 | 30 Hz（固定）            | 30 Hz（固定）
 ibs_roll_increment_gain          | 0.20 / 0.10（固定）      | 0.20
 ibs_roll_segment_length_m        | 1.5 m（固定）            | 1.5 m
 ibs_roll_eff_ref_mps             | 10 m/s（固定）           | 15 m/s
-ibs_roll_eff_a                   | -103.85833（固定）       | -233.68124
-ibs_roll_eff_b                   | -100.39639（固定）       | -225.89188
-ibs_roll_eff_c                   | -100.39639（固定）       | -225.89188
+ibs_roll_eff                     | 旧版按位置设定           | -233.68124
 ibs_roll_up_deg                  | 12°（固定）              | 12°
 ibs_roll_down_deg                | 24°（固定）              | 24°
 ibs_roll_servo_delay_ms          | 10 ms（固定）            | 10 ms
@@ -78,19 +76,21 @@ ibs_roll_rate_limit_rad_s        | 13.962634 rad/s（固定）  | 13.962634 rad/
 本机副翼差动阻尼                 | 关闭（固定）             | 关闭（固定）
 三机 IBS 舵角增量之和            | 0°（固定）               | 0°（固定）
 12 月 23 日尚无 IBS。上表控制器选择取自飞行存档，IBS 原值取自首版 6cae26b。旧增益顺序为同相 / 反相，当前两段统一为 0.20。
-舵效单位为 (m/s²)/rad。10 m/s 换算至 15 m/s 时乘 2.25，参考空速和三项舵效配套使用。
+舵效单位为 (m/s²)/rad。10 m/s 换算至 15 m/s 时乘 2.25，每机仅存本机舵效，执行分配时三个位置共用该值。
 
 【IBS 滚转指令模型】
 名称                             | 原值                     | 当前值
-maxAcceleration                  | 6 rad/s²（固定）         | 6 rad/s²（固定）
-filterTime                       | 0.14 s（固定）           | 0.14 s（固定）
-maxJerk                          | 130 rad/s³（固定）       | 130 rad/s³（固定）
-角速度模型步长 h                 | 实际 dt                  | 实际 dt
+ibs_roll_angle_jerk              | 6 rad/s²（固定）         | 6 rad/s²
+ibs_roll_angle_h_s               | 0.14 s（固定）           | 0.14 s
+ibs_roll_rate_jerk               | 130 rad/s³（固定）       | 130 rad/s³
+ibs_roll_rate_h_s                | 实际 dt                  | 0 s（跟随实际 dt）
+
+两级预测步长都取设定值与实际 dt 的较大值。角度模型限制角加速度，角速度模型限制角加速度变化率。
 
 【姿态控制补充 · 限幅、滤波与混控】
 名称                             | 原值                     | 保留值
-滚转 PID 目标角速度限幅          | ±240°/s（固定）         | ±240°/s（固定）
-俯仰 PID 目标角速度限幅          | ±240°/s（固定）         | ±240°/s（固定）
+roll_pid_rate_limit_dps          | ±240°/s（固定）         | 240°/s
+pitch_pid_rate_limit_dps         | ±240°/s（固定）         | 240°/s
 i_limit_roll_angle               | 0.8                      | 0.8
 i_limit_roll_rate                | 0.8                      | 0.8
 i_limit_pitch_angle              | 0.8                      | 0.8
@@ -102,7 +102,7 @@ k_Clp                            | 0.018                    | 0.018
 elevator_aileron_gain            | -0.05                    | -0.05
 configurationControlScale (A)    | 0                        | 0
 configurationControlScale (B/C)  | 1                        | 1
-两种滚转 PID 共用角速度限幅。IBS 增稳时关闭本机副翼差动阻尼，保留 k_Clp 存档值。
+“PID控制”中的两项限幅输入正数，正负方向对称。等效与分段滚转共用滚转限幅。其余新增项在“增量式控制”中。IBS 增稳时关闭本机副翼差动阻尼，保留 k_Clp 存档值。
 
 【三机同步与行程核对】
 实体三机通过 CAN FD 同步。各机独立保存勾选项，首次默认只选 flight_mode。手动勾选立即广播本机当前值，上电恢复不广播。

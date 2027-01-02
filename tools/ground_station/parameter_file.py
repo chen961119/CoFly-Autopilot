@@ -14,7 +14,7 @@ FILE_LIMIT = 103168
 FILE_VERSION = "COFLY_PARAMS"
 LEGACY_FILE_VERSION = "COFLY_PARAMS_V8"
 SUPPORTED_FILE_VERSIONS = (FILE_VERSION, LEGACY_FILE_VERSION)
-# Match ParameterText::migrateControlUnits, including float32 conversion.
+# Match ParameterText::migrateControlKey, including float32 conversion.
 _DEG_PER_RAD = c_float(math.degrees(1.0)).value
 _LEGACY_UNITS = {
     "indi_pitch_servo_delay_s": ("indi_pitch_servo_delay_ms", 1000.0),
@@ -24,11 +24,28 @@ _LEGACY_UNITS = {
     "ibs_roll_up_rad": ("ibs_roll_up_deg", _DEG_PER_RAD),
     "ibs_roll_down_rad": ("ibs_roll_down_deg", _DEG_PER_RAD),
 }
+RENAMED_CONTROLS = {
+    "ibs_roll_max_accel": "ibs_roll_angle_jerk",
+    "ibs_roll_max_jerk": "ibs_roll_rate_jerk",
+}
+LEGACY_IBS_EFF = {"ibs_roll_eff_a": 1, "ibs_roll_eff_b": 2, "ibs_roll_eff_c": 3}
+# Restore constants from pre-tuning firmware on legacy profile import.
+FORMERLY_FIXED = {
+    "roll_pid_rate_limit_dps": "240",
+    "pitch_pid_rate_limit_dps": "240",
+    "indi_pitch_angle_gain": "5",
+    "indi_pitch_ff_limit_dps": "10",
+    "indi_pitch_q_limit_dps": "120",
+    "ibs_roll_k1": "0.5",
+    "ibs_roll_k2": "24",
+    "ibs_roll_angle_jerk": "6",
+    "ibs_roll_angle_h_s": "0.14",
+    "ibs_roll_rate_jerk": "130",
+    "ibs_roll_rate_h_s": "0",
+}
 # Older SD files omitted this entire model. Match the firmware defaults on import.
 _IBS_MODEL_DEFAULTS = {
-    "ibs_roll_eff_a": "-233.68124",
-    "ibs_roll_eff_b": "-225.89188",
-    "ibs_roll_eff_c": "-225.89188",
+    "ibs_roll_eff": "-233.68124",
     "ibs_roll_eff_ref_mps": "15",
     "ibs_roll_up_deg": "12",
     "ibs_roll_down_deg": "24",
@@ -113,6 +130,9 @@ def decode_sd_file(data, parameters, *, allow_crc_mismatch=False):
         raise ValueError("参数文件缺行或数量不匹配")
     values = {}
     legacy_integral = None
+    legacy_eff = LEGACY_IBS_EFF.copy()
+    identity = parameters.get("aircraft_id")
+    local_id = identity.value if identity else 0
     retired_slopes = {"indi_pitch_pwm_to_rad_k", "ibs_roll_pwm_to_rad_k"} - sd_names
     # Header identity describes the source snapshot; it never changes the target
     # aircraft's identity or compiled aircraft count during an SD import.
@@ -134,6 +154,12 @@ def decode_sd_file(data, parameters, *, allow_crc_mismatch=False):
         if name in retired_slopes and dtype == "float":
             retired_slopes.remove(name)
             continue
+        if "ibs_roll_eff" in sd_names and name in legacy_eff and dtype == "float":
+            if legacy_eff.pop(name) != local_id:
+                continue
+            name = "ibs_roll_eff"
+        if name not in sd_names and RENAMED_CONTROLS.get(name) in sd_names:
+            name = RENAMED_CONTROLS[name]
         original_text = text
         new_key, scale = _LEGACY_UNITS.get(name, (None, None))
         if name not in sd_names and new_key in sd_names and dtype == "float":
@@ -149,6 +175,9 @@ def decode_sd_file(data, parameters, *, allow_crc_mismatch=False):
         if p.read_only and format_value(value, dtype) != format_value(p.value, dtype):
             raise ValueError(f"不能导入不同的只读参数：{name}")
         values[name] = value
+    for name, text in FORMERLY_FIXED.items():
+        if name in sd_names and name not in values:
+            values[name] = validate_edit(parameters[name], text)
     # Prior INDI profiles used 15 m/s, even if the connected aircraft now uses a different speed.
     ref = "indi_pitch_eff_ref_mps"
     if ref in sd_names and ref not in values and "indi_pitch_effectiveness" in values:

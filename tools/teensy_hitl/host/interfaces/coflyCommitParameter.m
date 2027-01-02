@@ -59,10 +59,24 @@ end
 function bytes=patch(bytes,record)
 body=char(bytes(1:end-15).');
 key=record(1:find(record=='=',1));
+% Rename the two tracking-model fields without changing their stored values.
+body=regexprep(body,'(?m)^ibs_roll_max_accel:float=','ibs_roll_angle_jerk:float=');
+body=regexprep(body,'(?m)^ibs_roll_max_jerk:float=','ibs_roll_rate_jerk:float=');
+if strcmp(key,'ibs_roll_eff:float=')
+    % A write to the new local field also retires all legacy per-position rows.
+    body=regexprep(body,'(?m)^ibs_roll_eff_[abc]:float=[^\n]+\n','');
+end
 expr=['(?m)^' key '[^\n]+$'];
 matches=regexp(body,expr);
-if isempty(matches) && ~isempty(regexp(key,'^RC[5-8]_TUNE_((KEY|LEVELS):int|(LOW|HIGH):float)=$','once'))
-    % Older profiles omit inactive RC bindings. Materialize only the received field.
+% Older profiles omitted fixed gains, model settings and limits.
+optional={'ibs_roll_eff','ibs_roll_segment_length_m','indi_pitch_eff_ref_mps', ...
+    'roll_pid_rate_limit_dps','pitch_pid_rate_limit_dps', ...
+    'indi_pitch_angle_gain','indi_pitch_ff_limit_dps','indi_pitch_q_limit_dps', ...
+    'ibs_roll_k1','ibs_roll_k2','ibs_roll_angle_jerk','ibs_roll_angle_h_s', ...
+    'ibs_roll_rate_jerk','ibs_roll_rate_h_s'};
+if isempty(matches) && (any(strcmp(key,strcat(optional,':float='))) || ...
+        ~isempty(regexp(key,'^RC[5-8]_TUNE_((KEY|LEVELS):int|(LOW|HIGH):float)=$','once')))
+    % Materialize a missing control parameter or inactive RC binding.
     count=numel(strfind(body,newline))-2;
     body=regexprep(body,'(?m)^COUNT=[0-9]+$',sprintf('COUNT=%d',count+1));
     body=[body record newline];
